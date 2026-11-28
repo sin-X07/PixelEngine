@@ -1,5 +1,4 @@
 #pragma once
-#include "CharacterFrames.hpp"
 #include "CS2DSimulation.hpp"
 #include "../Core/PresentationContract.hpp"
 #include "../Core/SimEvents.hpp"
@@ -24,7 +23,7 @@ public:
         CS2DSimulation::KillFeedEntry event;
         float remaining = 0.0f;
     };
-    static constexpr float DeathFreezeSeconds = CharacterFrames::AnimationSeconds;
+    static constexpr float DeathFreezeSeconds = 1.8f;
 
     struct ActorView {
         float x = 0.0f, y = 0.0f;

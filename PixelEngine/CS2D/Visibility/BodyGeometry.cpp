@@ -36,13 +36,13 @@ unsigned char* LoadSheet(const char* path) {
 
 const Pose& Get(int sprite, int slot) {
     static const auto poses = [] {
-        std::array<std::array<Pose, CharacterFrames::Impact>, CharacterFrames::Rows> result{};
+        std::array<std::array<Pose, CharacterFrames::LiveColumns>, CharacterFrames::Rows> result{};
         auto* body = LoadSheet("assets/cs2d/sprites/player_sheet.png");
         auto* head = LoadSheet("assets/cs2d/sprites/player_sheet_head.png");
         constexpr int width = CharacterFrames::Width;
         constexpr int atlasWidth = width * CharacterFrames::Columns;
         for (int row = 0; row < CharacterFrames::Rows; ++row) {
-            for (int column = 0; column < CharacterFrames::Impact; ++column) {
+            for (int column = 0; column < CharacterFrames::LiveColumns; ++column) {
                 auto& pose = result[row][column];
                 const auto alphaAt = [&](const unsigned char* pixels, int x, int y) {
                     return pixels[((row * width + y) * atlasWidth + column * width + x) * 4 + 3];
