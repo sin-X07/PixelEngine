@@ -988,8 +988,12 @@ void CS2DSimulation::ExplodeGrenade(const Grenade& g) {
                 const float d = std::sqrt(dx * dx + dy * dy);
                 if (d >= Tuning::FlashRadius) continue;
                 if (!visibility_.HasLineOfSight(g.x, g.y, t.x, t.y)) continue;
-                const float blind = ComputeFlashBlind(d);
-                const float inten = ComputeFlashIntensity(d);
+                const float aim = t.EffectiveAim();
+                const bool facingAway = dx * std::cos(aim) + dy * std::sin(aim) > 0.0f;
+                constexpr float backFlashMultiplier = .25f;
+                const float exposure = facingAway ? backFlashMultiplier : 1.0f;
+                const float blind = ComputeFlashBlind(d) * exposure;
+                const float inten = ComputeFlashIntensity(d) * exposure;
                 if (blind > 0.0f) {
                     t.flashTimer = std::max(t.flashTimer, blind);
                     t.flashPeak  = std::max(t.flashPeak, inten);

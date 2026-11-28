@@ -2360,7 +2360,7 @@ struct CS2DGameTestAccess {
                     hud.equipment.push_back({def.name,def.iconPath,std::to_string(slot+1),
                         id == WeaponId::GrenadeFlash ? 2 : 1,id==WeaponId::M4A4,slot});
                 }
-                hud.killFeed.push_back({1,"你","目标玩家",WeaponDB::Get(WeaponId::M4A4).iconPath,Team::CT,Team::T,3,true,"M4A4",true});
+                hud.killFeed.push_back({1,"你","目标玩家",WeaponDB::Get(WeaponId::M4A4).iconPath,Team::CT,Team::T,3,true,"",true});
                 for (int i=0;i<10;++i) hud.scoreRows.push_back({i==0 ? "你" : "BOT " + std::to_string(i),i<5?1:2,12-i,i,4200,true,i==0});
                 GameUI::BuyMenuCtx buy;
                 buy.money = 2500; buy.canBuy = true; buy.roundNumber = 8; buy.buyRemaining = 8;
@@ -4413,6 +4413,23 @@ struct CS2DGameTestAccess {
         game.UpdateGrenades(.65f, nullptr);
         check(game.SegmentBlockedBySmoke(300, 400, 500, 400) && game.GetSmokes().size() == 2,
               "Normal occlusion returns in 1.8 seconds without resetting smoke lifetime");
+
+        p.x = 400;
+        p.y = 400;
+        grenade.type = WeaponId::GrenadeFlash;
+        grenade.x = 450;
+        grenade.y = 400;
+        p.aimAngle = 0;
+        game.CS2DSimulation::ExplodeGrenade(grenade);
+        const float frontTimer = p.flashTimer;
+        const float frontPeak = p.flashPeak;
+        p.flashTimer = p.flashPeak = 0;
+        p.aimAngle = Tuning::Pi;
+        game.CS2DSimulation::ExplodeGrenade(grenade);
+        check(frontTimer > 0 && frontPeak > 0 &&
+              std::abs(p.flashTimer - frontTimer * .25f) < .001f &&
+              std::abs(p.flashPeak - frontPeak * .25f) < .001f,
+              "Turning away reduces flash duration and opacity by 75 percent");
     }
 
     static void TestFireGrenadeMechanics() {
@@ -5425,7 +5442,7 @@ struct SpriteAssetReview {
             for (int team = 0; team < 2; ++team) {
                 for (int col = 0; col <= CharacterFrames::LiveColumns; ++col) {
                     SpriteDrawParams actor;
-                    actor.x = (150 + col * 325)/12.0f;
+                    actor.x = (150 + col * 300)/12.0f;
                     actor.y = (172 + team * 340)/12.0f;
                     actor.aimAngle = -Tuning::Pi / 2;
                     actor.team = team == 0 ? Team::CT : Team::T;
@@ -6180,7 +6197,7 @@ static void TestRound3HudLayouts(bool experience = false) {
                             {static_cast<std::uint64_t>(index + 1), index % 2 ? "长名称测试玩家甲" : "你",
                              index % 2 ? "另一名长昵称玩家" : "目标",
                              definition.iconPath, Team::CT, Team::T, 3.2f, index % 2 == 0,
-                             definition.name, index % 2 == 0});
+                             "", index % 2 == 0});
                     }
                     for (int frame = 0; frame < 5; ++frame) {
                         SDL_SetRenderDrawColor(renderer, 44, 48, 50, 255);

@@ -2332,7 +2332,8 @@ void GameUI::DrawBuyMenu(const BuyMenuCtx& ctx,
                 displayMoney = res.moneyAfter;
                 buyFlashText_ = "已购买 " + it->name + " · 余额 $" + std::to_string(displayMoney);
                 buyFlashUntil_ = static_cast<float>(ImGui::GetTime()) + 2.2f;
-                buyWheel_.BackToFirstLevel();
+                if (buyWheel_.activeCategory < static_cast<int>(WeaponDB::ShopCategory::Equipment))
+                    buyWheel_.BackToFirstLevel();
             } else {
                 buyFlashText_ = it->name + ": " + BuyCodeText(res.code);
                 buyFlashUntil_ = static_cast<float>(ImGui::GetTime()) + 2.2f;
@@ -3188,8 +3189,10 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
             const float iconH = iconW > 0 ? iconW * sourceH / sourceW : 0.0f;
             const float badge = entry.headshot
                 ? (headshotIcon ? UI(16) : textWidth("爆头")) : 0.0f;
-            const float fixed = 2 * padding + 2 * gap + textWidth(entry.weaponName) +
-                                (iconW > 0 ? iconW + gap : 0.0f) + (badge > 0 ? badge + gap : 0.0f);
+            const float fixed = 2 * padding + gap +
+                                (iconW > 0 ? iconW + gap : 0.0f) +
+                                (entry.causeWithoutIcon.empty() ? 0.0f : textWidth(entry.causeWithoutIcon) + gap) +
+                                (badge > 0 ? badge + gap : 0.0f);
             std::string killer = entry.killer, victim = entry.victim;
             const float nameSpace = std::max(0.0f, vpW - UI(48) - fixed);
             if (textWidth(killer) + textWidth(victim) > nameSpace) {
@@ -3220,7 +3223,8 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
                              IM_COL32(255, 255, 255, alpha));
                 cursor += iconW + gap;
             }
-            drawText(entry.weaponName, SDL_Color{218, 226, 232, 255});
+            if (!entry.causeWithoutIcon.empty())
+                drawText(entry.causeWithoutIcon, SDL_Color{218, 226, 232, 255});
             if (badge > 0 && headshotIcon) {
                 const float badgeY = y + (height - badge) * .5f;
                 fg->AddImage((ImTextureID)headshotIcon, ImVec2(cursor, badgeY),
@@ -3514,8 +3518,9 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
                 // 自由视角：视野来自存活队友视锥的并集，没有单一被观战者。
                 DrawImGuiTextCentered(imGuiUI, "自由视角 · 队友共享视野", yBase - UI(4.0f),
                                       255, 225, 140, 255, 20);
-                DrawImGuiTextCentered(imGuiUI,
-                                      (keyName(GameAction::Spectate) + " 回到队友视角 · " +
+                if (ctx.showSpectatorHints)
+                    DrawImGuiTextCentered(imGuiUI,
+                                          (keyName(GameAction::Spectate) + " 回到队友视角 · " +
                                        keyName(GameAction::Forward) + keyName(GameAction::Left) +
                                        keyName(GameAction::Back) + keyName(GameAction::Right) + " 移动镜头")
                                           .c_str(),
@@ -3525,8 +3530,9 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
                 snprintf(nameBuf, sizeof(nameBuf), "观战：%s",
                          ctx.spectateTarget.empty() ? "-" : ctx.spectateTarget.c_str());
                 DrawImGuiTextCentered(imGuiUI, nameBuf, yBase - UI(4.0f), 255, 225, 140, 255, 20);
-                DrawImGuiTextCentered(imGuiUI,
-                                      (keyName(GameAction::Spectate) + " 自由视角 · " +
+                if (ctx.showSpectatorHints)
+                    DrawImGuiTextCentered(imGuiUI,
+                                          (keyName(GameAction::Spectate) + " 自由视角 · " +
                                        keyName(GameAction::Fire) + "/" + keyName(GameAction::Scope) +
                                        " 切换 BOT")
                                           .c_str(),

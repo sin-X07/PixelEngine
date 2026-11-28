@@ -2613,7 +2613,7 @@ void Engine::Render() {
             const auto& def = WeaponDB::Get(e.weapon);
             ictx.killFeed.push_back({e.id, e.killer, e.victim, def.iconPath ? def.iconPath : "",
                                     e.killerTeam, e.victimTeam, e.life, e.personal,
-                                    e.weapon == WeaponId::None ? "环境" : def.name, e.headshot});
+                                    e.weapon == WeaponId::None ? "环境" : "", e.headshot});
         }
 
         // 屏幕中央提示（回合开始 / 胜负）
@@ -2627,6 +2627,7 @@ void Engine::Render() {
         ictx.showScoreboard = showScoreboard_;
         // 观察者 / C4
         ictx.spectating   = cs2dGame->IsSpectating();
+        ictx.showSpectatorHints = saveManager->GetSettings().combatHintsVisible;
         ictx.spectateMode = (cs2dGame->GetSpectateMode() == CS2DGame::SpectateMode::Free) ? 1 : 0;
         ictx.c4CarrierName = cs2dGame->GetFriendlyC4CarrierName();
         ictx.hasC4        = cs2dGame->PlayerHasC4();
