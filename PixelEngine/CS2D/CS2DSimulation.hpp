@@ -455,6 +455,7 @@ public:
         float grenadeCooldown = 0.0f;
         bool  tradePushed     = false;
         bool  saveGun         = false;
+        std::optional<Vec2> saveGunPoint;
         bool  scoped          = false;
         bool  hadTarget       = false;
         float scanPhase       = 0.0f;
@@ -671,8 +672,7 @@ public:
     void EnableCoachRoundsLog(const std::string& path);
     void CloseCoachRoundsLog();
     void TraceCoachRound(Team t);
-    float RoleSpeedMul(size_t botIdx, BotRole role);
-    void SetRoleWithTransition(size_t botIdx, BotRole role);
+    void SetBotRole(size_t botIdx, BotRole role);
     char AreaSideOf(const std::string& area) const;
     bool PlanTargetConsistent(Team t, const TeamPlan& plan) const;
     bool ApplySlotTemplate(Team t, TeamPlan& plan);
@@ -967,8 +967,8 @@ public:
 
     // ---- 教练层 ----
     const TeamPlan&    GetCoachPlan(Team t) const;
-    const std::string& GetCoachReason(Team t) const;
-    float              GetCoachPlanAge() const { return clockSec_ - coachPlanChangedAt_; }
+    std::string GetCoachHudText(Team t) const;
+    float GetCoachPlanAge(Team t) const { return clockSec_ - CoachFor(t).planChangedAt; }
 
     using CoachLlmFn = std::function<void(const std::string&, const std::string&, int,
                                           const std::string&,
@@ -1024,7 +1024,6 @@ protected:
     uint64_t   traceTick_ = 0;
     DebugCounters counters_;
     std::vector<float> roleChangedAt_;
-    std::vector<float> roleFromMul_;
     float roleRefreshTimer_ = 0.0f;
     int   roleAliveSnapshot_ = -1;
     std::map<std::string, float> areaSearchedAt_[2];
@@ -1075,6 +1074,7 @@ protected:
         int   gen = 0;
         std::string reason;
         int   appliedIntent = -1;
+        float planChangedAt = -100.0f;
         int   changesThisRound = 0;
         int   sameSideStreak = 0;
         float lastIntentChangeSec = -100.0f;
@@ -1120,7 +1120,6 @@ protected:
     CoachLlmFn coachLlm_;
     bool coachLlmEnabled_ = true;
     bool coachLlmRoundStartOnly_ = false;
-    float coachPlanChangedAt_ = 0.0f;
     struct CoachLlmResult { Team team; int gen; std::string raw; bool debrief = false; };
     std::vector<CoachLlmResult> coachLlmResults_;
     std::mutex coachLlmMutex_;
@@ -1267,7 +1266,12 @@ protected:
         const bool planting = actor.plantProgress > 0.0f && ActorHasC4(actor);
         return planting ? 4 : actor.weaponSlot;
     }
-    struct BodyVisibility { float fraction = 0; Vec2 aim{}; };
+    struct BodyVisibility {
+        float fraction = 0;
+        Vec2 aim{};
+        std::optional<Vec2> headAim;
+        std::optional<Vec2> bodyAim;
+    };
     struct BodyVisibilityCache {
         const Player* observer = nullptr;
         const Player* target = nullptr;
@@ -1280,7 +1284,7 @@ protected:
     BodyVisibility QueryBodyVisibility(const Player& observer, const Player& target) const;
     bool CanSeeActor(const Player& observer, const Player& target) const;
     bool FollowPathTo(Player& bot, BotRuntime& ai,
-                      float destX, float destY, float dt, float speedMul = 1.0f);
+                      float destX, float destY, float dt);
     void AccumulateSeparation(const Player& self, float& outX, float& outY) const;
     void ApplyAvoidance(float& vx, float& vy, float sepX, float sepY) const;
     void UpdateBullets(float dt);
@@ -1319,7 +1323,7 @@ protected:
     float botBuyTimer_   = 0.0f;
     void CheckWinConditions();
     void ApplyRoundResult(Team winner);
-    bool ApplyDamage(Player& victim, int amount, float armorPen = 1.0f);
+    bool ApplyDamage(Player& victim, int amount, float armorPen = 1.0f, bool requiresHelmet = false);
     void GrantRoundMoney(Team winner);
 
     void SetupObjective();

@@ -2575,16 +2575,26 @@ struct CS2DGameTestAccess {
         bot.spriteKey = 1;
         bot.aimAngle = 0;
         bot.animState = CS2DGame::AnimState::Idle;
-        auto hit = [&](int hp, int armor) {
+        auto hit = [&](int hp, int armor, bool aimedAtHead = false, bool helmet = false) {
             bot.alive = true;
             bot.health = hp;
             bot.armor = armor;
-            bot.helmet = false;
+            bot.helmet = helmet;
             game.view_.hitMarkerTimer_ = 0;
             game.bullets_.clear();
             const auto& samples = BodyGeometry::Get(bot.spriteKey, game.ActorPoseSlot(bot)).samples;
-            const auto point = BodyGeometry::Transform(samples[samples.size()/2], bot.x, bot.y, bot.size,
-                bot.EffectiveAim(), static_cast<int>(bot.animState), bot.animTimer);
+            const auto worldPoint = [&](Vec2 sample) {
+                return BodyGeometry::Transform(sample, bot.x, bot.y, bot.size,
+                    bot.EffectiveAim(), static_cast<int>(bot.animState), bot.animTimer);
+            };
+            const auto center = worldPoint({0, 0});
+            const auto shoulder = std::find_if(samples.begin(), samples.end(), [&](Vec2 sample) {
+                return std::abs(worldPoint(sample).y - center.y) >
+                       bot.size * BodyGeometry::HeadRadiusFraction * 1.2f;
+            });
+            check(shoulder != samples.end(), "PIX35 head and body aim points are distinct");
+            if (shoulder == samples.end()) return;
+            const auto point = aimedAtHead ? center : worldPoint(*shoulder);
             game.FireBullet(point.x, point.y, 0, WeaponDB::Get(WeaponId::M4A4), 0, Team::CT);
             game.UpdateBullets(.001f, nullptr);
         };
@@ -2594,19 +2604,26 @@ struct CS2DGameTestAccess {
         hit(100, 1);
         check(game.GetHitMarkerKind() == CS2DGame::HitMarkerKind::Armor && bot.armor == 0,
               "PIX35 armor marker samples armor before depletion");
+        hit(200, 100, true);
+        check(bot.health == 68 && bot.armor == 100,
+              "A point-blank M4A4 headshot deals 132 damage and bypasses a vest without a helmet");
+        hit(200, 100, true, true);
+        check(bot.health == 108 && bot.armor == 80,
+              "A helmet applies the M4A4 headshot penetration and loses armor");
         hit(1, 100);
         check(game.GetHitMarkerKind() == CS2DGame::HitMarkerKind::Kill && game.GetHitMarkerTimer() == .3f,
               "PIX35 lethal hit selects extended red marker");
         check(!game.killFeed_.empty() && game.killFeed_.front().weapon == WeaponId::M4A4 && game.killFeed_.front().life == 4,
               "PIX35 existing weapon kill feed retains four-second lifetime");
 
-        player.health = 100;
+        player.health = 200;
         player.armor = 0;
         game.bullets_.clear();
         game.FireBullet(player.x, player.y, 0, WeaponDB::Get(WeaponId::Glock18), 1, Team::T);
         game.UpdateBullets(.001f, nullptr);
         check(game.GetDamageFlashTimer() == .3f && std::any_of(game.view_.damageDirections_.begin(),game.view_.damageDirections_.end(),
               [](const auto& d) { return d.remaining == .5f; }), "PIX35 damage vignette and existing direction arc trigger together");
+        player.health = 100;
 
         game.mode_ = MatchMode::TeamElimination;
         game.round_.Reset(RoundConfig{});
@@ -2624,7 +2641,7 @@ struct CS2DGameTestAccess {
         game.Update(.05f, false, player.x + 100, player.y, false,false,false,false,true,true,false,nullptr);
         check(player.reloading && player.stealth && game.GetRoundPhase() == RoundPhase::Live,
               "PIX35 decided Live permits reload and stealth through normal Update entry");
-        game.SwitchWeaponSlot(0);
+        game.SwitchWeaponSlot(1);
         player.reloading = false;
         player.shootCooldown = 0;
         player.ammo = 5;
@@ -3314,8 +3331,13 @@ struct CS2DGameTestAccess {
         ai.scoped = true;
         game.FollowPathTo(bot, ai, 600, 100, 1.0f/60);
         const float scoped = std::hypot(bot.vx, bot.vy);
-        check(normal > 1 && std::abs(scoped/normal - Tuning::ScopeMoveMul) < 0.01f,
-              "scoped BOT path movement uses the same 0.6 multiplier");
+        check(std::abs(normal - Tuning::BotMoveSpeed) < .1f && std::abs(scoped - normal) < .1f,
+              "BOT path movement shares walking speed with and without a scope");
+        bot.x = bot.y = 100;
+        bot.stealth = true;
+        game.FollowPathTo(bot, ai, 600, 100, 1.0f/60);
+        check(std::abs(std::hypot(bot.vx, bot.vy) - Tuning::BotStealthSpeed) < .1f,
+              "BOT path movement uses the shared stealth speed");
     }
 
     static void TestSharedBotVisibility() {
@@ -4050,28 +4072,44 @@ struct CS2DGameTestAccess {
         game.clockSec_ += 4.0f;
         ct.plan.slots[0] = hold;
         game.CoachApplyPlan(Team::CT);
-        const float start = game.RoleSpeedMul(sniper, BotRole::Awper);
-        game.clockSec_ += 1.5f;
-        const float half = game.RoleSpeedMul(sniper, BotRole::Awper);
-        game.clockSec_ += 1.5f;
-        const float end = game.RoleSpeedMul(sniper, BotRole::Awper);
-        const auto closeEnough = [](float a, float b) { return std::abs(a - b) < 0.001f; };
-        std::printf("PIX-37 Lurk to Awper multiplier %.3f -> %.3f -> %.3f\n", start, half, end);
-        check(closeEnough(start, Tuning::SpeedMulLurk) && closeEnough(end, Tuning::SpeedMulAwper) &&
-              closeEnough(half, (start + end) * 0.5f), "PIX-37 T26/T27 Awper speed settles linearly in three seconds");
         game.UpdateBOTs(1.0f / 60.0f, nullptr);
-        const float actualSpeed = std::hypot(bot.vx, bot.vy);
-        const float expectedSpeed = Tuning::BotMoveSpeed * bot.CurrentWeapon().moveSpeedMul * end;
-        std::printf("PIX-37 Jungle Awper velocity %.2f (expected %.2f)\n", actualSpeed, expectedSpeed);
         check(ai.goalArea == hold.area && ai.planHoldX == awperAnchor->first &&
-              ai.planHoldY == awperAnchor->second && std::abs(actualSpeed - expectedSpeed) < 0.1f,
-              "PIX-37 T26 BOT movement uses the Awper cap en route to Jungle");
-        game.SetRoleWithTransition(sniper, BotRole::Entry);
-        game.clockSec_ += 0.75f;
-        const float before = game.RoleSpeedMul(sniper, BotRole::Entry);
-        game.SetRoleWithTransition(sniper, BotRole::Lurk);
-        check(closeEnough(before, game.RoleSpeedMul(sniper, BotRole::Lurk)),
-              "PIX-37 T27 mid-transition reassignment preserves current speed");
+              ai.planHoldY == awperAnchor->second,
+              "PIX-37 T26 BOT keeps the Awper assignment en route to Jungle");
+        const float expectedSpeed = Tuning::BotSpeed(bot.stealth);
+        check(std::abs(std::hypot(bot.vx, bot.vy) - expectedSpeed) < 0.1f,
+              "BOT pathing uses the shared walk or stealth speed");
+
+    }
+
+    static void TestSaveGunSpacing() {
+        CS2DGame game;
+        game.SetMatchMode(MatchMode::BombDefusal);
+        const auto map = PathUtils::ResolveAppPath("assets/cs2d/maps/mirage.tmj");
+        if (!game.LoadMap(map, nullptr, true)) {
+            check(false, "Mirage save fixture loads");
+            return;
+        }
+        float bx = 0, by = 0;
+        if (!game.GetBombSiteCenter(0, bx, by)) return;
+        game.bombX_ = bx;
+        game.bombY_ = by;
+        std::vector<Vec2> destinations;
+        for (size_t slot = 0; slot < game.actors_.size(); ++slot) {
+            const auto& actor = game.actors_[slot];
+            if (!actor.IsBot() || actor.team != Team::CT) continue;
+            float x = 0, y = 0;
+            const bool found = game.SaveGunRetreatPoint(slot, x, y);
+            check(found, "Each CT BOT gets a walkable save destination");
+            if (!found) continue;
+            check(std::hypot(x - bx, y - by) >= Tuning::SaveGunMinBombDist - .01f,
+                  "Save destination is outside the bomb danger area");
+            check(std::all_of(destinations.begin(), destinations.end(), [&](Vec2 other) {
+                return std::hypot(x - other.x, y - other.y) >= 71.9f;
+            }), "Save destinations stay separated");
+            destinations.push_back({x, y});
+        }
+        check(destinations.size() >= 4, "Save spacing fixture exercises at least four CT BOTs");
     }
 
     static void TestPix37RotateSchema() {
@@ -4983,12 +5021,14 @@ struct SpriteAssetReview {
             renderer.Initialize(software, "assets/cs2d/maps", 320, 240);
             CS2DGame game;
             game.SetMatchMode(MatchMode::BombDefusal);
-            if (game.LoadMap(MapPath(), &renderer, true)) {
+            const auto map = PathUtils::ResolveAppPath("assets/cs2d/maps/mirage.tmj");
+            if (game.LoadMap(map, &renderer, true)) {
                 const bool hasPerimeter = renderer.perimeterTex_ != nullptr;
                 std::printf("[PIX-38] perimeter=%s rect=%.0fx%.0f map=%.0fx%.0f\n",
                             hasPerimeter ? "yes" : "no",
                             renderer.perimeterWorldRect_.w, renderer.perimeterWorldRect_.h,
                             game.GetWorld().GetMapPixelW(), game.GetWorld().GetMapPixelH());
+                check(hasPerimeter && renderer.perimeterGroundTex_, "Mirage loads its perimeter and ground tile");
                 if (hasPerimeter) {
                     check(renderer.perimeterWorldRect_.w > game.GetWorld().GetMapPixelW() &&
                           renderer.perimeterWorldRect_.h > game.GetWorld().GetMapPixelH(),
@@ -4997,6 +5037,20 @@ struct SpriteAssetReview {
                 renderer.BuildRadarTexture();
                 check(renderer.radarMapTex_ != nullptr,
                       "PIX-38 the radar base texture bakes with the perimeter pass");
+                const auto& world = game.GetWorld();
+                SDL_SetRenderDrawColor(software, 255, 0, 255, 255);
+                SDL_RenderClear(software);
+                renderer.DrawRadarHUD(0, world.GetMapPixelH() / 2, 0, {},
+                    world.GetMapPixelW(), world.GetMapPixelH(), true, false, false, 255,
+                    180, .5f, true, 320, 240);
+                SDL_RenderPresent(software);
+                const auto* row = static_cast<const Uint8*>(surface->pixels) + 120 * surface->pitch;
+                const auto* outerGround = row + 95 * 4;
+                check(outerGround[0] != 255 || outerGround[1] != 0 || outerGround[2] != 255,
+                      "Mirage radar shows outside-map ground within the circle near a map edge");
+                const auto* corner = static_cast<const Uint8*>(surface->pixels) + 31 * surface->pitch + 71 * 4;
+                check(corner[0] == 255 && corner[1] == 0 && corner[2] == 255,
+                      "Mirage radar keeps its transparent corners");
             }
         }
         if (software) SDL_DestroyRenderer(software);
@@ -5226,11 +5280,21 @@ static void TestPix34Input() {
     SDL_Event focus{};
     focus.type = SDL_WINDOWEVENT;
     focus.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    SDL_StartTextInput();
+    input.SetGameplayTextInputSuppressed(true);
+    check(!SDL_IsTextInputActive(), "Gameplay suspends text composition");
     SDL_PushEvent(&focus);
     input.captureKey = true;
     input.ProcessEvents(nullptr);
     check(!input.IsDown(GameAction::QuickSwitch) && !input.captureKey,
           "round2 focus loss clears held actions and capture state");
+    check(SDL_IsTextInputActive(), "Alt-Tab restores the previous text input state");
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+    SDL_PushEvent(&focus);
+    input.ProcessEvents(nullptr);
+    check(!SDL_IsTextInputActive(), "Returning to a match suspends text composition again");
+    input.SetGameplayTextInputSuppressed(false);
+    check(SDL_IsTextInputActive(), "Leaving the match restores the previous text input state");
     input.gameplayContext = false;
     input.bindings.keys[static_cast<int>(GameAction::Pause)] = InputBinding::Mouse(SDL_BUTTON_X2);
     mouse.button.button = SDL_BUTTON_X2;
@@ -6435,6 +6499,14 @@ int main(int argc,char** argv) {
         EngineTestAccess::CaptureSceneryMenu(2, "build-evidence/menu-pair/mirage/game");
         return g_fail ? 1 : 0;
     }
+    if (argc > 1 && std::string(argv[1]) == "--gameplay-polish") {
+        CS2DGameTestAccess::TestPix35();
+        CS2DGameTestAccess::TestSaveGunSpacing();
+        TestPix34Input();
+        SpriteAssetReview::TestPix38RadarPerimeter();
+        std::printf("Gameplay polish: %d passed, %d failed\n", g_pass, g_fail);
+        return g_fail ? 1 : 0;
+    }
     if (argc > 1 && std::string(argv[1]) == "--pix37-coach") {
         CS2DGameTestAccess::TestPix37CoachWiring();
         CS2DGameTestAccess::TestPix37RotateSchema();
@@ -6536,6 +6608,7 @@ int main(int argc,char** argv) {
     }
     CS2DGameTestAccess::TestPerformanceInterpolation();
     CS2DGameTestAccess::TestPix35();
+    CS2DGameTestAccess::TestSaveGunSpacing();
     CS2DGameTestAccess::TestPix36BulletSpeeds();
     CS2DGameTestAccess::TestPix36HighSpeedHit();
     CS2DGameTestAccess::TestPix36SpectateUnion();

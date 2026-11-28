@@ -844,7 +844,6 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
                         input.captureKey = true;
                         input.capturedInput = {};
                     }
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s · %s", ActionNames[i], label.c_str());
                     ImGui::EndDisabled();
                     ImGui::PopID();
                 }

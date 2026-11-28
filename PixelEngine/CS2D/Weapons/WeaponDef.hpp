@@ -341,6 +341,50 @@ inline constexpr float kArmorPen[] = {
     // C4
     1.00f,
 };
+struct HeadshotStats {
+    int baseDamage;
+    float multiplier;
+    float armorPenetration;
+    float rangeModifier;
+};
+
+// Valve's CS2 weapons.vdata (GameTracking-CS2 04d3e4a67ac6). The table starts
+// with Glock18 and uses CS2's per-pellet damage for shotguns.
+inline constexpr HeadshotStats kHeadshotStats[] = {
+    // Pistols: Glock-18 through R8 Revolver, followed by the Zeus placeholder.
+    {30, 4, .47f, .85f}, {35, 4, .505f, .91f}, {35, 4, .505f, .91f},
+    {38, 4, .575f, .79f}, {38, 4, .64f, .90f}, {32, 4, .9115f, .81f},
+    {33, 4, .906f, .79f}, {31, 4, .7765f, .85f}, {53, 3.9f, .932f, .85f},
+    {86, 4, .932f, .94f}, {},
+    // SMGs: MAC-10, MP9, MP7, MP5-SD, UMP-45, P90.
+    {29, 4, .575f, .80f}, {26, 4, .60f, .87f}, {30, 4, .625f, .87f},
+    {28, 4, .625f, .87f}, {35, 4, .65f, .75f}, {26, 4, .69f, .86f},
+    // Rifles: Galil AR, FAMAS, AK-47, M4A4, M4A1-S, SG 553, AUG.
+    {30, 4, .775f, .98f}, {30, 4, .70f, .96f}, {36, 4, .775f, .98f},
+    {33, 4, .70f, .97f}, {38, 3.475f, .70f, .94f}, {30, 4, 1, .98f},
+    {28, 4, .90f, .98f},
+    // Snipers: SSG 08, AWP, SCAR-20, G3SG1.
+    {88, 4, .85f, .98f}, {115, 4, .975f, .99f},
+    {80, 4, .825f, .98f}, {80, 4, .825f, .98f},
+    // Shotgun pellets: Nova, XM1014, Sawed-Off, MAG-7.
+    {26, 4, .50f, .70f}, {20, 4, .80f, .70f},
+    {32, 4, .75f, .45f}, {30, 4, .75f, .45f},
+    // Machine guns: M249, Negev.
+    {32, 4, .80f, .97f}, {35, 4, .71f, .97f}
+};
+static_assert(sizeof(kHeadshotStats) / sizeof(*kHeadshotStats) ==
+              static_cast<int>(WeaponId::Negev) - static_cast<int>(WeaponId::Glock18) + 1);
+
+inline const HeadshotStats* GetHeadshotStats(WeaponId id) {
+    if (id < WeaponId::Glock18 || id > WeaponId::Negev || id == WeaponId::Zeus)
+        return nullptr;
+    return &kHeadshotStats[static_cast<int>(id) - static_cast<int>(WeaponId::Glock18)];
+}
+
+inline bool IsBoltAction(WeaponId id) {
+    return id == WeaponId::AWP || id == WeaponId::SSG08;
+}
+
 inline constexpr int kArmorPenCount =
     static_cast<int>(sizeof(kArmorPen) / sizeof(kArmorPen[0]));
 

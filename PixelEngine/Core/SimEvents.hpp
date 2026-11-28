@@ -92,7 +92,7 @@ struct SimEvent {
     bool flagA = false;
     bool flagB = false;
     bool flagC = false;
-    bool flagD = false;
+    bool flagD = false; // ShotFired: decoy. HitConfirm: headshot.
 
     GrenadeEventKind grenadeKind = GrenadeEventKind::PullPin;
     BombEventKind    bombKind    = BombEventKind::Beep;

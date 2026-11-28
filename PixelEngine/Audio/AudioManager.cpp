@@ -197,6 +197,7 @@ bool AudioManager::Initialize() {
 
     // ---- 通用反馈 ----
     hitSound = loadChunk("assets/audio/sfx_hit.wav", "命中");
+    headshotSound = loadChunk("assets/audio/sfx_headshot.wav", "爆头");
     killSound = loadChunk("assets/audio/sfx_kill.mp3", "击杀");
     armorHitSound = loadChunk("assets/audio/sfx_armor_hit.wav", "护甲受击");
     dryFireSound = loadChunk("assets/audio/sfx_dryfire.wav", "空仓");
@@ -220,7 +221,6 @@ bool AudioManager::Initialize() {
     bombPlantSound      = loadChunk("assets/audio/bomb_planted.mp3", "下包");
     bombDefuseSound     = loadChunk("assets/audio/bomb_defused.mp3", "拆包");
     bombBeepSound       = loadChunk("assets/audio/bomb_beep.wav", "C4 滴答");
-    roundWinSound       = loadChunk("assets/audio/round_win.wav", "回合胜利");
     daggerSound         = loadChunk("assets/audio/melee_knife.wav", "匕首攻击");
 
     // ---- 换弹音效 ----
@@ -272,6 +272,7 @@ void AudioManager::Clean() {
     }
     if (daggerSound) { Mix_FreeChunk(daggerSound); daggerSound = nullptr; }
     if (hitSound) { Mix_FreeChunk(hitSound); hitSound = nullptr; }
+    if (headshotSound) { Mix_FreeChunk(headshotSound); headshotSound = nullptr; }
     if (killSound) { Mix_FreeChunk(killSound); killSound = nullptr; }
 
     // 战局事件
@@ -288,7 +289,6 @@ void AudioManager::Clean() {
     if (bombPlantSound)      { Mix_FreeChunk(bombPlantSound);      bombPlantSound = nullptr; }
     if (bombDefuseSound)     { Mix_FreeChunk(bombDefuseSound);     bombDefuseSound = nullptr; }
     if (bombBeepSound)       { Mix_FreeChunk(bombBeepSound);       bombBeepSound = nullptr; }
-    if (roundWinSound)       { Mix_FreeChunk(roundWinSound);       roundWinSound = nullptr; }
     if (footstepSound)       { Mix_FreeChunk(footstepSound);       footstepSound = nullptr; }
     if (armorHitSound)       { Mix_FreeChunk(armorHitSound);       armorHitSound = nullptr; }
     if (dryFireSound) { Mix_FreeChunk(dryFireSound); dryFireSound = nullptr; }
@@ -411,6 +411,8 @@ Mix_Chunk* AudioManager::ChunkFor(SoundEffect effect) const {
         case SoundEffect::DAGGER_FIRE:      return daggerSound;
         case SoundEffect::KATANA_SWING:     return daggerSound;
         case SoundEffect::HIT:              return hitSound;
+        case SoundEffect::HEADSHOT:         return headshotSound ? headshotSound : hitSound;
+        case SoundEffect::SNIPER_BOLT:      return weaponSwitch_[static_cast<size_t>(WeaponClass::Sniper)];
         case SoundEffect::KILL:             return killSound;
 
         case SoundEffect::GRENADE_THROW:   return grenadeThrowSound;
@@ -426,7 +428,6 @@ Mix_Chunk* AudioManager::ChunkFor(SoundEffect effect) const {
         case SoundEffect::BOMB_PLANT:       return bombPlantSound;
         case SoundEffect::BOMB_DEFUSE:      return bombDefuseSound;
         case SoundEffect::BOMB_BEEP:        return bombBeepSound;
-        case SoundEffect::ROUND_WIN:        return roundWinSound;
         case SoundEffect::FOOTSTEP:         return footstepSound;
         case SoundEffect::ARMOR_HIT:        return armorHitSound;
 

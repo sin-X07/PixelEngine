@@ -67,16 +67,32 @@ float CS2DSimulation::GetRecoilBloom() const {
 
 void CS2DSimulation::MoveWithCollision(Player& entity, float dt) {
     const float half = entity.size * 0.5f;
+    const auto canOccupy = [&](float x, float y) {
+        if (world_->CheckRectCollision(x - half, y - half, entity.size, entity.size))
+            return false;
+        for (const auto& other : actors_) {
+            if (&other == &entity || !other.IsActive() || !other.alive ||
+                (!entity.IsBot() && !other.IsBot()))
+                continue;
+            const float radius = (entity.size + other.size) * .4f;
+            const float dx = x - other.x, dy = y - other.y;
+            const float nextSq = dx * dx + dy * dy;
+            if (nextSq >= radius * radius) continue;
+            const float ox = entity.x - other.x, oy = entity.y - other.y;
+            if (nextSq < ox * ox + oy * oy) return false;
+        }
+        return true;
+    };
 
     const float nx = entity.x + entity.vx * dt;
-    if (!world_->CheckRectCollision(nx - half, entity.y - half, entity.size, entity.size)) {
+    if (canOccupy(nx, entity.y)) {
         entity.x = nx;
     } else {
         entity.vx = 0.0f;
     }
 
     const float ny = entity.y + entity.vy * dt;
-    if (!world_->CheckRectCollision(entity.x - half, ny - half, entity.size, entity.size)) {
+    if (canOccupy(entity.x, ny)) {
         entity.y = ny;
     } else {
         entity.vy = 0.0f;
@@ -293,6 +309,7 @@ void CS2DSimulation::UpdateBullets(float dt) {
         bullet.y += bullet.vy * scale;
         bullet.traveled += distance;
         const bool reachedRange = bullet.traveled >= bullet.maxDist;
+        const auto* stats = WeaponDB::GetHeadshotStats(bullet.weapon);
 
         const float wall = visibility_.FirstBulletWallFraction(prevX, prevY, bullet.x, bullet.y);
         float nearest = wall;
@@ -301,6 +318,16 @@ void CS2DSimulation::UpdateBullets(float dt) {
             if (!actor.IsActive() || !actor.alive || bullet.ownerId == actor.id ||
                 !IsHostileTeam(bullet.ownerTeam, actor.team))
                 continue;
+            if (stats) {
+                const auto center = BodyGeometry::Transform({0, 0}, actor.x, actor.y, actor.size,
+                    actor.EffectiveAim(), static_cast<int>(actor.animState), actor.animTimer);
+                const auto head = BodyGeometry::HeadIntersection({prevX, prevY}, {bullet.x, bullet.y},
+                                                                 center, actor.size);
+                if (head && *head < nearest) {
+                    nearest = *head;
+                    hitActor = actor.id;
+                }
+            }
             const float dx = bullet.x - prevX, dy = bullet.y - prevY;
             const float length = std::hypot(dx, dy);
             const float projection =
@@ -368,6 +395,33 @@ void CS2DSimulation::UpdateBullets(float dt) {
                 }
             }
 
+            const float traveled = bullet.traveled - distance * (1 - nearest);
+            bool headshot = false;
+            if (stats && speed > .001f) {
+                const auto center = BodyGeometry::Transform({0, 0}, target.x, target.y, target.size,
+                    target.EffectiveAim(), static_cast<int>(target.animState), target.animTimer);
+                // Body collision stops the bullet at the silhouette. Classify the
+                // incoming line through the target so traversal across ticks does not
+                // change a centered hit into a shoulder hit.
+                const Vec2 impact{bullet.x, bullet.y};
+                const float trace = std::min(target.size, std::max(0.0f, bullet.maxDist - traveled));
+                const float dx = bullet.vx * trace / speed, dy = bullet.vy * trace / speed;
+                const float unobstructed = visibility_.FirstBulletWallFraction(
+                    impact.x, impact.y, impact.x + dx, impact.y + dy);
+                headshot = BodyGeometry::HeadIntersection(impact,
+                    {impact.x + dx * unobstructed, impact.y + dy * unobstructed}, center, target.size).has_value();
+            }
+            int damage = bullet.damage;
+            float penetration = WeaponDB::ArmorPen(bullet.weapon);
+            if (headshot) {
+                damage = static_cast<int>(stats->baseDamage * stats->multiplier *
+                    std::pow(stats->rangeModifier, traveled / 500.0f));
+                penetration = stats->armorPenetration;
+            }
+            const bool armored = target.armor > 0 && (!headshot || target.helmet);
+            const int previousHealth = target.health;
+            const bool killed = ApplyDamage(target, damage, penetration, headshot);
+
             if (target.id == localActorId_) {
                 SimEvent dmg{};
                 dmg.type = SimEventType::DamageTaken;
@@ -375,14 +429,12 @@ void CS2DSimulation::UpdateBullets(float dt) {
                 dmg.actorId = bullet.ownerId;
                 dmg.dirX = -bullet.vx;
                 dmg.dirY = -bullet.vy;
-                dmg.amount = static_cast<float>(bullet.damage);
-                dmg.flagA = (target.armor > 0);
+                dmg.amount = static_cast<float>(previousHealth - target.health);
+                dmg.flagA = armored;
                 dmg.flagB = true;
                 EmitSimEvent(std::move(dmg));
             }
 
-            const bool armored = target.armor > 0;
-            const bool killed = ApplyDamage(target, bullet.damage, WeaponDB::ArmorPen(bullet.weapon));
             if (killed) {
                 OnCombatantKilled(target, bulletOwner, bullet.weapon, bullet.equipmentId, bullet.sourcePosition);
             }
@@ -396,7 +448,7 @@ void CS2DSimulation::UpdateBullets(float dt) {
                 hit.y = target.y;
                 hit.flagA = armored;
                 hit.flagB = killed;
-                hit.flagC = false;
+                hit.flagD = headshot;
                 EmitSimEvent(std::move(hit));
             }
 
@@ -1146,10 +1198,11 @@ CS2DSimulation::ArmorDamageResult CS2DSimulation::ResolveArmorDamage(int amount,
     return r;
 }
 
-bool CS2DSimulation::ApplyDamage(Player& victim, int amount, float armorPen) {
+bool CS2DSimulation::ApplyDamage(Player& victim, int amount, float armorPen, bool requiresHelmet) {
     if (!victim.alive || amount <= 0) return false;
 
-    const ArmorDamageResult r = ResolveArmorDamage(amount, armorPen, victim.armor);
+    const int protection = requiresHelmet && !victim.helmet ? 0 : victim.armor;
+    const ArmorDamageResult r = ResolveArmorDamage(amount, armorPen, protection);
     if (r.armorLoss>0) for (auto& record:victim.armorEquipment) record.used=true;
     victim.armor = std::max(0, victim.armor - r.armorLoss);
     if (victim.armor <= 0) victim.helmet = false;   // 护甲耗尽，头盔失效

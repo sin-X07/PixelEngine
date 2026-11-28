@@ -19,7 +19,6 @@ void CS2DSimulation::EnsureBotAi() {
     if (actorAi_.size() != n) actorAi_.resize(n);
     if (actorSquad_.size() != n) actorSquad_.resize(n);
     if (roleChangedAt_.size() != n) roleChangedAt_.assign(n, -100.0f);
-    if (roleFromMul_.size() != n) roleFromMul_.assign(n, Tuning::SpeedMulSupport);
 }
 
 CS2DSimulation::BotRuntime& CS2DSimulation::AiAt(size_t i) {
@@ -126,25 +125,49 @@ bool CS2DSimulation::SaveGunRetreatPoint(size_t i, float& outX, float& outY) con
     float cx = 0.0f, cy = 0.0f;
     if (!OwnSpawnCentroid(Team::CT, cx, cy)) return false;
 
-    static const float kRing[8] = { 0.0f, 0.79f, 1.57f, 2.36f,
-                                    3.14f, 3.93f, 4.71f, 5.50f };
-    const float ang = kRing[i % 8];
-    const float radii[3] = { 0.0f, Tuning::SaveGunRetreatRing,
-                             Tuning::SaveGunRetreatRing * 2.0f };
+    std::vector<Vec2> spawns;
+    for (const auto& spawn : world_->GetSpawnPoints()) {
+        if (!spawn.teamSpecific || spawn.isCT) spawns.push_back({spawn.x, spawn.y});
+    }
+    if (spawns.empty()) spawns.push_back({cx, cy});
+    std::vector<Vec2> occupied;
     const float minD2 = Tuning::SaveGunMinBombDist * Tuning::SaveGunMinBombDist;
-    for (int pass = 0; pass < 2; ++pass) {
-        for (float r : radii) {
-            const float px = cx + std::cos(ang) * r;
-            const float py = cy + std::sin(ang) * r;
-            if (!pathFinder_.IsWalkableWorld(px, py)) continue;
-            if (pass == 0) {
-                const float dx = px - bombX_;
-                const float dy = py - bombY_;
-                if (dx * dx + dy * dy < minD2) continue;
+    constexpr float spacing = 72.0f;
+    for (size_t slot = 0; slot <= i && slot < actors_.size(); ++slot) {
+        const auto& actor = actors_[slot];
+        if (!actor.IsBot() || actor.team != Team::CT) continue;
+        const auto available = [&](Vec2 p) {
+            if (!pathFinder_.IsWalkableWorld(p.x, p.y) ||
+                world_->CheckRectCollision(p.x - actor.size * .5f, p.y - actor.size * .5f,
+                                           actor.size, actor.size))
+                return false;
+            const float dx = p.x - bombX_, dy = p.y - bombY_;
+            if (dx * dx + dy * dy < minD2) return false;
+            return std::none_of(occupied.begin(), occupied.end(), [&](Vec2 used) {
+                const float x = used.x - p.x, y = used.y - p.y;
+                return x * x + y * y < spacing * spacing;
+            });
+        };
+        bool found = false;
+        for (int ring = 0; ring <= 8 && !found; ++ring) {
+            for (size_t s = 0; s < spawns.size() && !found; ++s) {
+                const auto base = spawns[(slot + s) % spawns.size()];
+                const int points = ring == 0 ? 1 : 12;
+                for (int k = 0; k < points; ++k) {
+                    const float angle = 2 * Tuning::Pi * (static_cast<int>(slot) + k) / points;
+                    const Vec2 candidate{base.x + std::cos(angle) * ring * spacing,
+                                         base.y + std::sin(angle) * ring * spacing};
+                    if (!available(candidate)) continue;
+                    occupied.push_back(candidate);
+                    if (slot == i) {
+                        outX = candidate.x;
+                        outY = candidate.y;
+                        return true;
+                    }
+                    found = true;
+                    break;
+                }
             }
-            outX = px;
-            outY = py;
-            return true;
         }
     }
     return false;
@@ -178,8 +201,8 @@ bool CS2DSimulation::NudgeOutOfStuck(Player& bot, BotRuntime& ai) {
         ai.detourX = std::cos(ang);
         ai.detourY = std::sin(ang);
         ai.detourTimer = 0.45f;      // 沿这个方向走一小段，再回到寻路
-        bot.vx = ai.detourX * Tuning::BotMoveSpeed;
-        bot.vy = ai.detourY * Tuning::BotMoveSpeed;
+        bot.vx = ai.detourX * Tuning::BotSpeed(bot.stealth);
+        bot.vy = ai.detourY * Tuning::BotSpeed(bot.stealth);
         return true;
     }
     return false;
@@ -336,6 +359,11 @@ CS2DSimulation::BodyVisibility CS2DSimulation::QueryBodyVisibility(const Player 
     const auto &pose = BodyGeometry::Get(target.spriteKey, ActorPoseSlot(target));
     std::array<bool, BodyGeometry::Resolution * BodyGeometry::Resolution> visible{};
     int count = 0;
+    float closestBodyAim = target.size;
+    const float headRadius = BodyGeometry::HeadRadiusFraction * target.size;
+    const bool aimZones = observerIsBot && distance > .001f;
+    if (aimZones && CanSeePoint(observer, center.x, center.y))
+        result.headAim = center;
     const float cosine=std::cos(targetAim+Tuning::Pi*.5f), sine=std::sin(targetAim+Tuning::Pi*.5f);
     for (const auto local : pose.samples) {
         const Vec2 point{center.x+target.size*(local.x*cosine-local.y*sine),
@@ -346,6 +374,15 @@ CS2DSimulation::BodyVisibility CS2DSimulation::QueryBodyVisibility(const Player 
         const int y = static_cast<int>((local.y + .5f) * BodyGeometry::Resolution);
         visible[y * BodyGeometry::Resolution + x] = true;
         ++count;
+        if (aimZones) {
+            const float offset = std::abs((point.x - center.x) * dy -
+                                          (point.y - center.y) * dx) / distance;
+            const float score = std::abs(offset - headRadius * 1.65f);
+            if (offset > headRadius * 1.25f && score < closestBodyAim) {
+                closestBodyAim = score;
+                result.bodyAim = point;
+            }
+        }
     }
     result.fraction = pose.samples.empty() ? 0 : static_cast<float>(count) / pose.samples.size();
     // Select an actual pixel in the largest connected exposed body region.
@@ -485,22 +522,22 @@ void CS2DSimulation::RefreshRolesForTeam(Team t) {
             if (so.role == CoachRole::Anchor) planWantsAnchor = true;
         }
         if (entries == 0 && bestEntry >= 0 && planWantsEntry) {
-            SetRoleWithTransition(static_cast<size_t>(bestEntry), BotRole::Entry);
+            SetBotRole(static_cast<size_t>(bestEntry), BotRole::Entry);
             ++counters_.roleSwitches;
         }
         if (anchors == 0 && bestAnchor >= 0 && bestAnchor != bestEntry && planWantsAnchor) {
-            SetRoleWithTransition(static_cast<size_t>(bestAnchor), BotRole::Anchor);
+            SetBotRole(static_cast<size_t>(bestAnchor), BotRole::Anchor);
             ++counters_.roleSwitches;
         }
         return;
     }
 
     if (entries == 0 && bestEntry >= 0) {
-        SetRoleWithTransition(static_cast<size_t>(bestEntry), BotRole::Entry);
+        SetBotRole(static_cast<size_t>(bestEntry), BotRole::Entry);
         ++counters_.roleSwitches;
     }
     if (anchors == 0 && bestAnchor >= 0 && bestAnchor != bestEntry) {
-        SetRoleWithTransition(static_cast<size_t>(bestAnchor), BotRole::Anchor);
+        SetBotRole(static_cast<size_t>(bestAnchor), BotRole::Anchor);
         ++counters_.roleSwitches;
     }
 }
@@ -654,7 +691,7 @@ void CS2DSimulation::AssignSquadRoles(bool dynamic) {
                 continue;
             }
             if (actorSquad_[bi].role != role) {
-                SetRoleWithTransition(bi, role);
+                SetBotRole(bi, role);
                 if (dynamic) ++counters_.roleSwitches;
             }
             if (bi < roleChangedAt_.size()) roleChangedAt_[bi] = clockSec_;
@@ -746,9 +783,8 @@ void CS2DSimulation::AccumulateSeparation(const Player& self, float& outX, float
         if (d2 >= kSepDeadZone * kSepDeadZone) continue;
 
         if (d2 < 0.01f) {
-            outX += (self.team == Team::T) ? 1.0f : -1.0f;
-            outY += 1.0f;
-            return;
+            outX += (self.id < other.id) ? -1.0f : 1.0f;
+            continue;
         }
 
         const float d = std::sqrt(d2);

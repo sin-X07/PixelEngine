@@ -27,10 +27,9 @@ private:
     // 每帧原始事件回调（供 ImGui 等 UI 后端消费）
     std::function<void(const SDL_Event&)> eventCallback;
 
-    // Windows 键盘布局接管
-    std::uintptr_t originalKeyboardLayout = 0;
-    bool keyboardLayoutCaptured = false;
-    bool englishKeyboardLayoutActivated = false;
+    bool gameplaySuppressesTextInput_ = false;
+    bool restoreTextInput_ = false;
+    void UpdateTextInput();
 
 public:
     KeyBindings bindings;
@@ -42,8 +41,6 @@ public:
     bool gameplayContext = false;
     bool uiConsumesMouse = true;
     bool helpRequested = false;
-    InputManager();
-    ~InputManager() { RestoreOriginalKeyboardLayout(); }
 
     void SetBindings(const KeyBindings& value) {
         if (bindings.keys != value.keys) { held_.fill(false); pressed_.fill(false); released_.fill(false); }
@@ -59,8 +56,7 @@ public:
     // 设置原始事件回调（每 poll 到一个 event 时调用一次）
     void SetEventCallback(std::function<void(const SDL_Event&)> cb) { eventCallback = std::move(cb); }
 
-    void SwitchToEnglishKeyboardLayout();
-    void RestoreOriginalKeyboardLayout();
+    void SetGameplayTextInputSuppressed(bool suppressed);
 
     // 状态查询
     bool IsQuitRequested() const { return quitRequested; }

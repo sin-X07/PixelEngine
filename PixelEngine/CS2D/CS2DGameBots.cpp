@@ -310,7 +310,7 @@ ActorId CS2DSimulation::PickCoverBot(ActorId defuser) const {
 // ============================================================================
 
 bool CS2DSimulation::FollowPathTo(Player& bot, BotRuntime& ai, float destX, float destY,
-                            float dt, float speedMul) {
+                            float dt) {
     if (!pathFinder_.IsBuilt()) return false;
 
     // 到达死区：距目标很近时直接停下，别再为几个像素反复微调
@@ -419,14 +419,7 @@ bool CS2DSimulation::FollowPathTo(Player& bot, BotRuntime& ai, float destX, floa
     const float d  = std::sqrt(dx * dx + dy * dy);
     if (d < 0.001f) return false;
 
-    const float weaponMul = bot.CurrentWeapon().moveSpeedMul * (ai.scoped ? Tuning::ScopeMoveMul : 1.0f);
-    // 教练节奏：fast 略快、slow 略慢（只影响推进欲望，不影响武器惩罚）
-    const Tempo tempo = GetCoachPlan(bot.team).tempo;
-    const float tempoMul = (tempo == Tempo::Fast) ? 1.08f
-                         : (tempo == Tempo::Slow) ? 0.92f : 1.0f;
-    const float speed = Tuning::BotMoveSpeed * weaponMul * tempoMul
-                      * std::clamp(speedMul, Tuning::SpeedMulMin, 1.0f);
-    const float moveSpeed = bot.stealth ? std::min(speed, Tuning::BotStealthSpeed) : speed;
+    const float moveSpeed = Tuning::BotSpeed(bot.stealth);
     // 绕行状态：卡住后沿侧向方向走一小段时间（不再瞬移）
     if (ai.detourTimer > 0.0f) {
         ai.detourTimer -= dt;
@@ -474,11 +467,11 @@ bool CS2DSimulation::FollowPathTo(Player& bot, BotRuntime& ai, float destX, floa
         if (dot < 24.0f) {
             bot.vx += dx / d * 40.0f;
             bot.vy += dy / d * 40.0f;
-            const float s2 = std::sqrt(bot.vx * bot.vx + bot.vy * bot.vy);
-            if (s2 > moveSpeed) {
-                bot.vx = bot.vx / s2 * moveSpeed;
-                bot.vy = bot.vy / s2 * moveSpeed;
-            }
+        }
+        const float speed = std::hypot(bot.vx, bot.vy);
+        if (speed > .001f) {
+            bot.vx *= moveSpeed / speed;
+            bot.vy *= moveSpeed / speed;
         }
     }
 
@@ -722,7 +715,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
             if (d2 > Tuning::TradeMinDist * Tuning::TradeMinDist &&
                 d2 < Tuning::TradeMaxDist * Tuning::TradeMaxDist) {
                 ai.tradePushed = true;
-                if (FollowPathTo(bot, ai, lastDeathX_, lastDeathY_, dt, 1.0f)) continue;
+                if (FollowPathTo(bot, ai, lastDeathX_, lastDeathY_, dt)) continue;
             }
         }
 
@@ -732,7 +725,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
             float covX = 0.0f, covY = 0.0f;
             if (FindCoverPoint(bot, ai.threatX, ai.threatY, covX, covY)) {
                 if (bot.ammo <= 0 && !bot.reloading && bot.reserve > 0) StartReload(bot);
-                if (FollowPathTo(bot, ai, covX, covY, dt, 1.0f)) continue;
+                if (FollowPathTo(bot, ai, covX, covY, dt)) continue;
             }
         }
 
@@ -879,7 +872,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                             escapeY = probe.y;
                         }
                     }
-                    if (best < currentRisk && FollowPathTo(bot, ai, escapeX, escapeY, dt, 1))
+                    if (best < currentRisk && FollowPathTo(bot, ai, escapeX, escapeY, dt))
                         continue;
                 }
             }
@@ -905,7 +898,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                 }
             }
             if (bestDistance < 1e9f)
-                escapingFire = FollowPathTo(bot, ai, escapeX, escapeY, dt, 1);
+                escapingFire = FollowPathTo(bot, ai, escapeX, escapeY, dt);
         }
         if (escapingFire)
             continue;
@@ -947,7 +940,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                     ax = std::clamp(ax, 1.0f, world_->GetMapPixelW() - 1.0f);
                     ay = std::clamp(ay, 1.0f, world_->GetMapPixelH() - 1.0f);
                 }
-                if (FollowPathTo(bot, ai, ax, ay, dt, 1.0f)) {
+                if (FollowPathTo(bot, ai, ax, ay, dt)) {
                     ai.assistCooldown = Tuning::ai::AssistPushCooldown;
                     ++counters_.assistPushes;
                     if (ai.reactionLogCooldown <= 0.0f) {
@@ -1023,7 +1016,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                 bot.vx = bot.vy = 0.0f;
                 continue;
             }
-            if (FollowPathTo(bot, ai, hearStep.x, hearStep.y, dt, 1.0f)) {
+            if (FollowPathTo(bot, ai, hearStep.x, hearStep.y, dt)) {
                 continue;
             }
         }
@@ -1041,8 +1034,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                           << (ai.goalArea.empty() ? "" : (" " + ai.goalArea)) << std::endl;
                 ai.hasPlanHold = false;
             } else {
-                const float planMul = RoleSpeedMul(i, order.role);   // T26/T27：含 Lurk/Awper 与过渡插值
-                if (FollowPathTo(bot, ai, ai.planHoldX, ai.planHoldY, dt, planMul)) {
+                if (FollowPathTo(bot, ai, ai.planHoldX, ai.planHoldY, dt)) {
                     continue;
                 }
             }
@@ -1195,7 +1187,6 @@ void CS2DSimulation::UpdateBOTs(float dt) {
         // ---- 目标引导：A* 寻路推进 ----
         // 角色行进速度：突破手全速、支援略慢、断后明显靠后
         const float aggr = TempoAggression(GetCoachPlan(bot.team).tempo);
-        const float roleMul = RoleSpeedMul(i, order.role);   // T26/T27：含 Lurk/Awper 与过渡插值
         // 本帧是否已由寻路接管移动（否则交给下方交火机动处理）
         bool pathTookMove = false;
         {
@@ -1215,6 +1206,8 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                 const int aliveT = AliveCount(Team::T);
                 if (aliveCT <= Tuning::SaveGunMaxAliveCT && aliveT >= Tuning::SaveGunMinAliveT) {
                     ai.saveGun = true;
+                    float x = 0, y = 0;
+                    if (SaveGunRetreatPoint(i, x, y)) ai.saveGunPoint = Vec2{x, y};
                     std::cout << "[SaveGun] #" << i << " round " << round_.RoundNumber()
                               << " CT=" << aliveCT << " T=" << aliveT
                               << " bombLeft=" << bombTimer_ << "s, retreating to save gun"
@@ -1294,14 +1287,9 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                     if (ai.saveGun) {
                         // P3-savegun: retreat to the CT spawn and hold an angle
                         // on the bomb instead of feeding the retake.
-                        float sx = 0.0f, sy = 0.0f;
-                        if (SaveGunRetreatPoint(i, sx, sy)) {
-                            destX = sx;
-                            destY = sy;
-                        } else {
-                            destX = bot.x;
-                            destY = bot.y;
-                        }
+                        const auto point = ai.saveGunPoint.value_or(Vec2{bot.x, bot.y});
+                        destX = point.x;
+                        destY = point.y;
                         hasDest = true;
                         destIsObjective = true;
                         if (!visibleTarget)
@@ -1527,7 +1515,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                 // 有明确目的地时一律走 A* 寻路（含拐角转向/卡墙脱困）。
                 // 交火中同样寻路：以前的 closeCombat 分支会把移动交给执行器的
                 // 写死几何位移，绕开寻路导致撞墙。
-                if (FollowPathTo(bot, ai, destX, destY, dt, roleMul)) {
+                if (FollowPathTo(bot, ai, destX, destY, dt)) {
                     pathTookMove = true;   // 本帧移动已由寻路接管
                 }
             }
@@ -1654,14 +1642,12 @@ void CS2DSimulation::UpdateBOTs(float dt) {
             }
 
             if (mvx != 0.0f || mvy != 0.0f) {
-                // 与寻路保持同一套速度基准：基础速度 × 武器倍率 × 角色倍率
-                const float cap = Tuning::BotMoveSpeed * def.moveSpeedMul * roleMul * (ai.scoped ? Tuning::ScopeMoveMul : 1.0f);
-                const float spd = (maneuver == BotManeuver::BackOff ? cap : cap * 0.55f);
-                float vx = mvx * spd;
-                float vy = mvy * spd;
+                const float speedLimit = Tuning::BotSpeed(bot.stealth);
+                float vx = mvx * speedLimit;
+                float vy = mvy * speedLimit;
 
                 const float half = bot.size * 0.5f;
-                const float probe = std::max(24.0f, spd * dt * 4.0f);
+                const float probe = std::max(24.0f, speedLimit * dt * 4.0f);
                 auto blockedAt = [&](float dx, float dy) {
                     return !world_ || world_->CheckRectCollision(bot.x + dx * probe - half,
                                                                  bot.y + dy * probe - half,
@@ -1675,7 +1661,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                         const float altX = ny * ai.strafeSide;
                         const float altY = -nx * ai.strafeSide;
                         if (!blockedAt(altX, altY)) {
-                            vx = altX * spd; vy = altY * spd;
+                            vx = altX * speedLimit; vy = altY * speedLimit;
                             ai.strafeSide = -ai.strafeSide;
                             ai.strafeSideTimer = Tuning::ai::StrafeDirHold;
                             solved = true;
@@ -1688,7 +1674,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                             const float ang = baseAng + kOffsets[k];
                             const float cx = std::cos(ang), cy = std::sin(ang);
                             if (!blockedAt(cx, cy)) {
-                                vx = cx * spd; vy = cy * spd;
+                                vx = cx * speedLimit; vy = cy * speedLimit;
                                 solved = true;
                             }
                         }
@@ -1700,7 +1686,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                         const float fy = bot.y + std::sin(flankAng) * 140.0f;
                         if (world_ && !world_->CheckRectCollision(fx - half, fy - half,
                                                                   bot.size, bot.size) &&
-                            FollowPathTo(bot, ai, fx, fy, dt, roleMul)) {
+                            FollowPathTo(bot, ai, fx, fy, dt)) {
                             solved = true;
                             pathTookMove = true;   // 位移已由寻路完成
                             vx = 0.0f; vy = 0.0f;
@@ -1714,11 +1700,10 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                     float sepX = 0.0f, sepY = 0.0f;
                     AccumulateSeparation(bot, sepX, sepY);
                     ApplyAvoidance(vx, vy, sepX, sepY);
-                    // 避障会叠加分离力，必须重新钳到持械上限，否则会突然加速
-                    const float s2 = std::sqrt(vx * vx + vy * vy);
-                    if (s2 > cap && s2 > 0.001f) {
-                        vx = vx / s2 * cap;
-                        vy = vy / s2 * cap;
+                    const float speed = std::hypot(vx, vy);
+                    if (speed > .001f) {
+                        vx *= speedLimit / speed;
+                        vy *= speedLimit / speed;
                     }
                 }
                 bot.vx = vx;
@@ -1812,7 +1797,20 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                                            bot.fireStates[bot.weaponSlot].shot);
                     std::uniform_real_distribution<float> spreadDist(-spread, spread);
                     bot.ApplyWeaponRecoil(scope);
-                    const float aimBase = bot.EffectiveAim();
+                    float aimBase = bot.EffectiveAim();
+                    if (WeaponDB::GetHeadshotStats(def.id)) {
+                        const auto exposed = QueryBodyVisibility(bot, *target);
+                        const auto difficulty = std::clamp(ai.difficulty, 0, 3);
+                        const bool aimForHead = exposed.headAim &&
+                            std::bernoulli_distribution(Tuning::BotHeadAimChance[difficulty])(rng_);
+                        const auto aim = aimForHead ? exposed.headAim : exposed.bodyAim;
+                        if (aim) {
+                            const float adjustment = std::remainder(
+                                std::atan2(aim->y - bot.y, aim->x - bot.x) -
+                                std::atan2(aimY - bot.y, aimX - bot.x), 2 * Tuning::Pi);
+                            aimBase += std::clamp(adjustment, -.35f, .35f);
+                        }
+                    }
                     const int pellets = std::max(1, def.pellets);
                     for (int p = 0; p < pellets; ++p) {
                         FireBullet(bot.x, bot.y, aimBase + spreadDist(rng_), def,

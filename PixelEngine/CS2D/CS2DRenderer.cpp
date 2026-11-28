@@ -1075,8 +1075,7 @@ void CS2DRenderer::BuildRadarTexture() {
 
     if (radarMapTex_) { SDL_DestroyTexture(radarMapTex_); radarMapTex_ = nullptr; }
 
-    // 底图取 512x512，按地图宽高比内接（letterbox）
-    const int tex = 512;
+    constexpr int tex = 1536;
 
     SDL_Texture* target = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA8888,
                                             SDL_TEXTUREACCESS_TARGET, tex, tex);
@@ -1089,39 +1088,40 @@ void CS2DRenderer::BuildRadarTexture() {
 
     const float mapW = world_->GetMapPixelW();
     const float mapH = world_->GetMapPixelH();
-    float iw = static_cast<float>(tex), ih = static_cast<float>(tex);
-    if (mapW > 0.0f && mapH > 0.0f) {
-        const float sFit = std::min(static_cast<float>(tex) / mapW,
-                                    static_cast<float>(tex) / mapH);
-        iw = mapW * sFit;
-        ih = mapH * sFit;
-    }
-    radarImgX_ = (tex - iw) * 0.5f;
-    radarImgY_ = (tex - ih) * 0.5f;
-    radarImgW_ = iw;
-    radarImgH_ = ih;
-
-    if (backgroundTex_) {
-        // 雷达底图要和选阵营界面一样带上「地图边缘延伸」。
-        // perimeterTex_ 是同一套 perimeter 场景图，比地图本体大一圈；
-        // 但它不能超出 512 纹理，所以按「地图本体在该纹理里的缩放」等比缩放，
-        // 并以地图本体的左上角为锚点向外铺——延伸部分自然落在 letterbox 之外的留白上。
-        if (perimeterTex_) {
-            const float mapScale = iw / std::max(1.0f, mapW);   // 世界px → 雷达px
-            SDL_Rect dst = {
-                static_cast<int>(std::lround(radarImgX_ + perimeterWorldRect_.x * mapScale)),
-                static_cast<int>(std::lround(radarImgY_ + perimeterWorldRect_.y * mapScale)),
-                static_cast<int>(std::lround(perimeterWorldRect_.w * mapScale)),
-                static_cast<int>(std::lround(perimeterWorldRect_.h * mapScale)) };
-            SDL_SetTextureBlendMode(perimeterTex_, SDL_BLENDMODE_BLEND);
-            SDL_SetTextureAlphaMod(perimeterTex_, 165);
-            SDL_RenderCopy(renderer_, perimeterTex_, nullptr, &dst);
-            SDL_SetTextureAlphaMod(perimeterTex_, 255);
+    // At minimum zoom a rotated radar can see past the edge by sqrt(2) map widths.
+    const float longestSide = std::max(mapW, mapH);
+    const float extent = 4.0f * longestSide;
+    radarWorldRect_ = {(mapW - extent) * .5f, (mapH - extent) * .5f, extent, extent};
+    const float mapScale = tex / std::max(1.0f, extent);
+    const auto worldRect = [&](float x, float y, float w, float h) {
+        const int left = static_cast<int>(std::lround((x - radarWorldRect_.x) * mapScale));
+        const int top = static_cast<int>(std::lround((y - radarWorldRect_.y) * mapScale));
+        const int right = static_cast<int>(std::lround((x + w - radarWorldRect_.x) * mapScale));
+        const int bottom = static_cast<int>(std::lround((y + h - radarWorldRect_.y) * mapScale));
+        return SDL_Rect{left, top, right - left, bottom - top};
+    };
+    if (perimeterGroundTex_ && perimeterTileW_ > 0 && perimeterTileH_ > 0) {
+        const int x0 = static_cast<int>(std::floor(radarWorldRect_.x / perimeterTileW_));
+        const int y0 = static_cast<int>(std::floor(radarWorldRect_.y / perimeterTileH_));
+        const int x1 = static_cast<int>(std::ceil((radarWorldRect_.x + extent) / perimeterTileW_));
+        const int y1 = static_cast<int>(std::ceil((radarWorldRect_.y + extent) / perimeterTileH_));
+        for (int y = y0; y < y1; ++y) {
+            for (int x = x0; x < x1; ++x) {
+                const auto dst = worldRect(x * perimeterTileW_, y * perimeterTileH_,
+                                           perimeterTileW_, perimeterTileH_);
+                SDL_RenderCopy(renderer_, perimeterGroundTex_, nullptr, &dst);
+            }
         }
-        // 地图本体压在延伸之上（本体不透明，延伸只在外圈可见）
-        SDL_SetTextureBlendMode(backgroundTex_, SDL_BLENDMODE_BLEND);
-        SDL_Rect dst = { static_cast<int>(radarImgX_), static_cast<int>(radarImgY_),
-                         static_cast<int>(iw), static_cast<int>(ih) };
+    }
+    if (perimeterTex_) {
+        const auto dst = worldRect(perimeterWorldRect_.x, perimeterWorldRect_.y,
+                                   perimeterWorldRect_.w, perimeterWorldRect_.h);
+        SDL_SetTextureAlphaMod(perimeterTex_, 165);
+        SDL_RenderCopy(renderer_, perimeterTex_, nullptr, &dst);
+        SDL_SetTextureAlphaMod(perimeterTex_, 255);
+    }
+    if (backgroundTex_) {
+        const auto dst = worldRect(0, 0, mapW, mapH);
         SDL_RenderCopy(renderer_, backgroundTex_, nullptr, &dst);
     } else {
         // 无背景图：用碰撞网格烘一层地形（只做一次，不再每帧采样）
@@ -1129,8 +1129,8 @@ void CS2DRenderer::BuildRadarTexture() {
         const int gw = world_->GetMapWidth();
         const int gh = world_->GetMapHeight();
         if (!grid.empty() && gw > 0 && gh > 0) {
-            const float pxPerCellX = iw / static_cast<float>(gw);
-            const float pxPerCellY = ih / static_cast<float>(gh);
+            const float cellW = mapW / static_cast<float>(gw);
+            const float cellH = mapH / static_cast<float>(gh);
             for (int gy = 0; gy < gh; ++gy) {
                 for (int gx = 0; gx < gw; ++gx) {
                     const auto cell = grid[gy * gw + gx];
@@ -1139,11 +1139,7 @@ void CS2DRenderer::BuildRadarTexture() {
                     else if (cell == CS2DWorld::CellType::Penetrable) { cr = 56; cg = 62; cb = 56; }
                     else if (cell == CS2DWorld::CellType::Damage)     { cr = 96; cg = 38; cb = 26; }
                     SDL_SetRenderDrawColor(renderer_, cr, cg, cb, 255);
-                    SDL_Rect r;
-                    r.x = static_cast<int>(radarImgX_ + gx * pxPerCellX);
-                    r.y = static_cast<int>(radarImgY_ + gy * pxPerCellY);
-                    r.w = std::max(1, static_cast<int>(std::ceil(pxPerCellX)));
-                    r.h = std::max(1, static_cast<int>(std::ceil(pxPerCellY)));
+                    const auto r = worldRect(gx * cellW, gy * cellH, cellW, cellH);
                     SDL_RenderFillRect(renderer_, &r);
                 }
             }
@@ -1159,7 +1155,6 @@ void CS2DRenderer::BuildRadarTexture() {
     radarMapTex_ = target;
 
     std::cout << "[CS2DRenderer] 雷达底图已烘焙 " << tex << "x" << tex
-              << " 图像区 " << static_cast<int>(iw) << "x" << static_cast<int>(ih)
               << (backgroundTex_ ? "（来自地图背景）" : "（来自碰撞网格）") << std::endl;
 }
 
@@ -2020,16 +2015,14 @@ void CS2DRenderer::DrawRadarHUD(float playerX, float playerY, float playerAngle,
         const float dx = (wx-centerX)*scale, dy = (wy-centerY)*scale;
         return SDL_FPoint{half + dx*cs-dy*sn, half + dx*sn+dy*cs};
     };
-    // Draw the whole map with one affine transform, including map-edge blank space.
     SDL_Texture* mapTexture = previewMap ? previewMap : radarMapTex_;
     if (mapTexture) {
-        int tw = 0, th = 0;
-        SDL_QueryTexture(mapTexture, nullptr, nullptr, &tw, &th);
         const SDL_Color color{255,255,255,static_cast<Uint8>(blendBg ? std::clamp(bgAlpha,0,255) : 255)};
-        const float u0 = previewMap ? 0 : radarImgX_/tw, v0 = previewMap ? 0 : radarImgY_/th;
-        const float u1 = previewMap ? 1 : (radarImgX_+radarImgW_)/tw, v1 = previewMap ? 1 : (radarImgY_+radarImgH_)/th;
-        const SDL_Vertex vertices[] = {{point(0,0),color,{u0,v0}}, {point(mapW,0),color,{u1,v0}},
-            {point(mapW,mapH),color,{u1,v1}}, {point(0,mapH),color,{u0,v1}}};
+        const SDL_FRect bounds = previewMap ? SDL_FRect{0, 0, mapW, mapH} : radarWorldRect_;
+        const float right = bounds.x + bounds.w, bottom = bounds.y + bounds.h;
+        const SDL_Vertex vertices[] = {{point(bounds.x,bounds.y),color,{0,0}},
+            {point(right,bounds.y),color,{1,0}}, {point(right,bottom),color,{1,1}},
+            {point(bounds.x,bottom),color,{0,1}}};
         const int indices[] = {0,1,2,0,2,3};
         SDL_BlendMode textureBlend;
         Uint8 tr,tg,tb,ta;

@@ -271,6 +271,7 @@ void TestHeadlessSimulationAndEvents() {
 
     bool sawShot = false;
     bool sawHit = false;
+    bool sawHeadshot = false;
     bool sawKill = false;
     bool sawRoundWin = false;
     CS2DClientView view;
@@ -283,7 +284,10 @@ void TestHeadlessSimulationAndEvents() {
         const auto evs = sim.DrainEvents();
         for (const auto& ev : evs) {
             if (ev.type == SimEventType::ShotFired && ev.actorId == 0) sawShot = true;
-            if (ev.type == SimEventType::HitConfirm && ev.actorId == 0 && ev.targetId == 1) sawHit = true;
+            if (ev.type == SimEventType::HitConfirm && ev.actorId == 0 && ev.targetId == 1) {
+                sawHit = true;
+                sawHeadshot = ev.flagD;
+            }
             if (ev.type == SimEventType::KillFeed && ev.targetId == 1 && ev.actorId == 0) sawKill = true;
             if (ev.type == SimEventType::RoundEvent && ev.roundKind == RoundEventKind::RoundWin) {
                 sawRoundWin = true;
@@ -299,10 +303,22 @@ void TestHeadlessSimulationAndEvents() {
     Check(sawRoundWin, "CS2DSimulation emits RoundWin when last T dies");
     Check(view.GetHitMarkerKind() == HitMarkerKind::Kill && view.GetHitMarkerTimer() > 0.0f,
           "CS2DClientView sets red Kill hit marker from SimEvent::HitConfirm");
-    Check(!audio.fireSounds.empty() && audio.HasSound(SoundEffect::KILL),
-          "CS2DClientView routes ShotFired & HitConfirm to MockAudioSink");
-    Check(audio.HasLocalSound(SoundEffect::ROUND_WIN) && !view.GetAnnouncement().empty(),
-          "CS2DClientView plays ROUND_WIN and sets victory announcement for CT viewer");
+    Check(sawHeadshot && !audio.fireSounds.empty() && audio.HasLocalSound(SoundEffect::HEADSHOT),
+          "A center head hit emits the headshot event and plays its local sound");
+    Check(view.GetAnnouncement() == "回合胜利",
+          "CS2DClientView shows the victory announcement for CT viewer");
+    SimEvent result;
+    result.type = SimEventType::RoundEvent;
+    result.roundKind = RoundEventKind::RoundWin;
+    audio.sounds.clear();
+    result.team = Team::CT;
+    view.ConsumeEvents({result}, sim, &audio);
+    Check(view.GetAnnouncement() == "回合胜利" && audio.sounds.empty(),
+          "Round victory keeps the announcement and stays silent");
+    result.team = Team::T;
+    view.ConsumeEvents({result}, sim, &audio);
+    Check(view.GetAnnouncement() == "回合失败" && audio.sounds.empty(),
+          "Round defeat keeps the announcement and stays silent");
 }
 
 void TestClientViewEventRoutingAndIsolation() {
@@ -423,12 +439,49 @@ void TestClientViewEventRoutingAndIsolation() {
     }
 }
 
+void TestBoltActionSound() {
+    CS2DSimulation sim;
+    if (!sim.LoadMapHeadless(MapPath(), true)) {
+        Check(false, "Bolt-action fixture loads");
+        return;
+    }
+    auto& actor = sim.LocalActor();
+    actor.weapons[0] = WeaponId::AWP;
+    actor.weaponSlot = 0;
+    CS2DClientView view;
+    MockAudioSink audio;
+    SimEvent shot;
+    shot.type = SimEventType::ShotFired;
+    shot.actorId = sim.GetLocalActorId();
+    shot.weapon = WeaponId::AWP;
+    view.ConsumeEvents({shot}, sim, &audio);
+    view.EndTick(.15f, sim, true);
+    Check(!audio.HasSound(SoundEffect::SNIPER_BOLT), "AWP cycling starts after the gunshot");
+    view.EndTick(.10f, sim, true);
+    Check(audio.HasLocalSound(SoundEffect::SNIPER_BOLT), "AWP cycles after a short delay");
+
+    audio.sounds.clear();
+    actor.weapons[0] = WeaponId::SSG08;
+    shot.weapon = WeaponId::SSG08;
+    view.ConsumeEvents({shot}, sim, &audio);
+    actor.weaponSlot = 1;
+    view.EndTick(.25f, sim, true);
+    Check(!audio.HasSound(SoundEffect::SNIPER_BOLT), "Switching away cancels the pending bolt");
+    actor.weaponSlot = 0;
+    actor.weapons[0] = WeaponId::SCAR20;
+    shot.weapon = WeaponId::SCAR20;
+    view.ConsumeEvents({shot}, sim, &audio);
+    view.EndTick(.25f, sim, true);
+    Check(!audio.HasSound(SoundEffect::SNIPER_BOLT), "Semi-automatic sniper skips bolt audio");
+}
+
 } // namespace
 
 int main() {
     TestInputCmdRoundTrip();
     TestHeadlessSimulationAndEvents();
     TestClientViewEventRoutingAndIsolation();
+    TestBoltActionSound();
 
     std::printf("\n===== pixelsim_event_test: %d passed, %d failed =====\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

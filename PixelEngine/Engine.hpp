@@ -226,6 +226,8 @@ private:
     bool openSettingsOnStart_  = false;  // --settings（验收截图用）
     void* menuBgTex_ = nullptr;   // 主菜单背景图
     int   menuBgW_ = 0, menuBgH_ = 0;
+    void EnsureMapPreviews();
+    bool mapPreviewsAttempted_ = false;
     void* mapPreviewTex_[8] = {nullptr, nullptr, nullptr, nullptr,
                              nullptr, nullptr, nullptr, nullptr};  // 地图预览图
     void LoadAudioConfig();

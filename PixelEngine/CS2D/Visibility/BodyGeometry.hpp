@@ -3,10 +3,28 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 namespace BodyGeometry {
 constexpr int Resolution = 64;
+constexpr float HeadRadiusFraction = .15f;
+
+inline std::optional<float> HeadIntersection(Vec2 start, Vec2 end, Vec2 center, float size) {
+    const float dx = end.x - start.x, dy = end.y - start.y;
+    const float sx = start.x - center.x, sy = start.y - center.y;
+    const float radius = size * HeadRadiusFraction;
+    const float outside = sx * sx + sy * sy - radius * radius;
+    if (outside <= 0) return 0.0f;
+
+    const float motionSq = dx * dx + dy * dy;
+    const float projection = sx * dx + sy * dy;
+    const float discriminant = projection * projection - motionSq * outside;
+    if (projection >= 0 || discriminant < 0 || motionSq <= 0) return std::nullopt;
+    const float t = (-projection - std::sqrt(discriminant)) / motionSq;
+    return t <= 1 ? std::optional<float>{t} : std::nullopt;
+}
+
 struct Pose {
     std::array<unsigned char, Resolution * Resolution> alpha{};
     std::vector<Vec2> samples;

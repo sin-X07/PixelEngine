@@ -215,8 +215,12 @@ void CS2DGame::DrawWorldPass(bool lens) {
     }
 
     const bool scopedBody = local.alive && GetRenderScopeView().transition > .001f;
+    const auto isTeammate = [&](const Player& actor) {
+        return &actor != &local && mode_ != MatchMode::DeathMatch &&
+               local.team != Team::None && actor.team == local.team;
+    };
     for (const auto& actor : actors_) {
-        if (!actor.IsActive()) continue;
+        if (!actor.IsActive() || isTeammate(actor)) continue;
         if (!actor.alive && actor.deathTimer > 2.0f) continue;
 
         if (&actor == &local) {
@@ -312,5 +316,14 @@ void CS2DGame::DrawWorldPass(bool lens) {
         renderer_->DrawVisionFogUnion(freeObservers, freeObserverCount);
     } else {
         renderer_->DrawVisionFog(observerX, observerY, observerAngle);
+    }
+    // Teammates stay readable over the vision mask without opening visibility into the world.
+    for (const auto& actor : actors_) {
+        if (!actor.IsActive() || !isTeammate(actor)) continue;
+        if (!actor.alive && actor.deathTimer > 2.0f) continue;
+        const SpriteDrawParams sp = MakeActorDrawParams(actor, observer);
+        renderer_->DrawCharacter(sp);
+        if (ActorHasC4(actor))
+            renderer_->DrawBackpackC4(sp.x, sp.y, sp.size, sp.aimAngle, clockSec_);
     }
 }

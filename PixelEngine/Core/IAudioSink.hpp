@@ -28,7 +28,6 @@ enum class SoundEffect {
     BOMB_PLANT,
     BOMB_DEFUSE,
     BOMB_BEEP,
-    ROUND_WIN,
     FOOTSTEP,
     ARMOR_HIT,
 
@@ -73,6 +72,8 @@ enum class SoundEffect {
     RELOAD_M249,
     RELOAD_NEGEV,
     DRYFIRE,
+    SNIPER_BOLT,
+    HEADSHOT,
 };
 
 // 自动武器专用通道：新枪声覆盖上一发，避免通道耗尽后失声

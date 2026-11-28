@@ -32,6 +32,7 @@ private:
     int musicTrack_ = 0;
     Mix_Chunk* daggerSound = nullptr;
     Mix_Chunk* hitSound = nullptr;
+    Mix_Chunk* headshotSound = nullptr;
     Mix_Chunk* killSound = nullptr;
 
     // 战局事件音效
@@ -48,7 +49,6 @@ private:
     Mix_Chunk* bombPlantSound = nullptr;
     Mix_Chunk* bombDefuseSound = nullptr;
     Mix_Chunk* bombBeepSound = nullptr;
-    Mix_Chunk* roundWinSound = nullptr;
     Mix_Chunk* footstepSound = nullptr;
     Mix_Chunk* armorHitSound = nullptr;
     Mix_Chunk* dryFireSound = nullptr;

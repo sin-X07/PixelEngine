@@ -76,7 +76,39 @@ const CS2DSimulation::CoachState& CS2DSimulation::CoachFor(Team t) const {
 }
 
 const TeamPlan& CS2DSimulation::GetCoachPlan(Team t) const { return CoachFor(t).plan; }
-const std::string& CS2DSimulation::GetCoachReason(Team t) const { return CoachFor(t).reason; }
+std::string CS2DSimulation::GetCoachHudText(Team t) const {
+    if (t == Team::None || mode_ != MatchMode::BombDefusal || round_.IsDecided())
+        return {};
+    if (bombPlanted_) {
+        if (t == Team::T) return "C4 已下包 · 守住包点";
+        int activeBots = 0;
+        int savingBots = 0;
+        for (size_t i = 0; i < actors_.size(); ++i) {
+            const auto& actor = actors_[i];
+            if (actor.team != t || !actor.alive || !actor.IsActive()) continue;
+            if (actor.defuseProgress > 0) return "正在拆包 · 掩护队友";
+            if (actor.IsBot()) {
+                ++activeBots;
+                if (AiAt(i).saveGun) ++savingBots;
+            }
+        }
+        if (savingBots > 0) {
+            std::string order = std::to_string(savingBots) + " 名队友保枪";
+            if (savingBots < activeBots) order += " · 其余队友回防";
+            return order;
+        }
+        return "C4 已下包 · 回防拆包";
+    }
+    if (bombDropped_ && t == Team::T) return "C4 已掉落 · 回收炸弹";
+    const auto& plan = GetCoachPlan(t);
+    if (!plan.valid || (plan.expiresAt > 0 && clockSec_ >= plan.expiresAt)) return {};
+    std::string order = IntentName(plan.intent);
+    if (plan.intent == PlanIntent::Save && round_.IsFrozen())
+        return "经济局 · 节省装备";
+    if (plan.intent == PlanIntent::Default && (plan.target == "A" || plan.target == "B"))
+        order += " · 重点 " + plan.target + " 点";
+    return order;
+}
 
 // ---------------------------------------------------------------------------
 // 区域名 → 中心点（按面积加权）
@@ -205,7 +237,6 @@ void CS2DSimulation::CoachUpdate(float dt) {
             st.plan.valid     = true;
             st.plan.expiresAt = clockSec_ + 10.0f;
             st.planExpiresAt  = st.plan.expiresAt;
-            coachPlanChangedAt_ = clockSec_;
             CoachApplyPlan(t);
         }
     }
@@ -272,7 +303,6 @@ void CS2DSimulation::CoachUpdate(float dt) {
 
             st.plan   = shaped;
             st.reason = shaped.reason;
-            coachPlanChangedAt_ = clockSec_;
             std::cout << "[Coach] " << TeamName(t) << " 分支触发 -> "
                       << IntentName(shaped.intent) << std::endl;
             CoachApplyPlan(t);
@@ -310,7 +340,6 @@ void CS2DSimulation::CoachUpdate(float dt) {
             st.plan = p;
             st.reason = p.reason + "（沉默期，重新评估）";
             st.stickyLlm = false; // plan expiry sticky clear
-            coachPlanChangedAt_ = clockSec_;
             std::cout << "[Coach] " << TeamName(t) << " 沉默期重评估 -> "
                       << IntentName(p.intent) << std::endl;
             CoachApplyPlan(t);
@@ -506,7 +535,6 @@ void CS2DSimulation::CoachThink(Team t, const CoachEvent& ev) {
     // 中段规则重算时同步购买档（Save→Eco；否则按当前金钱再判）
     st.buyPlan = (plan.intent == PlanIntent::Save) ? BuyPlan::Eco : DecideBuyPlan(t);
     st.lastThinkAt = clockSec_;
-    coachPlanChangedAt_ = clockSec_;
     if (manpowerEv) st.lastManpowerReplanSec = clockSec_;   // P1-1：减员重规划计时
     {   // 规则计划也算「上条指令」，让 LLM 知道自己上一手是什么
         std::ostringstream o;
@@ -1740,40 +1768,13 @@ void CS2DSimulation::TraceWiring(Team t, const char* guard, const char* sanitize
 }
 
 // ---------------------------------------------------------------------------
-// T26/T27：角色速度倍率 + 过渡插值
-// ---------------------------------------------------------------------------
-static float RoleSpeedMulRaw(BotRole role) {
-    switch (role) {
-        case BotRole::Entry:   return Tuning::SpeedMulEntry;
-        case BotRole::Anchor:  return Tuning::SpeedMulAnchor;
-        case BotRole::Lurk:    return Tuning::SpeedMulLurk;
-        case BotRole::Awper:   return Tuning::SpeedMulAwper;
-        default:               return Tuning::SpeedMulSupport;
-    }
-}
-
-float CS2DSimulation::RoleSpeedMul(size_t botIdx, BotRole role) {
-    const float target = RoleSpeedMulRaw(role);
-    // T27：换角色后 3 秒内从旧倍率插值过渡到新倍率（RoleTransitionSec）。
-    EnsureBotAi();
-    if (botIdx >= actors_.size()) return target;
-
-    const float since = clockSec_ - roleChangedAt_[botIdx];
-    const float transition = Tuning::ai::RoleTransitionSec;
-    if (since < 0.0f || since >= transition) return target;
-    const float from = roleFromMul_[botIdx];
-    const float k = std::clamp(since / transition, 0.0f, 1.0f);
-    return from + (target - from) * k;
-}
-
-void CS2DSimulation::SetRoleWithTransition(size_t botIdx, BotRole role) {
+void CS2DSimulation::SetBotRole(size_t botIdx, BotRole role) {
     EnsureBotAi();
     if (botIdx >= actors_.size()) return;
     if (actorSquad_[botIdx].role != role) {
-        roleFromMul_[botIdx] = RoleSpeedMul(botIdx, actorSquad_[botIdx].role);
+        actorSquad_[botIdx].role = role;
         roleChangedAt_[botIdx] = clockSec_;
     }
-    actorSquad_[botIdx].role = role;
 }
 
 // ---------------------------------------------------------------------------
@@ -1964,6 +1965,7 @@ void CS2DSimulation::SanitizeCoachPlan(Team t, TeamPlan& plan) {
 void CS2DSimulation::CoachApplyPlan(Team t) {
     CoachState& st = CoachFor(t);
     if (!st.plan.valid) return;
+    st.planChangedAt = clockSec_;
 
     // 度量：意图真的变了才算一次变更（HUD/日志里的 reason 抖动不算）
     {
@@ -2068,11 +2070,11 @@ void CS2DSimulation::CoachApplyPlan(Team t) {
         auto& ai = AiAt(i);
 
         switch (so.role) {
-            case CoachRole::Entry:  SetRoleWithTransition(i, BotRole::Entry);   break;
-            case CoachRole::Anchor: SetRoleWithTransition(i, BotRole::Anchor);  break;
-            case CoachRole::Lurk:   SetRoleWithTransition(i, BotRole::Lurk);    break;
-            case CoachRole::Awper:  SetRoleWithTransition(i, BotRole::Awper);   break;
-            default:                SetRoleWithTransition(i, BotRole::Support); break;
+            case CoachRole::Entry:  SetBotRole(i, BotRole::Entry);   break;
+            case CoachRole::Anchor: SetBotRole(i, BotRole::Anchor);  break;
+            case CoachRole::Lurk:   SetBotRole(i, BotRole::Lurk);    break;
+            case CoachRole::Awper:  SetBotRole(i, BotRole::Awper);   break;
+            default:                SetBotRole(i, BotRole::Support); break;
         }
 
         float cx = 0.0f, cy = 0.0f;
@@ -2333,7 +2335,6 @@ void CS2DSimulation::CoachBeginRound() {
         if (plan.intent == PlanIntent::Save) {
             st.buyPlan = BuyPlan::Eco;
         }
-        coachPlanChangedAt_ = clockSec_;
 
         std::cout << "[Coach] " << TeamName(t) << " 回合计划 -> "
                   << IntentName(plan.intent)
@@ -2536,7 +2537,6 @@ void CS2DSimulation::CoachTryRotate(Team t) {
     st.rotateAt    = clockSec_;
     st.lastAttackSide = other;
     lastRotateAt_  = clockSec_;
-    coachPlanChangedAt_ = clockSec_;
 
     std::cout << "[Rotate] " << TeamName(t) << " " << cur << "->" << other
               << " heat" << cur << "=" << heatCur << " heat" << other << "=" << heatOth

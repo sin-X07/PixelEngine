@@ -295,8 +295,7 @@ private:
     SDL_Texture* radarMapTex_ = nullptr;
     std::array<SDL_Texture*, 2> radarFrameTex_{};
     std::array<int, 2> radarFrameSize_{};
-    float radarImgX_ = 0.0f, radarImgY_ = 0.0f; // 图像在底图内的偏移（letterbox）
-    float radarImgW_ = 0.0f, radarImgH_ = 0.0f;
+    SDL_FRect radarWorldRect_{};
     void BuildRadarTexture();
 
     void DrawWeaponForCharacter(float cx, float cy, float size, float aimAngle,

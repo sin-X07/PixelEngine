@@ -1,5 +1,7 @@
 # 音频素材授权与来源
 
+`sfx_headshot.wav` 为本地程序合成的爆头反馈音效。拉栓反馈复用本目录的 `switch_sniper.wav`。
+
 ## 枪声（`fire_*.wav`）
 
 除 `fire_zeus.wav`（程序合成）外，全部由 **Freesound** 素材包
