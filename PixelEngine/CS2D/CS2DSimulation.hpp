@@ -130,6 +130,7 @@ public:
         float scopeEngagement = 0.0f;    // 当前权威开镜开合程度（0..1）
         DmLoadout dmLoadout{};
         float aimAngle = 0.0f;
+        float collisionAngle = 0.0f;
         float aimKick = 0.0f;
         float aimDistance = Tuning::RecoilReferenceDistance;
         float recoilRecoveryTimer = 0.0f;
@@ -236,6 +237,11 @@ public:
         int       prevWeaponSlot = 1;      // 切到投掷物之前持有的槽位
         int       spriteKey  = 0;
         float     deathTimer = 0.0f;
+        float     hurtTimer = 0.0f;
+
+        int AppearanceKey() const {
+            return team == Team::CT ? 0 : team == Team::T ? 1 : spriteKey;
+        }
         float     shootAnimTimer = 0.0f;
 
         // 武器（按槽位）
@@ -1230,7 +1236,8 @@ protected:
     void SpawnBOT(Player& bot, Team team);
     bool TryPlaceAtSpawn(Player& actor, Team team, bool preferSafe);
     bool CanPlaceActorAt(const Player& actor, float x, float y) const;
-    bool ActorFitsTerrain(float x, float y) const;
+    bool CanPlaceActorAt(const Player& actor, float x, float y, float angle) const;
+    bool ActorFitsTerrain(float x, float y, float size = Tuning::PlayerSize, float angle = 0.0f) const;
     void UpdateHumanActor(Player& actor, float dt, const ActorInput& input);
     void UpdatePlayerMovement(Player& actor, float dt, bool w, bool a, bool s, bool d, bool stealth);
     void UpdatePlayerShooting(Player& actor, float dt, bool mouseDown, float worldMX, float worldMY);
@@ -1282,7 +1289,7 @@ protected:
     struct BodyVisibilityCache {
         const Player* observer = nullptr;
         const Player* target = nullptr;
-        std::array<float, 15> signature{};
+        std::array<float, 16> signature{};
         BodyVisibility result;
     };
     mutable std::vector<BodyVisibilityCache> bodyVisibilityCache_;

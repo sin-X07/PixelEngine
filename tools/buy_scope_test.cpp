@@ -2580,21 +2580,24 @@ struct CS2DGameTestAccess {
             bot.health = hp;
             bot.armor = armor;
             bot.helmet = helmet;
+            bot.hurtTimer = 0.0f;
             game.view_.hitMarkerTimer_ = 0;
             game.bullets_.clear();
-            const auto& samples = BodyGeometry::Get(bot.spriteKey, game.ActorPoseSlot(bot)).samples;
+            const auto& pose = BodyGeometry::Get(bot.AppearanceKey(), game.ActorPoseSlot(bot));
+            const auto& samples = pose.samples;
             const auto worldPoint = [&](Vec2 sample) {
                 return BodyGeometry::Transform(sample, bot.x, bot.y, bot.size,
                     bot.EffectiveAim(), static_cast<int>(bot.animState), bot.animTimer);
             };
             const auto center = worldPoint({0, 0});
             const auto shoulder = std::find_if(samples.begin(), samples.end(), [&](Vec2 sample) {
-                return std::abs(worldPoint(sample).y - center.y) >
-                       bot.size * BodyGeometry::HeadRadiusFraction * 1.2f;
+                const auto point = worldPoint(sample);
+                return !BodyGeometry::HeadIntersection(pose, {point.x - bot.size, point.y},
+                    {point.x + bot.size, point.y}, center, bot.size, bot.EffectiveAim());
             });
             check(shoulder != samples.end(), "PIX35 head and body aim points are distinct");
             if (shoulder == samples.end()) return;
-            const auto point = aimedAtHead ? center : worldPoint(*shoulder);
+            const auto point = worldPoint(aimedAtHead ? pose.headCenter : *shoulder);
             game.FireBullet(point.x, point.y, 0, WeaponDB::Get(WeaponId::M4A4), 0, Team::CT);
             game.UpdateBullets(.001f, nullptr);
         };
@@ -4904,8 +4907,8 @@ struct CS2DGameTestAccess {
             const int rimShadow = red(550, 410);
             draw({150, 430, 0}, 218);
             const int clear = red(550, 430);
-            check(shadow < 60 && shadow + 20 < rimShadow && rimShadow + 20 < clear && clear == 218,
-                  "The rendered smoke shadow is solid through the core and fades across the rim");
+            check(shadow == 200 && shadow + 2 < rimShadow && rimShadow + 2 < clear && clear == 218,
+                  "The regular fog color fully covers the smoke core and fades across the rim");
 
             draw({350, 350, 0}, 218);
             const int ahead = red(550, 350), behind = red(150, 350);
@@ -5212,11 +5215,10 @@ struct SpriteAssetReview {
             CS2DWorld world;
             world.Build(data);
             renderer.SetWorld(&world);
-            for (const auto* sheet : {&renderer.ctSheet_, &renderer.tSheet_, &renderer.tAltSheet_,
-                                     &renderer.ctOutlineSheet_, &renderer.tOutlineSheet_, &renderer.tAltOutlineSheet_}) {
+            for (const auto* sheet : {&renderer.playerSheet_, &renderer.outlineSheet_}) {
                 int width = 0, height = 0;
                 check(sheet->tex && SDL_QueryTexture(sheet->tex, nullptr, nullptr, &width, &height) == 0 &&
-                      width == 1024 && height == 1536 && sheet->frameW == 512 && sheet->frameH == 512,
+                      width == 3072 && height == 1024 && sheet->frameW == 512 && sheet->frameH == 512,
                       "HD character and outline sheets use matching 512-pixel cells");
             }
             for (int index = 1; index < WeaponDB::kWeaponCount; ++index) {
@@ -5254,14 +5256,25 @@ struct SpriteAssetReview {
                   "dropped AWP uses the horizontal main-view icon");
             save("ground-main-view");
             clear();
-            for (int team = 0; team < 3; ++team) {
-                for (int slot = 0; slot < 4; ++slot) {
+            for (int team = 0; team < 2; ++team) {
+                for (int col = 0; col < CharacterFrames::Columns; ++col) {
                     SpriteDrawParams actor;
-                    actor.x = (150 + slot * 300)/12.0f;
-                    actor.y = (120 + team * 240)/12.0f;
+                    actor.x = (108 + col * 212)/12.0f;
+                    actor.y = (172 + team * 340)/12.0f;
+                    actor.aimAngle = -Tuning::Pi / 2;
+                    actor.friendly = team == 0;
                     actor.spriteKey = team;
-                    actor.weaponSlot = slot;
-                    actor.weaponId = static_cast<int>(WeaponId::None);
+                    actor.weaponSlot = std::min(col, 2);
+                    const std::array<WeaponId, 3> weapons{WeaponId::M4A4, WeaponId::USP_S, WeaponId::Knife};
+                    if (col < 3) actor.weaponId = static_cast<int>(weapons[col]);
+                    actor.hurt = col == CharacterFrames::Hurt;
+                    if (col == CharacterFrames::Falling) {
+                        actor.animState = 3;
+                        actor.deathTimer = .05f;
+                    } else if (col == CharacterFrames::Dead) {
+                        actor.animState = 3;
+                        actor.deathTimer = CharacterFrames::FallSeconds;
+                    }
                     renderer.DrawCharacter(actor);
                 }
             }
@@ -5304,9 +5317,8 @@ struct SpriteAssetReview {
                       "grenade and melee use the same character pose");
             }
             for (int team = 0; team < 3; ++team) {
-                auto& sheet = team == 0 ? renderer.ctSheet_ : (team == 1 ? renderer.tSheet_ : renderer.tAltSheet_);
-                auto& outline = team == 0 ? renderer.ctOutlineSheet_ :
-                    (team == 1 ? renderer.tOutlineSheet_ : renderer.tAltOutlineSheet_);
+                auto& sheet = renderer.playerSheet_;
+                auto& outline = renderer.outlineSheet_;
                 SDL_Texture* outlineTexture = outline.tex;
                 outline.tex = nullptr;
                 for (float aim : {0.0f, Tuning::Pi/2, Tuning::Pi, -Tuning::Pi/2}) {
@@ -5321,7 +5333,7 @@ struct SpriteAssetReview {
                     const auto* pixels = static_cast<const Uint8*>(surface->pixels);
                     const std::vector<Uint8> actual(pixels, pixels + surface->pitch * surface->h);
                     clear();
-                    SDL_Rect source{0, 512, 512, 512};
+                    SDL_Rect source{2 * 512, CharacterFrames::Row(team) * 512, 512, 512};
                     const float size = actor.size * renderer.GetZoom();
                     SDL_FRect target{(actor.x-renderer.GetCameraX())*renderer.GetZoom()-size/2,
                                      (actor.y-renderer.GetCameraY())*renderer.GetZoom()-size/2, size, size};
@@ -6684,6 +6696,7 @@ int main(int argc,char** argv) {
         CS2DGameTestAccess::TestPix36Footsteps();
         TestPix34Input();
         SpriteAssetReview::TestPix38RadarPerimeter();
+        SpriteAssetReview::Run();
         std::printf("Gameplay polish: %d passed, %d failed\n", g_pass, g_fail);
         return g_fail ? 1 : 0;
     }

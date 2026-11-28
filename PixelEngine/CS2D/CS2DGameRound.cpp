@@ -145,6 +145,7 @@ void CS2DSimulation::RespawnAllForRound(bool carryWeapons) {
             actor.reloading = false;
             actor.reloadTimer = 0.0f;
             actor.deathTimer = 0.0f;
+            actor.hurtTimer = 0.0f;
             actor.vx = actor.vy = 0.0f;
             actor.holdingC4 = false;
             actor.plantProgress = 0.0f;

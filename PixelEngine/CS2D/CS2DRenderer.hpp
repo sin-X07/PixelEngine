@@ -1,4 +1,5 @@
 #pragma once
+#include "CharacterFrames.hpp"
 #include <functional>
 #include "AimLineStyle.hpp"
 #include "Tuning.hpp"
@@ -31,6 +32,7 @@ struct SpriteDrawParams {
     int   animState  = 0;   // 0=Idle, 1=Walk, 2=Shoot, 3=Dead
     float animTimer  = 0.0f;
     float deathTimer = 0.0f;
+    bool  hurt = false;
     Uint8 alpha      = 255;
     // 契约 v1 第 5 节：阵营/标识只复用「已通过可见性剔除」的 sprite
     Team  team        = Team::None;
@@ -41,10 +43,10 @@ struct SpriteDrawParams {
 // 序列帧精灵图元数据：3 行 × 2 列，其中 3 格对应长枪、近战与短枪姿态
 struct SpriteSheetDef {
     SDL_Texture* tex  = nullptr;
-    int frameW   = 32;
-    int frameH   = 32;
-    int cols     = 2;
-    int rows     = 3;
+    int frameW   = CharacterFrames::Width;
+    int frameH   = CharacterFrames::Width;
+    int cols     = CharacterFrames::Columns;
+    int rows     = CharacterFrames::Rows;
 };
 
 class CS2DRenderer {
@@ -267,15 +269,8 @@ private:
     void DrawTileFallback(int gid, const SDL_Rect& dst) const;
 
     // ========= 精灵系统 =========
-    // 三张角色序列帧贴图（2列×3行；切片帧按武器槽固定，不再循环播放）
-    // 敌我轮廓素材（PIX-16 修复）：与角色精灵同尺寸同帧，白色描边，
-    // 运行时用 SDL_SetTextureColorMod 着成「友军蓝 / 敌军红 / 自己白」
-    SpriteSheetDef ctOutlineSheet_   {};
-    SpriteSheetDef tOutlineSheet_    {};
-    SpriteSheetDef tAltOutlineSheet_ {};
-    SpriteSheetDef ctSheet_   {};   // soldier_with_helmet    64×96 → 32×32/frame
-    SpriteSheetDef tSheet_    {};   // soldier_no_helmet      64×96 → 32×32/frame
-    SpriteSheetDef tAltSheet_ {};   // soldier_by_risingXD   64×94 → 32×31/frame
+    SpriteSheetDef playerSheet_{};
+    SpriteSheetDef outlineSheet_{};
 
     // 武器贴图 / 图标（索引 = WeaponId）
     std::vector<SDL_Texture*> weaponSprites_;
@@ -297,7 +292,7 @@ private:
     void BuildRadarTexture();
 
     void DrawWeaponForCharacter(float cx, float cy, float size, float aimAngle,
-                                int weaponSlot, int weaponId, bool muzzleFlash, float meleeSwing, Uint8 alpha);
+                                int weaponSlot, int weaponId, bool muzzleFlash, float meleeSwing, Uint8 alpha, float forwardGrip, float rightGrip);
     void DrawMuzzleFlash(float cx, float cy, float size, float aimAngle, int weaponSlot);
 
     // ========= 视野遮罩 =========

@@ -233,8 +233,10 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 }
 
                 if (ev.flagD && sink) {
-                    if (attackerIsLocal || victimIsLocal) sink->PlaySound(SoundEffect::HEADSHOT);
-                    else sink->PlaySoundAt(SoundEffect::HEADSHOT, ev.x, ev.y, lx, ly);
+                    const auto sound = killed && ev.intParam != 0
+                        ? SoundEffect::HEADSHOT_HELMET : SoundEffect::HEADSHOT;
+                    if (attackerIsLocal || victimIsLocal) sink->PlaySound(sound);
+                    else sink->PlaySoundAt(sound, ev.x, ev.y, lx, ly);
                 } else if (killed) {
                     if (audio) {
                         if (!victimIsLocal) {

@@ -74,6 +74,7 @@ enum class SoundEffect {
     DRYFIRE,
     SNIPER_BOLT,
     HEADSHOT,
+    HEADSHOT_HELMET,
 };
 
 // 自动武器专用通道：新枪声覆盖上一发，避免通道耗尽后失声

@@ -131,9 +131,8 @@ void CS2DRenderer::Clean() {
     }
     tilesetTextures_.clear();
 
-    if (ctSheet_.tex)   { SDL_DestroyTexture(ctSheet_.tex);   ctSheet_.tex   = nullptr; }
-    if (tSheet_.tex)    { SDL_DestroyTexture(tSheet_.tex);    tSheet_.tex    = nullptr; }
-    if (tAltSheet_.tex) { SDL_DestroyTexture(tAltSheet_.tex); tAltSheet_.tex = nullptr; }
+    if (playerSheet_.tex)  { SDL_DestroyTexture(playerSheet_.tex);  playerSheet_.tex = nullptr; }
+    if (outlineSheet_.tex) { SDL_DestroyTexture(outlineSheet_.tex); outlineSheet_.tex = nullptr; }
 
     for (auto*& t : weaponSprites_) { if (t) { SDL_DestroyTexture(t); t = nullptr; } }
     for (auto*& t : weaponIcons_)   { if (t) { SDL_DestroyTexture(t); t = nullptr; } }
@@ -220,23 +219,8 @@ void CS2DRenderer::SetWorld(const CS2DWorld* world) {
         }
     }
 
-    // ---- 加载角色精灵（2列×3行；切片帧按武器槽固定，不循环播放） ----
-    ctSheet_.tex     = LoadTexture(mapDir_ + "/../sprites/ct_player.png");
-    ctSheet_.frameW  = 512; ctSheet_.frameH = 512; ctSheet_.cols = 2; ctSheet_.rows = 3;
-
-    tSheet_.tex      = LoadTexture(mapDir_ + "/../sprites/t_player.png");
-    tSheet_.frameW   = 512; tSheet_.frameH  = 512; tSheet_.cols  = 2; tSheet_.rows  = 3;
-
-    tAltSheet_.tex   = LoadTexture(mapDir_ + "/../sprites/t_player_alt.png");
-    tAltSheet_.frameW = 512; tAltSheet_.frameH = 512; tAltSheet_.cols = 2; tAltSheet_.rows = 3;
-
-    // 敌我轮廓素材（tools/gen_outline_sprites.py 生成；缺失则退回几何环）
-    ctOutlineSheet_.tex     = LoadTexture(mapDir_ + "/../sprites/ct_player_outline.png");
-    ctOutlineSheet_.frameW  = 512; ctOutlineSheet_.frameH = 512; ctOutlineSheet_.cols = 2; ctOutlineSheet_.rows = 3;
-    tOutlineSheet_.tex      = LoadTexture(mapDir_ + "/../sprites/t_player_outline.png");
-    tOutlineSheet_.frameW   = 512; tOutlineSheet_.frameH = 512; tOutlineSheet_.cols = 2; tOutlineSheet_.rows = 3;
-    tAltOutlineSheet_.tex   = LoadTexture(mapDir_ + "/../sprites/t_player_alt_outline.png");
-    tAltOutlineSheet_.frameW = 512; tAltOutlineSheet_.frameH = 512; tAltOutlineSheet_.cols = 2; tAltOutlineSheet_.rows = 3;
+    playerSheet_.tex = LoadTexture(mapDir_ + "/../sprites/player_sheet.png");
+    outlineSheet_.tex = LoadTexture(mapDir_ + "/../sprites/player_sheet_outline.png");
 
     // ---- 武器贴图 / 图标（来自 WeaponDB，索引 = WeaponId）----
     const int wcount = static_cast<int>(WeaponId::Count);
@@ -262,9 +246,8 @@ void CS2DRenderer::SetWorld(const CS2DWorld* world) {
     for (int i = 1; i < wcount; ++i) {
         if (weaponSprites_[i]) ++wOk; else ++wFail;
     }
-    std::cout << "[CS2DRenderer] 角色精灵: CT=" << (ctSheet_.tex ? "OK" : "FAIL")
-              << " T=" << (tSheet_.tex ? "OK" : "FAIL")
-              << " T_alt=" << (tAltSheet_.tex ? "OK" : "FAIL")
+    std::cout << "[CS2DRenderer] 角色合表: " << (playerSheet_.tex ? "OK" : "FAIL")
+              << " | 描边 " << (outlineSheet_.tex ? "OK" : "FAIL")
               << " | 武器贴图 " << wOk << "/" << (wOk + wFail)
               << " | Bullet=" << (bulletTex_ ? "OK" : "FAIL") << std::endl;
 
@@ -773,45 +756,12 @@ void CS2DRenderer::MaskedCopy(SDL_Texture *texture, const SDL_Rect *source, cons
 
 void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
     if (p.alpha == 0) return;
-    // 选序列帧 sheet
-    const SpriteSheetDef *sheet = nullptr;
-    if (p.spriteKey == 0)
-        sheet = &ctSheet_;
-    else if (p.spriteKey == 1)
-        sheet = &tSheet_;
-    else
-        sheet = &tAltSheet_;
-
-    if (!sheet || !sheet->tex)
-        return;
-
-    // ---- 按武器槽固定切片（死亡用主武器帧 + 倾斜淡出） ----
-    int frameCol = 0, frameRow = 0; // 默认：第1行第1列（主武器）
-    if (p.animState != 3) {         // 非死亡状态才按槽位切帧
-        switch (p.weaponSlot) {
-        case 4:
-        case 1:
-            frameCol = 1;
-            frameRow = 1;
-            break; // 副武器：第2行第2列
-        case 2:
-        case 3:
-            frameCol = 0;
-            frameRow = 1;
-            break; // 近战：  第2行第1列
-        default:
-            frameCol = 0;
-            frameRow = 0;
-            break; // 主武器：第1行第1列
-        }
-    }
-
-    // ---- srcRect：从整张图中"取景框"切出固定帧 ----
-    SDL_Rect src;
-    src.x = frameCol * sheet->frameW;
-    src.y = frameRow * sheet->frameH;
-    src.w = sheet->frameW;
-    src.h = sheet->frameH;
+    const auto* sheet = &playerSheet_;
+    if (!sheet->tex) return;
+    const bool dead = p.animState == 3;
+    const int column = CharacterFrames::Column(p.weaponSlot, p.hurt, dead, p.deathTimer);
+    const int row = CharacterFrames::Row(p.spriteKey);
+    const SDL_Rect src{column * sheet->frameW, row * sheet->frameH, sheet->frameW, sheet->frameH};
 
     // ---- 屏幕坐标：视觉盒严格等于命中盒 p.size ----
     const float cx = (p.x - cameraX_) * zoom_;
@@ -819,14 +769,11 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
     const float sz = p.size * zoom_;
     Uint8 alpha = p.alpha;
 
-    // 死亡动画：倾斜 + 淡出
-    float tiltDeg = 0.0f;
-    if (p.animState == 3) {
-        tiltDeg = -90.0f;
-        const float fadeFactor = std::max(0.0f, 1.0f - p.deathTimer / 2.0f);
-        alpha = static_cast<Uint8>(alpha * fadeFactor);
-        if (alpha < 5)
-            return;
+    if (dead) {
+        const float life = CharacterFrames::CorpseSeconds - CharacterFrames::FallSeconds;
+        const float fade = std::clamp((CharacterFrames::CorpseSeconds - p.deathTimer) / life, 0.0f, 1.0f);
+        alpha = static_cast<Uint8>(alpha * fade);
+        if (alpha < 5) return;
     }
 
     // 行走不再做上下 bobbing：角色与瞄准线共用同一个世界锚点，
@@ -835,7 +782,7 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
 
     // 射击后坐力（世界单位）
     float xOff = 0.0f;
-    if (p.animState == 2) {
+    if (p.animState == 2 && !p.hurt) {
         xOff = -std::max(0.0f, 1.0f - p.animTimer * 6.0f) * 1.6f * zoom_;
     }
 
@@ -847,22 +794,14 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
 
     SDL_SetTextureAlphaMod(sheet->tex, alpha);
     SDL_FPoint center = {sz * 0.5f, sz * 0.5f};
-    // 最新三套人物的全部姿势均朝上，统一旋转到实际瞄准方向。
-    constexpr float poseAngleOffset = 90.0f;
-    const float charAngle =
-        p.aimAngle * 180.0f / 3.14159265f + tiltDeg + (p.animState == 3 ? 0.0f : poseAngleOffset);
+    const float poseAngleOffset = column == CharacterFrames::Falling ? 0.0f : 90.0f;
+    const float charAngle = p.aimAngle / Tuning::DegreesToRadians + poseAngleOffset;
 
     // ---- 敌我轮廓素材（紧贴角色剪影）----
     // 友军蓝 / 敌军红 / 自己白；白色描边素材 + ColorMod，所以一份素材服务三色。
     // 先画轮廓再画角色，轮廓被本体盖住内侧，只剩贴边的一圈。
     {
-        const SpriteSheetDef *outline = nullptr;
-        if (p.spriteKey == 0)
-            outline = &ctOutlineSheet_;
-        else if (p.spriteKey == 1)
-            outline = &tOutlineSheet_;
-        else
-            outline = &tAltOutlineSheet_;
+        const auto* outline = &outlineSheet_;
 
         Uint8 rr = 236, gg = 88, bb = 78; // 敌军：红
         if (p.localPlayer) {
@@ -876,7 +815,7 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
             bb = 245;
         } // 友军：蓝
 
-        if (outline && outline->tex && p.animState != 3) {
+        if (outline->tex && !dead) {
 #if SDL_VERSION_ATLEAST(2, 0, 12)
             // 最近邻采样：1px 描边不会被双线性插值糊成 2px
             SDL_SetTextureScaleMode(outline->tex, SDL_ScaleModeNearest);
@@ -895,7 +834,7 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
                         for (int ox = -1; ox <= 1; ++ox) {
                             const float px = x + ox * step, py = y + oy * step;
                             if (BodyGeometry::Contains(p.spriteKey, p.weaponSlot, p.x, p.y, p.size,
-                                                       p.aimAngle, p.animState, p.animTimer, px, py) &&
+                                                       p.aimAngle, p.animState, p.animTimer, px, py, p.hurt) &&
                                 characterVisibility(px, py))
                                 return true;
                         }
@@ -912,10 +851,19 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
     MaskedCopy(sheet->tex, &src, dst, charAngle);
     SDL_SetTextureAlphaMod(sheet->tex, 255);
 
-    // 武器
-    if (p.animState != 3) {
+    if (!dead) {
+        const bool melee = WeaponDB::Get(static_cast<WeaponId>(p.weaponId)).cls == WeaponClass::Melee;
+        float forward = melee ? Tuning::MeleeGripForwardMul : .35f;
+        float right = melee ? Tuning::MeleeGripRightMul : 0.0f;
+        if (column == 1) {
+            forward = .42f;
+            right = row == 1 ? .10f : 0.0f;
+        } else if (column == CharacterFrames::Hurt) {
+            forward = row == 1 ? .24f : .045f;
+            right = .45f;
+        }
         DrawWeaponForCharacter(cx + xOff, cy + yOff, p.size, p.aimAngle, p.weaponSlot, p.weaponId,
-                               p.animState == 2, p.meleeSwing, alpha);
+                               p.animState == 2 && !p.hurt, p.meleeSwing, alpha, forward, right);
     }
 }
 // 枪口火焰：cx/cy 为武器中心的屏幕坐标
@@ -1029,7 +977,8 @@ void CS2DRenderer::DrawMuzzleFlash(float cx, float cy, float size, float aimAngl
 }
 
 void CS2DRenderer::DrawWeaponForCharacter(float cx, float cy, float size, float aimAngle,
-                                          int weaponSlot, int weaponId, bool muzzleFlash, float meleeSwing, Uint8 alpha) {
+                                          int weaponSlot, int weaponId, bool muzzleFlash, float meleeSwing, Uint8 alpha,
+                                          float forwardGrip, float rightGrip) {
     if (weaponId <= 0 || weaponId >= static_cast<int>(weaponSprites_.size())) return;
     SDL_Texture* tex = weaponSprites_[weaponId];
     if (!tex) return;
@@ -1041,11 +990,9 @@ void CS2DRenderer::DrawWeaponForCharacter(float cx, float cy, float size, float 
                           : (weaponSlot == 3) ? 4.4f   // 投掷物手持：缩小
                           : Tuning::PrimaryDrawSize;
 
-    // 武器绘制在精灵前方偏移
-    const float offset = size * 0.35f * zoom_;
     const bool melee = def.cls == WeaponClass::Melee;
-    const float rightOffset = melee ? size*Tuning::MeleeGripRightMul*zoom_ : 0;
-    const float forwardOffset = melee ? size*Tuning::MeleeGripForwardMul*zoom_ : offset;
+    const float forwardOffset = size * forwardGrip * zoom_;
+    const float rightOffset = size * rightGrip * zoom_;
     const float weaponAngle = aimAngle + (melee ? std::sin(std::clamp(meleeSwing,0.0f,1.0f)*3.14159265f)*.6f : 0);
     const float extension = melee ? weaponSz*Tuning::MeleeGripToCenterMul*zoom_ : 0;
     const float wx = cx + std::cos(aimAngle)*forwardOffset - std::sin(aimAngle)*rightOffset + std::cos(weaponAngle)*extension;
@@ -1064,7 +1011,10 @@ void CS2DRenderer::DrawWeaponForCharacter(float cx, float cy, float size, float 
 
     // 开枪瞬间的枪口火焰（近战/投掷物不画）
     if (muzzleFlash && def.cls != WeaponClass::Melee && def.cls != WeaponClass::Grenade) {
-        DrawMuzzleFlash(cx, cy, size, aimAngle, weaponSlot);   // wx/wy 已是屏幕坐标
+        const float muzzleOffset = (forwardGrip - .35f) * size * zoom_;
+        DrawMuzzleFlash(cx + std::cos(aimAngle) * muzzleOffset - std::sin(aimAngle) * rightOffset,
+                        cy + std::sin(aimAngle) * muzzleOffset + std::cos(aimAngle) * rightOffset,
+                        size, aimAngle, weaponSlot);
     }
 }
 
@@ -1882,19 +1832,19 @@ void CS2DRenderer::DrawVisionFogUnion(const VisibilityQuery::Observer* observers
             // that part to cloud color and use the remaining occlusion as shadow.
             const float transmission = std::min(sight.Transmission(), cloudClear);
             const float fogWeight = (1.0f - sight.geometry) * fogOpacity * transmission;
-            const float shadowWeight = cloudClear - transmission;
+            const float obscuredWeight = cloudClear - transmission;
             const float cloudWeight = 1.0f - cloudClear;
-            const float opacity = fogWeight + shadowWeight + cloudWeight;
+            const float opacity = fogWeight + obscuredWeight + cloudWeight;
             const float cloudGray = cloudWeight > 0.0f
-                ? 142.0f + 24.0f * SmokeNoise(worldX * .065f, worldY * .065f) : 0.0f;
-            const auto channel = [&](float fog, float shadow, float cloud) -> Uint8 {
+                ? 184.0f + 20.0f * SmokeNoise(worldX * .065f, worldY * .065f) : 0.0f;
+            const auto channel = [&](float fog, float cloud) -> Uint8 {
                 if (opacity <= 0.0f) return 0;
-                return static_cast<Uint8>(std::lround((fog * fogWeight + shadow * shadowWeight +
+                return static_cast<Uint8>(std::lround((fog * (fogWeight + obscuredWeight) +
                                                        cloud * cloudWeight) / opacity));
             };
-            visionPixels_[idx]     = channel(VISION_FOG_R, 37.0f, cloudGray);
-            visionPixels_[idx + 1] = channel(VISION_FOG_G, 41.0f, cloudGray);
-            visionPixels_[idx + 2] = channel(VISION_FOG_B, 46.0f, cloudGray + 5.0f);
+            visionPixels_[idx]     = channel(VISION_FOG_R, cloudGray);
+            visionPixels_[idx + 1] = channel(VISION_FOG_G, cloudGray);
+            visionPixels_[idx + 2] = channel(VISION_FOG_B, cloudGray + 5.0f);
             visionPixels_[idx + 3] = static_cast<Uint8>(std::lround(255.0f * opacity));
         }
     }

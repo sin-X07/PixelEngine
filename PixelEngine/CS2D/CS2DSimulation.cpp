@@ -611,11 +611,11 @@ bool CS2DSimulation::TryPlaceAtSpawn(Player& actor, Team team, bool preferSafe) 
     }
 
     // Maps with invalid or sparse spawn markers still need a free, fully walkable spot.
-    constexpr float radius = Tuning::ActorTerrainRadius;
     const float tileSize = static_cast<float>(std::min(world_->GetTileWidth(), world_->GetTileHeight()));
-    const float step = std::max(1.0f, std::min(radius, tileSize));
-    for (float y = radius; y + radius <= world_->GetMapPixelH(); y += step) {
-        for (float x = radius; x + radius <= world_->GetMapPixelW(); x += step) {
+    const float step = std::max(1.0f, std::min(Tuning::PathAgentRadius, tileSize));
+    const auto bounds = ActorCollision::Actor(0, 0, actor.size, actor.collisionAngle).bounds;
+    for (float y = -bounds.top; y + bounds.bottom <= world_->GetMapPixelH(); y += step) {
+        for (float x = -bounds.left; x + bounds.right <= world_->GetMapPixelW(); x += step) {
             if (tryPoint({x, y})) return true;
         }
     }
@@ -663,6 +663,7 @@ void CS2DSimulation::SpawnPlayer(Player& actor) {
     actor.animState = AnimState::Idle;
     actor.animTimer = 0.0f;
     actor.deathTimer = 0.0f;
+    actor.hurtTimer = 0.0f;
     actor.shootAnimTimer = 0.0f;
     actor.spriteKey = (actor.team == Team::CT) ? 0 : 1;
 
@@ -765,6 +766,7 @@ void CS2DSimulation::SpawnBOT(Player& bot, Team team) {
     bot.animState = AnimState::Idle;
     bot.animTimer = 0.0f;
     bot.deathTimer = 0.0f;
+    bot.hurtTimer = 0.0f;
     bot.shootAnimTimer = 0.0f;
     bot.ammo = 30;
     bot.maxAmmo = 30;
@@ -1159,6 +1161,7 @@ void CS2DSimulation::StepActors(float dt, const std::vector<std::pair<ActorId, A
     for (auto& actor : actors_) {
         if (!actor.IsActive()) continue;
         if (actor.alive) {
+            actor.hurtTimer = std::max(0.0f, actor.hurtTimer - dt);
             if (actor.shootAnimTimer > 0.0f) actor.shootAnimTimer -= dt;
         } else {
             actor.deathTimer += dt;

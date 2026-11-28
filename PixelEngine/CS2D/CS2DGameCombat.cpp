@@ -65,80 +65,71 @@ float CS2DSimulation::GetRecoilBloom() const {
     return std::clamp(raw / 6.0f, 0.0f, 1.0f);
 }
 
-bool CS2DSimulation::ActorFitsTerrain(float x, float y) const {
-    constexpr float radius = Tuning::ActorTerrainRadius;
-    constexpr float width = radius * 2.0f;
-    return world_ && x >= radius && y >= radius &&
-        x + radius <= world_->GetMapPixelW() && y + radius <= world_->GetMapPixelH() &&
-        !world_->CheckRectCollision(x - radius, y - radius, width, width);
+bool CS2DSimulation::ActorFitsTerrain(float x, float y, float size, float angle) const {
+    if (!world_) return false;
+    const auto hull = ActorCollision::Actor(x, y, size, angle);
+    const auto& b = hull.bounds;
+    constexpr float edgeTolerance = .0001f;
+    if (b.left < -edgeTolerance || b.top < -edgeTolerance ||
+        b.right > world_->GetMapPixelW() + edgeTolerance ||
+        b.bottom > world_->GetMapPixelH() + edgeTolerance) return false;
+    bool blocked = false;
+    world_->VisitPlayerObstacles(b, [&](float left, float top, float width, float height) {
+        if (!blocked) blocked = ActorCollision::Overlaps(hull, ActorCollision::Rectangle(left, top, width, height));
+    });
+    return !blocked;
 }
 
 bool CS2DSimulation::CanPlaceActorAt(const Player& actor, float x, float y) const {
-    if (!ActorFitsTerrain(x, y)) return false;
+    return CanPlaceActorAt(actor, x, y, actor.collisionAngle);
+}
+
+bool CS2DSimulation::CanPlaceActorAt(const Player& actor, float x, float y, float angle) const {
+    if (!ActorFitsTerrain(x, y, actor.size, angle)) return false;
+    const auto hull = ActorCollision::Actor(x, y, actor.size, angle);
     for (const auto& other : actors_) {
         if (&other == &actor || !other.IsActive() || !other.alive) continue;
-        const float dx = x - other.x, dy = y - other.y;
-        const float minDistance = (actor.size + other.size) * .5f;
-        if (dx * dx + dy * dy < minDistance * minDistance) return false;
+        if (ActorCollision::Overlaps(hull, ActorCollision::Actor(other.x, other.y, other.size,
+                                                                other.collisionAngle))) return false;
     }
     return true;
 }
 
 void CS2DSimulation::MoveWithCollision(Player& entity, float dt) {
-    constexpr float radius = Tuning::ActorTerrainRadius;
-    constexpr float width = radius * 2.0f;
-    const auto moveAxis = [&](float& position, float fixed, float& velocity, bool alongX) {
+    const float initialAngle = entity.collisionAngle;
+    const float turn = std::remainder(entity.EffectiveAim() - initialAngle, 2 * Tuning::Pi);
+    const int turnSteps = static_cast<int>(std::ceil(std::abs(turn) / .12f));
+    for (int i = 1; i <= turnSteps; ++i) {
+        const float angle = initialAngle + turn * static_cast<float>(i) / turnSteps;
+        if (!CanPlaceActorAt(entity, entity.x, entity.y, angle)) break;
+        entity.collisionAngle = angle;
+    }
+
+    const auto moveAxis = [&](float& position, float& velocity, bool alongX) {
         if (velocity == 0.0f) return;
-        const float start = position;
-        const float length = alongX ? world_->GetMapPixelW() : world_->GetMapPixelH();
-        const float requested = start + velocity * dt;
-        float end = std::clamp(requested, radius, std::max(radius, length - radius));
-        // Intersect the swept center line with every other character's expanded circle.
+        const auto hull = ActorCollision::Actor(entity.x, entity.y, entity.size, entity.collisionAngle);
+        const auto& bounds = hull.bounds;
+        const float requested = velocity * dt;
+        const float lo = alongX ? -bounds.left : -bounds.top;
+        const float hi = alongX ? world_->GetMapPixelW() - bounds.right : world_->GetMapPixelH() - bounds.bottom;
+        const float planned = std::clamp(requested, lo, std::max(lo, hi));
+        const Vec2 motion = alongX ? Vec2{planned, 0} : Vec2{0, planned};
+        float fraction = 1.0f;
+        const auto area = bounds.Swept(motion);
+        world_->VisitPlayerObstacles(area, [&](float x, float y, float w, float h) {
+            fraction = std::min(fraction, ActorCollision::Sweep(hull, ActorCollision::Rectangle(x, y, w, h), motion));
+        });
         for (const auto& other : actors_) {
             if (&other == &entity || !other.IsActive() || !other.alive) continue;
-            const float gap = fixed - (alongX ? other.y : other.x);
-            const float reach = (entity.size + other.size) * .5f;
-            if (std::abs(gap) >= reach) continue;
-            const float center = alongX ? other.x : other.y;
-            const float halfChord = std::sqrt(reach * reach - gap * gap);
-            if (end > start && start < center)
-                end = std::min(end, std::max(start, center - halfChord));
-            else if (end < start && start > center)
-                end = std::max(end, std::min(start, center + halfChord));
+            const auto obstacle = ActorCollision::Actor(other.x, other.y, other.size, other.collisionAngle);
+            fraction = std::min(fraction, ActorCollision::Sweep(hull, obstacle, motion));
         }
-
-        const auto crossesTerrain = [&](float destination) {
-            const float lo = std::min(start, destination) - radius;
-            const float span = std::abs(destination - start) + width;
-            return alongX
-                ? world_->CheckRectCollision(lo, fixed - radius, span, width)
-                : world_->CheckRectCollision(fixed - radius, lo, width, span);
-        };
-        if (end != start && crossesTerrain(end)) {
-            if (ActorFitsTerrain(entity.x, entity.y)) {
-                // Find the closest valid point along the sweep and keep the other axis free to slide.
-                float clear = start;
-                float blocked = end;
-                const float probe = start + std::copysign(std::min(.01f, std::abs(end - start)), end - start);
-                if (crossesTerrain(probe)) blocked = start;
-                for (int i = 0; i < 16 && clear != blocked; ++i) {
-                    const float mid = (clear + blocked) * .5f;
-                    if (crossesTerrain(mid)) blocked = mid;
-                    else clear = mid;
-                }
-                end = clear;
-            } else {
-                // Allow an existing terrain overlap to move back to a legal position.
-                const float x = alongX ? end : fixed, y = alongX ? fixed : end;
-                if (!ActorFitsTerrain(x, y)) end = start;
-            }
-        }
-        position = end;
-        if (end != requested) velocity = 0.0f;
+        position += planned * fraction;
+        if (fraction < 1.0f || planned != requested) velocity = 0.0f;
     };
 
-    moveAxis(entity.x, entity.y, entity.vx, true);
-    moveAxis(entity.y, entity.x, entity.vy, false);
+    moveAxis(entity.x, entity.vx, true);
+    moveAxis(entity.y, entity.vy, false);
 }
 
 void CS2DSimulation::UpdatePlayerShooting(Player& actor, float dt, bool mouseDown, float worldMX, float worldMY) {
@@ -357,11 +348,14 @@ void CS2DSimulation::UpdateBullets(float dt) {
             if (!actor.IsActive() || !actor.alive || bullet.ownerId == actor.id ||
                 !IsHostileTeam(bullet.ownerTeam, actor.team))
                 continue;
+            const bool hurt = actor.hurtTimer > 0.0f;
+            const int slot = ActorPoseSlot(actor);
             if (stats) {
+                const auto& pose = BodyGeometry::Get(actor.AppearanceKey(), slot, hurt);
                 const auto center = BodyGeometry::Transform({0, 0}, actor.x, actor.y, actor.size,
-                    actor.EffectiveAim(), static_cast<int>(actor.animState), actor.animTimer);
-                const auto head = BodyGeometry::HeadIntersection({prevX, prevY}, {bullet.x, bullet.y},
-                                                                 center, actor.size);
+                    actor.EffectiveAim(), static_cast<int>(actor.animState), actor.animTimer, hurt);
+                const auto head = BodyGeometry::HeadIntersection(pose, {prevX, prevY}, {bullet.x, bullet.y},
+                                                                 center, actor.size, actor.EffectiveAim());
                 if (head && *head < nearest) {
                     nearest = *head;
                     hitActor = actor.id;
@@ -377,9 +371,9 @@ void CS2DSimulation::UpdateBullets(float dt) {
             const float step = actor.size / (2 * BodyGeometry::Resolution) / std::max(.001f, length);
             for (float fraction = from; fraction <= to; fraction += step) {
                 const float x = prevX + dx * fraction, y = prevY + dy * fraction;
-                if (!BodyGeometry::Contains(actor.spriteKey, ActorPoseSlot(actor), actor.x, actor.y,
-                                            actor.size, actor.EffectiveAim(),
-                                            static_cast<int>(actor.animState), actor.animTimer, x, y))
+                if (!BodyGeometry::Contains(actor.AppearanceKey(), slot, actor.x, actor.y, actor.size,
+                                            actor.EffectiveAim(), static_cast<int>(actor.animState),
+                                            actor.animTimer, x, y, hurt))
                     continue;
                 nearest = fraction;
                 hitActor = actor.id;
@@ -441,18 +435,19 @@ void CS2DSimulation::UpdateBullets(float dt) {
             const float traveled = bullet.traveled - distance * (1 - nearest);
             bool headshot = false;
             if (stats && speed > .001f) {
+                const bool hurt = target.hurtTimer > 0.0f;
+                const auto& pose = BodyGeometry::Get(target.AppearanceKey(), ActorPoseSlot(target), hurt);
                 const auto center = BodyGeometry::Transform({0, 0}, target.x, target.y, target.size,
-                    target.EffectiveAim(), static_cast<int>(target.animState), target.animTimer);
-                // Body collision stops the bullet at the silhouette. Classify the
-                // incoming line through the target so traversal across ticks does not
-                // change a centered hit into a shoulder hit.
+                    target.EffectiveAim(), static_cast<int>(target.animState), target.animTimer, hurt);
+                // Classify the unobstructed path through the struck character using the pose's head mask.
                 const Vec2 impact{bullet.x, bullet.y};
                 const float trace = std::min(target.size, std::max(0.0f, bullet.maxDist - traveled));
                 const float dx = bullet.vx * trace / speed, dy = bullet.vy * trace / speed;
                 const float unobstructed = visibility_.FirstBulletWallFraction(
                     impact.x, impact.y, impact.x + dx, impact.y + dy);
-                headshot = BodyGeometry::HeadIntersection(impact,
-                    {impact.x + dx * unobstructed, impact.y + dy * unobstructed}, center, target.size).has_value();
+                headshot = BodyGeometry::HeadIntersection(pose, impact,
+                    {impact.x + dx * unobstructed, impact.y + dy * unobstructed}, center,
+                    target.size, target.EffectiveAim()).has_value();
             }
             int damage = bullet.damage;
             float penetration = WeaponDB::ArmorPen(bullet.weapon);
@@ -461,7 +456,8 @@ void CS2DSimulation::UpdateBullets(float dt) {
                     std::pow(stats->rangeModifier, traveled / 500.0f));
                 penetration = stats->armorPenetration;
             }
-            const bool armored = target.armor > 0 && (!headshot || target.helmet);
+            const bool helmet = target.helmet;
+            const bool armored = target.armor > 0 && (!headshot || helmet);
             const int previousHealth = target.health;
             const bool killed = ApplyDamage(target, damage, penetration, headshot);
 
@@ -492,6 +488,7 @@ void CS2DSimulation::UpdateBullets(float dt) {
                 hit.flagA = armored;
                 hit.flagB = killed;
                 hit.flagD = headshot;
+                hit.intParam = helmet;
                 EmitSimEvent(std::move(hit));
             }
 
@@ -798,12 +795,13 @@ float CS2DSimulation::ExpectedBlastDamage(float x, float y, const Player &target
     const float distance = std::hypot(target.x - x, target.y - y);
     if (distance >= Tuning::NadeBlastRadius)
         return 0;
-    const auto &pose = BodyGeometry::Get(target.spriteKey, ActorPoseSlot(target));
+    const bool hurt = target.hurtTimer > 0.0f;
+    const auto &pose = BodyGeometry::Get(target.AppearanceKey(), ActorPoseSlot(target), hurt);
     int exposed = 0, total = 0;
     for (size_t i = 0; i < pose.samples.size(); i += 8) {
         const auto point =
             BodyGeometry::Transform(pose.samples[i], target.x, target.y, target.size, target.EffectiveAim(),
-                                    static_cast<int>(target.animState), target.animTimer);
+                                    static_cast<int>(target.animState), target.animTimer, hurt);
         exposed += visibility_.HasLineOfSight(x, y, point.x, point.y) ? 1 : 0;
         ++total;
     }
@@ -1087,6 +1085,7 @@ void CS2DSimulation::OnCombatantKilled(Player &victim, Player *killer, WeaponId 
     victim.alive = false;
     victim.health = 0;
     victim.deathTimer = 0.0f;
+    victim.animState = AnimState::Dead;
     victim.vx = victim.vy = 0.0f;
     victim.reloading = false;
     victim.interactHeld = false;
@@ -1226,6 +1225,7 @@ bool CS2DSimulation::ApplyDamage(Player& victim, int amount, float armorPen, boo
     if (victim.armor <= 0) victim.helmet = false;   // 护甲耗尽，头盔失效
 
     victim.health -= r.healthDamage;
+    victim.hurtTimer = CharacterFrames::HurtSeconds;
     if (victim.health <= 0) {
         victim.health = 0;
         return true;

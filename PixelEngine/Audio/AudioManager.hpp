@@ -33,6 +33,7 @@ private:
     Mix_Chunk* daggerSound = nullptr;
     Mix_Chunk* hitSound = nullptr;
     Mix_Chunk* headshotSound = nullptr;
+    Mix_Chunk* headshotHelmetSound = nullptr;
     Mix_Chunk* killSound = nullptr;
 
     // 战局事件音效

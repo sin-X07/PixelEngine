@@ -305,6 +305,17 @@ void TestHeadlessSimulationAndEvents() {
           "CS2DClientView sets red Kill hit marker from SimEvent::HitConfirm");
     Check(sawHeadshot && !audio.fireSounds.empty() && audio.HasLocalSound(SoundEffect::HEADSHOT),
           "A center head hit emits the headshot event and plays its local sound");
+    SimEvent helmetHit;
+    helmetHit.type = SimEventType::HitConfirm;
+    helmetHit.actorId = 0;
+    helmetHit.targetId = 1;
+    helmetHit.flagB = true;
+    helmetHit.flagD = true;
+    helmetHit.intParam = 1;
+    audio.sounds.clear();
+    view.ConsumeEvents({helmetHit}, sim, &audio);
+    Check(audio.HasLocalSound(SoundEffect::HEADSHOT_HELMET) && !audio.HasLocalSound(SoundEffect::HEADSHOT),
+          "A headshot kill uses the distinct helmet impact sound");
     Check(view.GetAnnouncement() == "回合胜利",
           "CS2DClientView shows the victory announcement for CT viewer");
     SimEvent result;

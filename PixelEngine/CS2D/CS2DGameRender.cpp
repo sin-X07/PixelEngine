@@ -132,7 +132,8 @@ SpriteDrawParams CS2DGame::MakeActorDrawParams(const Player& actor, const Player
     sp.y = view.y;
     sp.size = actor.size;
     sp.aimAngle = (actor.id == localActorId_) ? GetRenderAimAngle() : view.aimAngle;
-    sp.spriteKey = actor.spriteKey;
+    sp.spriteKey = actor.AppearanceKey();
+    sp.hurt = actor.hurtTimer > 0.0f;
     sp.weaponSlot = ActorPoseSlot(actor);
     sp.weaponId = static_cast<int>(sp.weaponSlot == 4 ? WeaponId::C4 : actor.CurrentWeapon().id);
     sp.meleeSwing = actor.shootAnimTimer / .12f;
@@ -207,7 +208,7 @@ void CS2DGame::DrawWorldPass(bool lens) {
     };
     for (const auto& actor : actors_) {
         if (!actor.IsActive() || isTeammate(actor)) continue;
-        if (!actor.alive && actor.deathTimer > 2.0f) continue;
+        if (!actor.alive && actor.deathTimer > CharacterFrames::CorpseSeconds) continue;
 
         if (&actor == &local) {
             if (IsSpectating()) continue;
@@ -300,7 +301,7 @@ void CS2DGame::DrawWorldPass(bool lens) {
     const float fogStrength = kAllyFogStrength * renderer_->EffectiveFogAlpha() / 255.0f;
     for (const auto& actor : actors_) {
         if (!actor.IsActive() || !isTeammate(actor)) continue;
-        if (!actor.alive && actor.deathTimer > 2.0f) continue;
+        if (!actor.alive && actor.deathTimer > CharacterFrames::CorpseSeconds) continue;
         SpriteDrawParams sp = MakeActorDrawParams(actor, observer);
         const auto sight = sightAt(sp.x, sp.y);
         const float fog = (1.0f - sight.geometry) * fogStrength;

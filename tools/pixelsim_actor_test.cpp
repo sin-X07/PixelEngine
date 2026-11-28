@@ -423,7 +423,8 @@ bool ActorsAreSeparated(const CS2DSimulation& sim) {
         for (size_t j = i + 1; j < actors.size(); ++j) {
             const auto& b = actors[j];
             if (!b.IsActive() || !b.alive) continue;
-            if (std::hypot(a.x - b.x, a.y - b.y) + .001f < (a.size + b.size) * .5f)
+            if (ActorCollision::Overlaps(ActorCollision::Actor(a.x, a.y, a.size, a.collisionAngle),
+                                         ActorCollision::Actor(b.x, b.y, b.size, b.collisionAngle)))
                 return false;
         }
     }
@@ -449,11 +450,14 @@ void TestSolidCharacters() {
         a.x = 100;
         b.x = 160;
         a.y = b.y = 100;
+        a.aimAngle = a.collisionAngle = b.aimAngle = b.collisionAngle = 0;
         a.vx = 120;
         a.vy = 0;
         sim.MoveWithCollision(a, 1.0f);
+        const auto moverHull = ActorCollision::Actor(a.x, a.y, a.size, a.collisionAngle);
+        const auto blockerHull = ActorCollision::Actor(b.x, b.y, b.size, b.collisionAngle);
         return ActorsAreSeparated(sim) &&
-            std::abs(b.x - a.x - (a.size + b.size) * .5f) < .001f && a.vx == 0;
+            std::abs(blockerHull.bounds.left - moverHull.bounds.right) < .001f && a.vx == 0;
     };
     Check(approach(ControllerKind::Human, ControllerKind::Human, Team::CT),
           "solid actors: human teammates stop at contact even during a long step");
@@ -504,7 +508,7 @@ void TestNarrowTerrainPassage() {
         }
 
         auto& actor = sim.LocalActor();
-        constexpr float startX = 18, endX = 78, pathY = 38;
+        constexpr float startX = 18, endX = 78, pathY = 40;
         const float bodyRadius = actor.size * .5f;
         Check(sim.GetWorld().CheckRectCollision(46 - bodyRadius, pathY - bodyRadius,
                                                 actor.size, actor.size),
@@ -512,6 +516,7 @@ void TestNarrowTerrainPassage() {
 
         actor.x = startX;
         actor.y = pathY;
+        actor.aimAngle = actor.collisionAngle = 0;
         actor.vx = endX - startX;
         actor.vy = 0;
         sim.MoveWithCollision(actor, 1.0f);
@@ -520,7 +525,9 @@ void TestNarrowTerrainPassage() {
         actor.vy = -20;
         actor.x = 46;
         sim.MoveWithCollision(actor, 1.0f);
-        Check(actor.y == pathY, "narrow passage: the smaller terrain box still stops at a wall");
+        const auto hull = ActorCollision::Actor(actor.x, actor.y, actor.size, actor.collisionAngle);
+        Check(std::abs(hull.bounds.top - 36.0f) < .001f && actor.vy == 0,
+              "narrow passage: the same torso hull stops at the wall");
 
         PathFinder navigation;
         navigation.Build(sim.GetWorld(), Tuning::PathAgentRadius);
@@ -556,14 +563,18 @@ void TestSolidSpawns() {
 
     for (ActorId id = 2; id < kMaxActors; ++id)
         sim.SetActorController(id, ControllerKind::Empty);
-    Check(sim.SetOpenMap(1, static_cast<int>(a.size)), "solid spawns: build a one-character arena");
-    b.x = b.y = a.size * .5f;
+    Check(sim.SetOpenMap(1, 8), "solid spawns: build a one-character arena");
+    a.collisionAngle = b.collisionAngle = 0;
+    b.x = 6;
+    b.y = 4;
     a.alive = false;
     sim.SpawnPlayer(a);
     Check(!a.alive, "solid spawns: a full arena leaves the respawning character dead");
     b.alive = false;
     sim.SpawnPlayer(a);
-    Check(a.alive && a.x == a.size * .5f && a.y == a.size * .5f,
+    const auto aHull = ActorCollision::Actor(a.x, a.y, a.size, a.collisionAngle);
+    Check(a.alive && aHull.bounds.left >= -.001f && aHull.bounds.right <= 8.001f &&
+          aHull.bounds.top >= -.001f && aHull.bounds.bottom <= 8.001f,
           "solid spawns: the character can respawn once the space is available");
 }
 

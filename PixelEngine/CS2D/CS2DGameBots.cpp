@@ -445,7 +445,7 @@ bool CS2DSimulation::FollowPathTo(Player& bot, BotRuntime& ai, float destX, floa
             const float ang = std::atan2(dirY, dirX) + off;
             const float px = bot.x + std::cos(ang) * probe;
             const float py = bot.y + std::sin(ang) * probe;
-            if (ActorFitsTerrain(px, py)) {
+            if (ActorFitsTerrain(px, py, bot.size, bot.collisionAngle)) {
                 dirX = std::cos(ang);
                 dirY = std::sin(ang);
                 break;
@@ -978,7 +978,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                     const float r = rad(rng_);
                     const float nx = ai.planHoldX + std::cos(a) * r;
                     const float ny = ai.planHoldY + std::sin(a) * r;
-                    if (ActorFitsTerrain(nx, ny)) {
+                    if (ActorFitsTerrain(nx, ny, bot.size, bot.collisionAngle)) {
                         bool nearMate = false;
                         for (size_t j = 0; j < actors_.size(); ++j) {
                             if (j == i || !actors_[j].IsBot() || actors_[j].team != bot.team || !actors_[j].alive) continue;
@@ -1645,7 +1645,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
 
                 const float probe = std::max(24.0f, speedLimit * dt * 4.0f);
                 auto blockedAt = [&](float dx, float dy) {
-                    return !ActorFitsTerrain(bot.x + dx * probe, bot.y + dy * probe);
+                    return !ActorFitsTerrain(bot.x + dx * probe, bot.y + dy * probe, bot.size, bot.collisionAngle);
                 };
 
                 if (blockedAt(mvx, mvy)) {
@@ -1678,7 +1678,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                         const float flankAng = std::atan2(mvy, mvx) + 1.5708f;
                         const float fx = bot.x + std::cos(flankAng) * 140.0f;
                         const float fy = bot.y + std::sin(flankAng) * 140.0f;
-                        if (ActorFitsTerrain(fx, fy) && FollowPathTo(bot, ai, fx, fy, dt)) {
+                        if (ActorFitsTerrain(fx, fy, bot.size, bot.collisionAngle) && FollowPathTo(bot, ai, fx, fy, dt)) {
                             solved = true;
                             pathTookMove = true;   // 位移已由寻路完成
                             vx = 0.0f; vy = 0.0f;
