@@ -210,7 +210,6 @@ void CS2DSimulation::ResetToNewMatch() {
     smokes_.clear();
     fires_.clear();
     decoys_.clear();
-    fireTickTimer_ = 0.0f;
     matchOverAnnounced_ = false;
     matchOverTimer_ = 0.0f;
     killFeed_.clear();
@@ -663,6 +662,7 @@ void CS2DSimulation::SpawnPlayer(Player& actor) {
     actor.animState = AnimState::Idle;
     actor.animTimer = 0.0f;
     actor.deathTimer = 0.0f;
+    actor.fireExposure = 0.0f;
     actor.shootAnimTimer = 0.0f;
     actor.spriteKey = (actor.team == Team::CT) ? 0 : 1;
 
@@ -765,6 +765,7 @@ void CS2DSimulation::SpawnBOT(Player& bot, Team team) {
     bot.animState = AnimState::Idle;
     bot.animTimer = 0.0f;
     bot.deathTimer = 0.0f;
+    bot.fireExposure = 0.0f;
     bot.shootAnimTimer = 0.0f;
     bot.ammo = 30;
     bot.maxAmmo = 30;

@@ -285,6 +285,7 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                     entry.victimTeam = ev.victimTeam;
                     entry.weapon = ev.weapon;
                     entry.personal = true;
+                    entry.headshot = ev.flagD;
                     deathPresentation_.event = std::move(entry);
                     deathPresentation_.remaining = DeathFreezeSeconds;
                     hitMarkerTimer_ = 0.0f;

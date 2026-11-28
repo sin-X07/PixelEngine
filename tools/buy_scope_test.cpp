@@ -398,15 +398,19 @@ static void TestBuyDeadAndWindow() {
         CS2DGame game;
         game.SetMatchMode(MatchMode::TeamElimination);
         if (!game.LoadMap(MapPath(), nullptr, true)) return;
-        game.GetPlayer().health = 1000000;   // 防 20 秒内被 BOT 打死，保证测的是时窗
+        game.GetPlayer().health = 1000000;   // 保证测的是时窗。
         game.GetPlayer().maxHealth = 1000000;
-        for (int i = 0; i < 20; ++i) {
+        const auto tick = [&] {
             game.Update(1.0f, false, game.GetPlayer().x, game.GetPlayer().y,
                         false, false, false, false, false, false, false, nullptr);
-        }
-        const float elapsed = game.GetRoundElapsed();
-        std::printf("       round.Elapsed = %.2fs\n", elapsed);
-        check(elapsed > 15.0f, "模拟 20 秒后已超过购买时窗");
+        };
+        for (int i = 0; i < 34; ++i) tick();
+        check(Tuning::BuyWindowSeconds == 35.0f &&
+              game.EvaluatePurchase(WeaponReq(WeaponId::M4A4)) != Presentation::BuyCode::WindowClosed,
+              "第 34 秒仍在 35 秒购买窗内");
+        tick();
+        tick();
+        check(game.GetRoundElapsed() > 35.0f, "第 36 秒已过购买时窗");
         check(game.EvaluatePurchase(WeaponReq(WeaponId::M4A4)) ==
                   Presentation::BuyCode::WindowClosed,
               "超过购买时窗 → WindowClosed");
@@ -2356,7 +2360,7 @@ struct CS2DGameTestAccess {
                     hud.equipment.push_back({def.name,def.iconPath,std::to_string(slot+1),
                         id == WeaponId::GrenadeFlash ? 2 : 1,id==WeaponId::M4A4,slot});
                 }
-                hud.killFeed.push_back({1,"你","目标玩家",WeaponDB::Get(WeaponId::M4A4).iconPath,Team::CT,Team::T,3,true});
+                hud.killFeed.push_back({1,"你","目标玩家",WeaponDB::Get(WeaponId::M4A4).iconPath,Team::CT,Team::T,3,true,"M4A4",true});
                 for (int i=0;i<10;++i) hud.scoreRows.push_back({i==0 ? "你" : "BOT " + std::to_string(i),i<5?1:2,12-i,i,4200,true,i==0});
                 GameUI::BuyMenuCtx buy;
                 buy.money = 2500; buy.canBuy = true; buy.roundNumber = 8; buy.buyRemaining = 8;
@@ -2951,7 +2955,6 @@ struct CS2DGameTestAccess {
         fire.ownerId = 0;
         fire.weapon = WeaponId::GrenadeIncendiary;
         game.fires_ = {fire};
-        game.fireTickTimer_ = 0;
         ResizeBots(game, 1);
         auto &burnVictim = Bot(game, 0);
         burnVictim.alive = true;
@@ -2959,7 +2962,8 @@ struct CS2DGameTestAccess {
         burnVictim.x = 180;
         burnVictim.y = 400;
         burnVictim.health = 1;
-        game.UpdateGrenades(.1f, nullptr);
+        burnVictim.fireExposure = 0.0f;
+        game.UpdateGrenades(Tuning::FireTickInterval, nullptr);
         check(!burnVictim.alive && game.killFeed_.front().weapon == WeaponId::GrenadeIncendiary &&
                   game.killFeed_.front().killer == "你",
               "round3 lethal fire enters unified death and records original thrower and weapon");
@@ -4320,39 +4324,74 @@ struct CS2DGameTestAccess {
               "PIX-37 no planted C4 means no defuse range");
     }
 
-    // 2) 火焰贴图尺寸 ≥ 圆面积 1/64，且不再叠矢量火焰
-    static void TestPix37FireTileArea() {
-        std::printf("\n===== PIX-37 火焰贴图尺寸 =====\n");
-        // 渲染器用的规则：tile >= max(8, 0.26 * activeRadius)，并向上取 2 的倍数。
-        // 要求单块面积 ≥ 圆面积/64 → tile >= r*sqrt(pi/64) ≈ 0.2216r。
-        const float requiredFactor = std::sqrt(Tuning::Pi / 64.0f);
-        for (float radius : {Tuning::FireRadius, 30.0f, 90.0f, 140.0f}) {
-            const float active = Tuning::FireEffectiveRadius(radius, Tuning::FireLife, Tuning::FireLife);
-            const float minTile = std::max(8.0f, active * 0.26f);
-            const float tile = std::ceil(minTile / 2.0f) * 2.0f;
-            // 面积比：一块贴图 / 圆面积
-            const float ratio = (tile * tile) / (Tuning::Pi * active * active);
-            check(ratio >= 1.0f / 64.0f,
-                  "PIX-37 one fire tile covers at least 1/64 of the circle area");
-            check(tile >= active * requiredFactor,
-                  "PIX-37 fire tile size meets the 1/64 area bound at this radius");
-            // 也不能大到荒谬：一块不该超过圆心角对应的整圆
-            check(ratio < 1.0f, "PIX-37 a single fire tile stays smaller than the whole circle");
-        }
-
-        // 实时渲染链路已下线：DrawFireZone 不再存在（编译期保证），
-        // 这里确认火区数据仍然只驱动 DrawFireCells 这一条贴图路径。
+    static void TestFireGrenadeMechanics() {
+        std::printf("\n===== 燃烧伤害与烟雾灭火 =====\n");
         CS2DGame game;
         game.SetMatchMode(MatchMode::BombDefusal);
         if (!game.LoadMap(MapPath(), nullptr, true)) return;
-        CS2DGame::FireZone fire;
-        fire.x = 400.0f; fire.y = 400.0f;
-        fire.radius = Tuning::FireRadius;
-        fire.age = 1.0f;
-        fire.life = Tuning::FireLife;
-        fire.maxLife = Tuning::FireLife;
-        game.RebuildFireCells(fire);
-        check(!fire.cells.empty(), "PIX-37 fire still produces ground cells for the map-tile pass");
+        ClearBots(game);
+        CS2DMapData open;
+        open.mapWidth = open.mapHeight = 96;
+        open.tileWidth = open.tileHeight = 8;
+        game.GetWorld().Build(open);
+        auto& player = game.LocalActor();
+        player.alive = true;
+        player.health = player.maxHealth = 1000;
+        player.x = player.y = 300;
+        player.armor = 100;
+        const auto explode = [&](WeaponId type, float x) {
+            CS2DGame::Grenade grenade;
+            grenade.type = type;
+            grenade.x = x;
+            grenade.y = 300;
+            game.ExplodeGrenade(grenade, nullptr);
+        };
+        explode(WeaponId::GrenadeMolotov, 300);
+        explode(WeaponId::GrenadeIncendiary, 550);
+        const auto& fires = game.GetFires();
+        check(fires.size() == 2 && fires[0].radius == 60 && fires[0].life == 7 &&
+              fires[1].radius == 44 && fires[1].life == 5.5f,
+              "T Molotov spreads farther and burns longer than CT incendiary");
+        if (fires.size() != 2) return;
+        const auto update = [&](float dt) { game.UpdateGrenades(dt, nullptr); };
+        const float tick = Tuning::FireTickInterval;
+        update(tick);
+        check(player.health == 998 && player.armor == 100, "Fire starts with 2 damage and bypasses armor");
+        update(tick);
+        check(player.health == 995, "Continuous exposure ramps from 2 to 3 per tick");
+        for (int i = 0; i < 6; ++i) update(tick);
+        const int health = player.health;
+        update(tick);
+        check(health - player.health == 8 && tick == .20f, "Fire caps at 40 HP per second");
+
+        player.x = 180;
+        update(tick);
+        player.x = 300;
+        explode(WeaponId::GrenadeMolotov, 300);
+        const int reentry = player.health;
+        update(tick);
+        check(reentry - player.health == 2, "Leaving fire resets the ramp; overlapping fires do not stack");
+
+        explode(WeaponId::GrenadeSmoke, 395);
+        check(fires.size() == 3, "A nearby smoke pop initially leaves fires outside the smoke in place");
+        const int beforeSmoke = player.health;
+        update(.8f);
+        check(fires.size() == 1 && fires.front().weapon == WeaponId::GrenadeIncendiary &&
+              player.health == beforeSmoke,
+              "Expanding smoke extinguishes overlapping fires before damage and leaves distant fire burning");
+
+        CS2DGame::Grenade slowSmoke;
+        slowSmoke.type = WeaponId::GrenadeSmoke;
+        slowSmoke.active = true;
+        slowSmoke.x = 550;
+        slowSmoke.y = 300;
+        slowSmoke.fuse = 3.0f;
+        game.grenades_.push_back(slowSmoke);
+        update(.02f);
+        check(fires.empty() && game.grenades_.empty() && game.GetSmokes().size() == 2,
+              "Smoke settling in active fire pops immediately and extinguishes it");
+        explode(WeaponId::GrenadeIncendiary, 550);
+        check(fires.empty(), "Fire landing inside active smoke does not ignite");
     }
 
     // 3) 准备阶段（不可移动）瞄准线不发虚
@@ -4808,28 +4847,14 @@ struct CS2DGameTestAccess {
               "PIX-38 clearing the smoke restores full opacity");
     }
 
-    // 3) 火焰贴图面积再缩到 1/16（线尺寸 ×1/4），火区范围不变
-    static void TestPix38FireTileSmaller() {
-        std::printf("\n===== PIX-38 火焰贴图再缩小 =====\n");
-        const float radius = Tuning::FireRadius;
-        const float active = Tuning::FireEffectiveRadius(radius, Tuning::FireLife, Tuning::FireLife);
-        // 渲染规则：tile = ceil(max(4, 0.065*r)/2)*2
-        const float tile = std::ceil(std::max(4.0f, active * 0.065f) / 2.0f) * 2.0f;
-        const float areaRatio = (tile * tile) / (Tuning::Pi * active * active);
-        std::printf("[PIX-38] fire activeR=%.1f tile=%.1f areaRatio=1/%.1f\n",
-                    active, tile, 1.0f / areaRatio);
-        // 相对 PIX-37 的 0.26 系数，面积恰好是 1/16
-        const float oldTile = std::ceil(std::max(8.0f, active * 0.26f) / 2.0f) * 2.0f;
-        const float shrink = (tile * tile) / (oldTile * oldTile);
-        check(std::fabs(shrink - 1.0f / 16.0f) < 0.02f,
-              "PIX-38 one fire tile's area is 1/16 of the previous size");
-        check(tile > 0.0f && tile < oldTile, "PIX-38 the fire tile really got smaller");
-
-        // 火区范围（判定）不变
-        check(std::fabs(Tuning::FireRadius - 60.0f) < 0.001f,
-              "PIX-38 the fire radius itself is unchanged");
-        check(std::fabs(active - radius) < 0.001f,
-              "PIX-38 the effective fire radius is unchanged at full life");
+    static void TestFireSpreadTiming() {
+        const float early = Tuning::FireEffectiveRadius(Tuning::FireRadius, .15f, 6.0f);
+        const float full = Tuning::FireEffectiveRadius(Tuning::FireRadius, 1.0f, 6.0f);
+        const float ending = Tuning::FireEffectiveRadius(Tuning::FireRadius, 6.8f, .20f);
+        check(early > 0 && early < full && full == Tuning::FireRadius,
+              "Fire starts at impact and spreads to its full footprint");
+        check(ending < full && Tuning::FireEffectiveRadius(Tuning::FireRadius, 7, 0) == 0,
+              "The footprint recedes as the fire expires");
     }
 
     // 4) 准星跟随武器后坐力扩散
@@ -6010,7 +6035,9 @@ static void TestRound3HudLayouts(bool experience = false) {
                         const auto &definition = WeaponDB::Get(index % 2 ? WeaponId::AWP : WeaponId::AK47);
                         hud.killFeed.push_back(
                             {static_cast<std::uint64_t>(index + 1), index % 2 ? "长名称测试玩家甲" : "你",
-                             "目标玩家", definition.iconPath, Team::CT, Team::T, 3.2f, index % 2 == 0});
+                             index % 2 ? "另一名长昵称玩家" : "目标",
+                             definition.iconPath, Team::CT, Team::T, 3.2f, index % 2 == 0,
+                             definition.name, index % 2 == 0});
                     }
                     for (int frame = 0; frame < 5; ++frame) {
                         SDL_SetRenderDrawColor(renderer, 44, 48, 50, 255);
@@ -6749,6 +6776,8 @@ int main(int argc,char** argv) {
         CS2DGameTestAccess::TestPix36HighSpeedHit();
         CS2DGameTestAccess::TestSmokeSightRender();
         CS2DGameTestAccess::TestTeammateFog();
+        CS2DGameTestAccess::TestFireGrenadeMechanics();
+        CS2DGameTestAccess::TestFireSpreadTiming();
         CS2DGameTestAccess::TestPix38ShowcaseSpread();
         CS2DGameTestAccess::TestPix36Footsteps();
         TestPix34Input();
@@ -6779,7 +6808,7 @@ int main(int argc,char** argv) {
         CS2DGameTestAccess::TestPix36DefuseIsolation();
         CS2DGameTestAccess::TestPix36ScopeLevelsAndLensPlayer();
         CS2DGameTestAccess::TestPix37DefuseRangeAndLos();
-        CS2DGameTestAccess::TestPix37FireTileArea();
+        CS2DGameTestAccess::TestFireGrenadeMechanics();
         CS2DGameTestAccess::TestPix37AimLineDuringFreeze();
         CS2DGameTestAccess::TestPix37BombCarrierPresentation();
         CS2DGameTestAccess::TestPix37VisualEvidence();
@@ -6787,7 +6816,7 @@ int main(int argc,char** argv) {
         CS2DGameTestAccess::TestPix37SmokeCoverageAndFade();
         CS2DGameTestAccess::TestPix38OutlineNoBob();
         CS2DGameTestAccess::TestPix38SmokeActorAlpha();
-        CS2DGameTestAccess::TestPix38FireTileSmaller();
+        CS2DGameTestAccess::TestFireSpreadTiming();
         CS2DGameTestAccess::TestPix38RecoilCrosshair();
         SpriteAssetReview::TestPix38RadarPerimeter();
         CS2DGameTestAccess::TestPix38VisualEvidence();
@@ -6867,7 +6896,7 @@ int main(int argc,char** argv) {
     CS2DGameTestAccess::TestPix36DefuseIsolation();
     CS2DGameTestAccess::TestPix36ScopeLevelsAndLensPlayer();
     CS2DGameTestAccess::TestPix37DefuseRangeAndLos();
-    CS2DGameTestAccess::TestPix37FireTileArea();
+    CS2DGameTestAccess::TestFireGrenadeMechanics();
     CS2DGameTestAccess::TestPix37AimLineDuringFreeze();
     CS2DGameTestAccess::TestPix37BombCarrierPresentation();
         CS2DGameTestAccess::TestPix37VisualEvidence();
@@ -6876,7 +6905,7 @@ int main(int argc,char** argv) {
     CS2DGameTestAccess::TestSmokeSightRender();
     CS2DGameTestAccess::TestPix38OutlineNoBob();
     CS2DGameTestAccess::TestPix38SmokeActorAlpha();
-    CS2DGameTestAccess::TestPix38FireTileSmaller();
+    CS2DGameTestAccess::TestFireSpreadTiming();
     CS2DGameTestAccess::TestPix38RecoilCrosshair();
     SpriteAssetReview::TestPix38RadarPerimeter();
     CS2DGameTestAccess::TestPix38VisualEvidence();

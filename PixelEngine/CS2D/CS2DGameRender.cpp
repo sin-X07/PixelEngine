@@ -196,7 +196,7 @@ void CS2DGame::DrawWorldPass(bool lens) {
 
     // 燃烧弹留下的火区（在地面层、角色之下）
     for (const auto &f : fires_) {
-        renderer_->DrawFireCells(f.cells, f.x, f.y, f.radius, f.age, f.life, f.seed);
+        renderer_->DrawFireCells(f.cells, f.x, f.y, f.radius, f.age, f.life, f.seed, f.weapon);
     }
 
     const bool showLocalDeath = IsDeathFreeze();

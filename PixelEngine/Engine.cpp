@@ -2610,7 +2610,10 @@ void Engine::Render() {
 
         // 击杀播报
         for (const auto& e : cs2dGame->GetKillFeed()) {
-            ictx.killFeed.push_back({e.id, e.killer, e.victim, WeaponDB::Get(e.weapon).iconPath, e.killerTeam, e.victimTeam, e.life, e.personal});
+            const auto& def = WeaponDB::Get(e.weapon);
+            ictx.killFeed.push_back({e.id, e.killer, e.victim, def.iconPath ? def.iconPath : "",
+                                    e.killerTeam, e.victimTeam, e.life, e.personal,
+                                    e.weapon == WeaponId::None ? "环境" : def.name, e.headshot});
         }
 
         // 屏幕中央提示（回合开始 / 胜负）

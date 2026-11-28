@@ -273,6 +273,7 @@ void TestHeadlessSimulationAndEvents() {
     bool sawHit = false;
     bool sawHeadshot = false;
     bool sawKill = false;
+    bool sawHeadshotKill = false;
     bool sawRoundWin = false;
     CS2DClientView view;
     MockAudioSink audio;
@@ -288,7 +289,10 @@ void TestHeadlessSimulationAndEvents() {
                 sawHit = true;
                 sawHeadshot = ev.flagD;
             }
-            if (ev.type == SimEventType::KillFeed && ev.targetId == 1 && ev.actorId == 0) sawKill = true;
+            if (ev.type == SimEventType::KillFeed && ev.targetId == 1 && ev.actorId == 0) {
+                sawKill = true;
+                sawHeadshotKill = ev.flagD;
+            }
             if (ev.type == SimEventType::RoundEvent && ev.roundKind == RoundEventKind::RoundWin) {
                 sawRoundWin = true;
             }
@@ -300,6 +304,8 @@ void TestHeadlessSimulationAndEvents() {
     Check(sawShot, "CS2DSimulation emits ShotFired when InputCmd::Fire triggers");
     Check(sawHit, "CS2DSimulation emits HitConfirm on bullet impact");
     Check(sawKill && !p1.alive, "CS2DSimulation emits KillFeed when enemy dies");
+    Check(sawHeadshotKill && !sim.GetKillFeed().empty() && sim.GetKillFeed().front().headshot,
+          "A lethal headshot marks the authoritative event and displayed kill entry");
     Check(sawRoundWin, "CS2DSimulation emits RoundWin when last T dies");
     Check(view.GetHitMarkerKind() == HitMarkerKind::Kill && view.GetHitMarkerTimer() > 0.0f,
           "CS2DClientView sets red Kill hit marker from SimEvent::HitConfirm");

@@ -817,11 +817,13 @@ void CS2DSimulation::UpdateBOTs(float dt) {
             if (hazard) {
                 const float remaining = (1 - bot.defuseProgress) * (bot.hasDefuseKit ? 4 : 10);
                 const bool finishFirst = ai.defusing && remaining < hazard->fuse;
+                const float fireRadius = hazard->type == WeaponId::GrenadeIncendiary
+                    ? Tuning::IncendiaryRadius : Tuning::FireRadius;
                 const float currentRisk =
                     hazard->type == WeaponId::GrenadeHE
                         ? ExpectedBlastDamage(hazard->x, hazard->y, bot)
                         : (visibility_.HasLineOfSight(hazard->x, hazard->y, bot.x, bot.y) &&
-                                   std::hypot(bot.x - hazard->x, bot.y - hazard->y) < Tuning::FireRadius
+                                   std::hypot(bot.x - hazard->x, bot.y - hazard->y) < fireRadius
                                ? 80.f
                                : 0.f);
                 if (!finishFirst && currentRisk > 3) {
@@ -838,7 +840,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                                 ? ExpectedBlastDamage(hazard->x, hazard->y, probe)
                                 : (visibility_.HasLineOfSight(hazard->x, hazard->y, probe.x, probe.y) &&
                                            std::hypot(probe.x - hazard->x, probe.y - hazard->y) <
-                                               Tuning::FireRadius
+                                               fireRadius
                                        ? 80.f
                                        : 0.f);
                         std::vector<PathFinder::Point> route;

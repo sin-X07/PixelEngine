@@ -35,6 +35,7 @@ void MixPlayer(TickHasher& h, const CS2DGame::Player& p) {
     h.MixFloat(p.reloadTimer);
     h.MixFloat(p.shootCooldown);
     h.MixFloat(p.flashTimer);
+    h.MixFloat(p.fireExposure);
     h.MixFloat(p.flashPeak);
     h.MixFloat(p.plantProgress);
     h.Mix(static_cast<uint8_t>(p.holdingC4 ? 1 : 0));
