@@ -65,41 +65,78 @@ float CS2DSimulation::GetRecoilBloom() const {
     return std::clamp(raw / 6.0f, 0.0f, 1.0f);
 }
 
+bool CS2DSimulation::ActorFitsTerrain(const Player& actor, float x, float y) const {
+    const float radius = actor.size * .5f;
+    return world_ && x >= radius && y >= radius &&
+        x + radius <= world_->GetMapPixelW() && y + radius <= world_->GetMapPixelH() &&
+        !world_->CheckRectCollision(x - radius, y - radius, actor.size, actor.size);
+}
+
+bool CS2DSimulation::CanPlaceActorAt(const Player& actor, float x, float y) const {
+    if (!ActorFitsTerrain(actor, x, y)) return false;
+    for (const auto& other : actors_) {
+        if (&other == &actor || !other.IsActive() || !other.alive) continue;
+        const float dx = x - other.x, dy = y - other.y;
+        const float minDistance = (actor.size + other.size) * .5f;
+        if (dx * dx + dy * dy < minDistance * minDistance) return false;
+    }
+    return true;
+}
+
 void CS2DSimulation::MoveWithCollision(Player& entity, float dt) {
-    const float half = entity.size * 0.5f;
-    const auto canOccupy = [&](float x, float y) {
-        if (world_->CheckRectCollision(x - half, y - half, entity.size, entity.size))
-            return false;
+    const float radius = entity.size * .5f;
+    const auto moveAxis = [&](float& position, float fixed, float& velocity, bool alongX) {
+        if (velocity == 0.0f) return;
+        const float start = position;
+        const float length = alongX ? world_->GetMapPixelW() : world_->GetMapPixelH();
+        const float requested = start + velocity * dt;
+        float end = std::clamp(requested, radius, std::max(radius, length - radius));
+        // Intersect the swept center line with every other character's expanded circle.
         for (const auto& other : actors_) {
-            if (&other == &entity || !other.IsActive() || !other.alive ||
-                (!entity.IsBot() && !other.IsBot()))
-                continue;
-            const float radius = (entity.size + other.size) * .4f;
-            const float dx = x - other.x, dy = y - other.y;
-            const float nextSq = dx * dx + dy * dy;
-            if (nextSq >= radius * radius) continue;
-            const float ox = entity.x - other.x, oy = entity.y - other.y;
-            if (nextSq < ox * ox + oy * oy) return false;
+            if (&other == &entity || !other.IsActive() || !other.alive) continue;
+            const float gap = fixed - (alongX ? other.y : other.x);
+            const float reach = radius + other.size * .5f;
+            if (std::abs(gap) >= reach) continue;
+            const float center = alongX ? other.x : other.y;
+            const float halfChord = std::sqrt(reach * reach - gap * gap);
+            if (end > start && start < center)
+                end = std::min(end, std::max(start, center - halfChord));
+            else if (end < start && start > center)
+                end = std::max(end, std::min(start, center + halfChord));
         }
-        return true;
+
+        const auto crossesTerrain = [&](float destination) {
+            const float lo = std::min(start, destination) - radius;
+            const float span = std::abs(destination - start) + entity.size;
+            return alongX
+                ? world_->CheckRectCollision(lo, fixed - radius, span, entity.size)
+                : world_->CheckRectCollision(fixed - radius, lo, entity.size, span);
+        };
+        if (end != start && crossesTerrain(end)) {
+            if (ActorFitsTerrain(entity, entity.x, entity.y)) {
+                // Find the closest valid point along the sweep and keep the other axis free to slide.
+                float clear = start;
+                float blocked = end;
+                const float probe = start + std::copysign(std::min(.01f, std::abs(end - start)), end - start);
+                if (crossesTerrain(probe)) blocked = start;
+                for (int i = 0; i < 16 && clear != blocked; ++i) {
+                    const float mid = (clear + blocked) * .5f;
+                    if (crossesTerrain(mid)) blocked = mid;
+                    else clear = mid;
+                }
+                end = clear;
+            } else {
+                // Allow an existing terrain overlap to move back to a legal position.
+                const float x = alongX ? end : fixed, y = alongX ? fixed : end;
+                if (!ActorFitsTerrain(entity, x, y)) end = start;
+            }
+        }
+        position = end;
+        if (end != requested) velocity = 0.0f;
     };
 
-    const float nx = entity.x + entity.vx * dt;
-    if (canOccupy(nx, entity.y)) {
-        entity.x = nx;
-    } else {
-        entity.vx = 0.0f;
-    }
-
-    const float ny = entity.y + entity.vy * dt;
-    if (canOccupy(entity.x, ny)) {
-        entity.y = ny;
-    } else {
-        entity.vy = 0.0f;
-    }
-
-    entity.x = std::clamp(entity.x, 0.0f, world_->GetMapPixelW() - 1.0f);
-    entity.y = std::clamp(entity.y, 0.0f, world_->GetMapPixelH() - 1.0f);
+    moveAxis(entity.x, entity.y, entity.vx, true);
+    moveAxis(entity.y, entity.x, entity.vy, false);
 }
 
 void CS2DSimulation::UpdatePlayerShooting(Player& actor, float dt, bool mouseDown, float worldMX, float worldMY) {

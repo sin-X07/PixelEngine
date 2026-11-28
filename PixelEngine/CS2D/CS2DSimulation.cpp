@@ -59,6 +59,12 @@ bool CS2DSimulation::SetActorController(ActorId id, ControllerKind kind,
                                         std::uint32_t peerId, const std::string& name) {
     Player* actor = FindActor(id);
     if (!actor) return false;
+    if (kind != ControllerKind::Empty && !actor->IsActive() && actor->alive && world_ &&
+        !CanPlaceActorAt(*actor, actor->x, actor->y)) {
+        if (!TryPlaceAtSpawn(*actor, actor->team, false)) return false;
+        actor->vx = actor->vy = 0.0f;
+        ResetFootstepStride(*actor);
+    }
     actor->controller = kind;
     actor->peerId = peerId;
     if (!name.empty()) actor->name = name;
@@ -554,59 +560,78 @@ bool CS2DSimulation::TryBuyArmorFor(ActorId actorId, int tier) {
 // 出生点
 // ============================================================================
 
-bool CS2DSimulation::PickSpawnForTeam(Team team, float& outX, float& outY) {
-    const bool isCT = (team == Team::CT);
-    std::vector<const CS2DWorld::SpawnPoint*> candidates = world_->SpawnsForTeam(isCT);
-    if (candidates.empty()) {
-        outX = world_->GetMapPixelW() * 0.5f;
-        outY = world_->GetMapPixelH() * 0.5f;
-        return false;
+bool CS2DSimulation::TryPlaceAtSpawn(Player& actor, Team team, bool preferSafe) {
+    if (!world_) return false;
+
+    std::vector<Vec2> origins;
+    const auto candidates = world_->SpawnsForTeam(team == Team::CT);
+    if (!candidates.empty()) {
+        const auto first = std::uniform_int_distribution<size_t>(0, candidates.size() - 1)(rng_);
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            const auto& spawn = *candidates[(first + i) % candidates.size()];
+            origins.push_back({spawn.x, spawn.y});
+        }
+    } else {
+        origins.push_back({world_->GetMapPixelW() * .5f, world_->GetMapPixelH() * .5f});
     }
 
-    constexpr float HITBOX = 6.0f;
-    constexpr float SPAWN_SEPARATION = 16.0f;
-
-    auto occupied = [&](float x, float y) {
-        for (const auto& u : actors_) {
-            if (!u.alive) continue;
-            const float dx = u.x - x;
-            const float dy = u.y - y;
-            if (dx * dx + dy * dy < SPAWN_SEPARATION * SPAWN_SEPARATION) return true;
+    std::optional<Vec2> contested;
+    const auto place = [&](Vec2 p) {
+        actor.x = p.x;
+        actor.y = p.y;
+    };
+    const auto tryPoint = [&](Vec2 p) {
+        if (!CanPlaceActorAt(actor, p.x, p.y)) return false;
+        if (preferSafe && IsEnemyNearby(p.x, p.y, 120.0f, team)) {
+            if (!contested) contested = p;
+            return false;
         }
-        return false;
+        place(p);
+        return true;
     };
 
-    std::uniform_int_distribution<size_t> pick(0, candidates.size() - 1);
-    for (int attempt = 0; attempt < 24; ++attempt) {
-        const auto* sp = candidates[pick(rng_)];
-        if (world_->CheckRectCollision(sp->x - HITBOX * 0.5f, sp->y - HITBOX * 0.5f,
-                                       HITBOX, HITBOX)) {
-            continue;
+    for (const auto origin : origins)
+        if (tryPoint(origin)) return true;
+
+    // When authored points are occupied, spread into the nearby walkable spawn area.
+    for (int ring = 1; ring <= 6; ++ring) {
+        const float distance = ring * (actor.size + 1.0f);
+        constexpr int directions = 12;
+        for (const auto origin : origins) {
+            for (int i = 0; i < directions; ++i) {
+                const float angle = (i + (ring % 2) * .5f) * (2 * Tuning::Pi / directions);
+                if (tryPoint({origin.x + std::cos(angle) * distance,
+                              origin.y + std::sin(angle) * distance})) return true;
+            }
         }
-        if (occupied(sp->x, sp->y)) continue;
-        outX = sp->x;
-        outY = sp->y;
+    }
+    if (contested) {
+        place(*contested);
         return true;
     }
 
-    for (int attempt = 0; attempt < 12; ++attempt) {
-        const auto* sp = candidates[pick(rng_)];
-        if (!world_->CheckRectCollision(sp->x - HITBOX * 0.5f, sp->y - HITBOX * 0.5f,
-                                        HITBOX, HITBOX)) {
-            outX = sp->x;
-            outY = sp->y;
-            return true;
+    // Maps with invalid or sparse spawn markers still need a free, fully walkable spot.
+    const float radius = actor.size * .5f;
+    const float tileSize = static_cast<float>(std::min(world_->GetTileWidth(), world_->GetTileHeight()));
+    const float step = std::max(1.0f, std::min(radius, tileSize));
+    for (float y = radius; y + radius <= world_->GetMapPixelH(); y += step) {
+        for (float x = radius; x + radius <= world_->GetMapPixelW(); x += step) {
+            if (tryPoint({x, y})) return true;
         }
     }
-
-    outX = candidates[0]->x;
-    outY = candidates[0]->y;
+    if (!contested) return false;
+    place(*contested);
     return true;
 }
 
 void CS2DSimulation::SpawnPlayer(Player& actor) {
     const ActorId actorId = ActorIdOf(actor);
     const bool isLocal = (actorId == localActorId_);
+    if (isLocal) actor.team = desiredPlayerTeam_;
+    if (!TryPlaceAtSpawn(actor, actor.team, true)) {
+        actor.alive = false;
+        return;
+    }
     if (mode_ == MatchMode::DeathMatch && isLocal)
         ++purchaseEpoch_;
     ResetFootstepStride(actor);
@@ -633,7 +658,6 @@ void CS2DSimulation::SpawnPlayer(Player& actor) {
     actor.maxHealth = 100;
     actor.vx = actor.vy = 0.0f;
     actor.shootCooldown = 0.0f;
-    if (isLocal) actor.team = desiredPlayerTeam_;
     if (mode_ == MatchMode::DeathMatch)
         actor.money = 16000;
     actor.animState = AnimState::Idle;
@@ -701,11 +725,6 @@ void CS2DSimulation::SpawnPlayer(Player& actor) {
     actor.reloadTimer = 0.0f;
     actor.stealth = false;
 
-    for (int attempt = 0; attempt < 20; ++attempt) {
-        PickSpawnForTeam(actor.team, actor.x, actor.y);
-        if (!IsEnemyNearby(actor.x, actor.y, 120.0f, actor.team))
-            break;
-    }
     actor.aimDistance = Tuning::InitialAimDistance;
     actor.aimWorldX = actor.x + std::cos(actor.aimAngle) * actor.aimDistance;
     actor.aimWorldY = actor.y + std::sin(actor.aimAngle) * actor.aimDistance;
@@ -720,6 +739,11 @@ void CS2DSimulation::SpawnPlayer(Player& actor) {
 }
 
 void CS2DSimulation::SpawnBOT(Player& bot, Team team) {
+    bot.team = team;
+    if (!TryPlaceAtSpawn(bot, team, true)) {
+        bot.alive = false;
+        return;
+    }
     bot.aimKick = 0.0f;
     bot.fireStates = {};
     bot.equipment = {};
@@ -733,7 +757,6 @@ void CS2DSimulation::SpawnBOT(Player& bot, Team team) {
     bot.maxHealth = 100;
     bot.vx = bot.vy = 0.0f;
     bot.shootCooldown = 0.0f;
-    bot.team = team;
     if (bot.name.empty()) {
         bot.name = kBotNicknames[nextBotNameIndex_ % kBotNicknameCount];
         ++nextBotNameIndex_;
@@ -800,12 +823,6 @@ void CS2DSimulation::SpawnBOT(Player& bot, Team team) {
             bot.equipment[slot].epoch = purchaseEpoch_;
         }
     bot.aimAngle = angleDist_(rng_);
-
-    for (int attempt = 0; attempt < 20; ++attempt) {
-        PickSpawnForTeam(team, bot.x, bot.y);
-        if (!IsEnemyNearby(bot.x, bot.y, 120.0f, team))
-            break;
-    }
 }
 
 void CS2DSimulation::RespawnBOT(Player& bot) {

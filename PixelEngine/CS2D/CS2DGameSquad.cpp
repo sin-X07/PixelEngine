@@ -184,7 +184,6 @@ bool CS2DSimulation::SaveGunRetreatPoint(size_t i, float& outX, float& outY) con
 bool CS2DSimulation::NudgeOutOfStuck(Player& bot, BotRuntime& ai) {
     if (!world_) return false;
 
-    const float half = bot.size * 0.5f;
     const float baseAng = std::atan2(ai.goalY - bot.y, ai.goalX - bot.x);
 
     // 只在「侧向」找可走方向；绝不把 BOT 瞬移到别的位置
@@ -195,9 +194,7 @@ bool CS2DSimulation::NudgeOutOfStuck(Player& bot, BotRuntime& ai) {
         const float ang = baseAng + off;
         const float px = bot.x + std::cos(ang) * probe;
         const float py = bot.y + std::sin(ang) * probe;
-        if (world_->CheckRectCollision(px - half, py - half, bot.size, bot.size)) {
-            continue;
-        }
+        if (!CanPlaceActorAt(bot, px, py)) continue;
         ai.detourX = std::cos(ang);
         ai.detourY = std::sin(ang);
         ai.detourTimer = 0.45f;      // 沿这个方向走一小段，再回到寻路
