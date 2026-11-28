@@ -6,6 +6,7 @@
 #   -DFETCHCONTENT_SOURCE_DIR_SDL2=...
 #   -DFETCHCONTENT_SOURCE_DIR_SDL2_mixer=...
 #   -DFETCHCONTENT_SOURCE_DIR_SDL2_image=...
+#   -DFETCHCONTENT_SOURCE_DIR_ENET=...
 # 详见 README「构建与运行」。
 
 cmake_minimum_required(VERSION 3.16)
@@ -104,6 +105,15 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(SDL2)
 FetchContent_MakeAvailable(SDL2_mixer SDL2_image)
 
+# ---- ENet v1.3.18：纯 C UDP 可靠/不可靠混合传输库（零外部依赖，兼容 MinGW -static）----
+FetchContent_Declare(
+    enet
+    URL https://codeload.github.com/lsalzman/enet/tar.gz/refs/tags/v1.3.18
+    URL_HASH SHA256=28603c895f9ed24a846478180ee72c7376b39b4bb1287b73877e5eae7d96b0dd
+)
+FetchContent_MakeAvailable(enet)
+target_include_directories(enet PUBLIC "${enet_SOURCE_DIR}/include")
+
 # ---- 纯 C++17 无头仿真核心库（零 SDL2 / SDL2_image / SDL2_mixer / OpenGL 依赖）----
 set(PIXEL_SIM_SOURCES
     Core/IniFile.cpp
@@ -130,6 +140,23 @@ set(PIXEL_SIM_SOURCES
 
 add_library(PixelSim STATIC ${PIXEL_SIM_SOURCES})
 target_include_directories(PixelSim PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+# ---- 网络传输抽象层 PixelNet（零 SDL2 / OpenGL / PixelSim 依赖）----
+set(PIXEL_NET_SOURCES
+    Net/ByteStream.hpp
+    Net/ByteStream.cpp
+    Net/ITransport.hpp
+    Net/LoopbackTransport.hpp
+    Net/LoopbackTransport.cpp
+    Net/EnetTransport.hpp
+    Net/EnetTransport.cpp
+)
+add_library(PixelNet STATIC ${PIXEL_NET_SOURCES})
+target_include_directories(PixelNet PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(PixelNet PUBLIC enet)
+if(WIN32)
+    target_link_libraries(PixelNet PUBLIC ws2_32 winmm)
+endif()
 
 # ---- 客户端源码（渲染 / 音频 / 输入 / UI / 外壳）----
 set(CLIENT_SOURCES
@@ -268,6 +295,14 @@ if(BUILD_GAMEPLAY_TESTS)
         target_link_options(pixelsim_event_test PRIVATE -mconsole -static -static-libgcc -static-libstdc++)
     endif()
     add_dependencies(pixelsim_event_test SyncEngineAssets)
+
+    add_executable(pixelnet_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pixelnet_test.cpp"
+    )
+    target_link_libraries(pixelnet_test PRIVATE PixelNet)
+    if(MINGW)
+        target_link_options(pixelnet_test PRIVATE -mconsole -static -static-libgcc -static-libstdc++)
+    endif()
 
     set(TEST_SOURCES ${CLIENT_SOURCES})
     list(REMOVE_ITEM TEST_SOURCES main.cpp)
