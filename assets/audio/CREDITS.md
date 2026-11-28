@@ -1,6 +1,6 @@
 # 音频素材授权与来源
 
-`sfx_headshot.wav` 为本地程序合成的爆头反馈音效。拉栓反馈复用本目录的 `switch_sniper.wav`。
+`sfx_headshot.wav` 为使用 ElevenLabs Sound Effects v3 生成并裁剪、转为单声道的爆头反馈音效。拉栓反馈复用本目录的 `switch_sniper.wav`。
 
 ## 枪声（`fire_*.wav`）
 
