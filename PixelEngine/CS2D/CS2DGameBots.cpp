@@ -434,7 +434,6 @@ bool CS2DSimulation::FollowPathTo(Player& bot, BotRuntime& ai, float destX, floa
     // 在拐角处表现为「卡住 → 向后瞬移 → 再卡住」的死循环。
     float dirX = dx / d, dirY = dy / d;
     {
-        const float half = bot.size * 0.5f;
         const float probe = std::max(16.0f, moveSpeed * dt * 2.0f);
         static const float kOffsets[7] = {
             0.0f,
@@ -446,7 +445,7 @@ bool CS2DSimulation::FollowPathTo(Player& bot, BotRuntime& ai, float destX, floa
             const float ang = std::atan2(dirY, dirX) + off;
             const float px = bot.x + std::cos(ang) * probe;
             const float py = bot.y + std::sin(ang) * probe;
-            if (!world_->CheckRectCollision(px - half, py - half, bot.size, bot.size)) {
+            if (ActorFitsTerrain(px, py)) {
                 dirX = std::cos(ang);
                 dirY = std::sin(ang);
                 break;
@@ -979,9 +978,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                     const float r = rad(rng_);
                     const float nx = ai.planHoldX + std::cos(a) * r;
                     const float ny = ai.planHoldY + std::sin(a) * r;
-                    const float half = bot.size * 0.5f;
-                    if (world_ && !world_->CheckRectCollision(nx - half, ny - half,
-                                                              bot.size, bot.size)) {
+                    if (ActorFitsTerrain(nx, ny)) {
                         bool nearMate = false;
                         for (size_t j = 0; j < actors_.size(); ++j) {
                             if (j == i || !actors_[j].IsBot() || actors_[j].team != bot.team || !actors_[j].alive) continue;
@@ -1646,12 +1643,9 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                 float vx = mvx * speedLimit;
                 float vy = mvy * speedLimit;
 
-                const float half = bot.size * 0.5f;
                 const float probe = std::max(24.0f, speedLimit * dt * 4.0f);
                 auto blockedAt = [&](float dx, float dy) {
-                    return !world_ || world_->CheckRectCollision(bot.x + dx * probe - half,
-                                                                 bot.y + dy * probe - half,
-                                                                 bot.size, bot.size);
+                    return !ActorFitsTerrain(bot.x + dx * probe, bot.y + dy * probe);
                 };
 
                 if (blockedAt(mvx, mvy)) {
@@ -1684,9 +1678,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                         const float flankAng = std::atan2(mvy, mvx) + 1.5708f;
                         const float fx = bot.x + std::cos(flankAng) * 140.0f;
                         const float fy = bot.y + std::sin(flankAng) * 140.0f;
-                        if (world_ && !world_->CheckRectCollision(fx - half, fy - half,
-                                                                  bot.size, bot.size) &&
-                            FollowPathTo(bot, ai, fx, fy, dt)) {
+                        if (ActorFitsTerrain(fx, fy) && FollowPathTo(bot, ai, fx, fy, dt)) {
                             solved = true;
                             pathTookMove = true;   // 位移已由寻路完成
                             vx = 0.0f; vy = 0.0f;

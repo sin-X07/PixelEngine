@@ -137,9 +137,7 @@ bool CS2DSimulation::SaveGunRetreatPoint(size_t i, float& outX, float& outY) con
         const auto& actor = actors_[slot];
         if (!actor.IsBot() || actor.team != Team::CT) continue;
         const auto available = [&](Vec2 p) {
-            if (!pathFinder_.IsWalkableWorld(p.x, p.y) ||
-                world_->CheckRectCollision(p.x - actor.size * .5f, p.y - actor.size * .5f,
-                                           actor.size, actor.size))
+            if (!pathFinder_.IsWalkableWorld(p.x, p.y) || !ActorFitsTerrain(p.x, p.y))
                 return false;
             const float dx = p.x - bombX_, dy = p.y - bombY_;
             if (dx * dx + dy * dy < minD2) return false;

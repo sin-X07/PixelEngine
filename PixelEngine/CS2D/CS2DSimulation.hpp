@@ -1225,7 +1225,7 @@ protected:
     void SpawnBOT(Player& bot, Team team);
     bool TryPlaceAtSpawn(Player& actor, Team team, bool preferSafe);
     bool CanPlaceActorAt(const Player& actor, float x, float y) const;
-    bool ActorFitsTerrain(const Player& actor, float x, float y) const;
+    bool ActorFitsTerrain(float x, float y) const;
     void UpdateHumanActor(Player& actor, float dt, const ActorInput& input);
     void UpdatePlayerMovement(Player& actor, float dt, bool w, bool a, bool s, bool d, bool stealth);
     void UpdatePlayerShooting(Player& actor, float dt, bool mouseDown, float worldMX, float worldMY);

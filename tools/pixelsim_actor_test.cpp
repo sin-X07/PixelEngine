@@ -484,6 +484,54 @@ void TestSolidCharacters() {
     Check(a.x > b.x, "solid actors: an inactive slot does not block movement");
 }
 
+void TestNarrowTerrainPassage() {
+    // Two four-unit tiles form an eight-unit opening, with walkable space on both sides.
+    for (const char* mode : {"cover", "center"}) {
+        CollisionFixture sim;
+        CS2DMapData map;
+        map.mapWidth = 24;
+        map.mapHeight = 20;
+        map.tileWidth = map.tileHeight = 4;
+        map.collisionMode = mode;
+        ObjectLayerDef walls;
+        walls.name = "Collisions";
+        walls.objects.push_back({"", "", 32, 0, 32, 36});
+        walls.objects.push_back({"", "", 32, 44, 32, 36});
+        map.objectLayers.push_back(walls);
+        if (!sim.GetWorld().Build(map)) {
+            Check(false, "narrow passage: build a corridor with an eight-unit opening");
+            continue;
+        }
+
+        auto& actor = sim.LocalActor();
+        constexpr float startX = 18, endX = 78, pathY = 38;
+        const float bodyRadius = actor.size * .5f;
+        Check(sim.GetWorld().CheckRectCollision(46 - bodyRadius, pathY - bodyRadius,
+                                                actor.size, actor.size),
+              "narrow passage: the original body-sized terrain box cannot fit");
+
+        actor.x = startX;
+        actor.y = pathY;
+        actor.vx = endX - startX;
+        actor.vy = 0;
+        sim.MoveWithCollision(actor, 1.0f);
+        Check(actor.x == endX, "narrow passage: a character can cross the entire corridor");
+        actor.vx = 0;
+        actor.vy = -20;
+        actor.x = 46;
+        sim.MoveWithCollision(actor, 1.0f);
+        Check(actor.y == pathY, "narrow passage: the smaller terrain box still stops at a wall");
+
+        PathFinder navigation;
+        navigation.Build(sim.GetWorld(), Tuning::PathAgentRadius);
+        std::vector<PathFinder::Point> path;
+        Check(navigation.IsWalkableWorld(46, pathY) &&
+              navigation.HasLineOfSight(startX, pathY, endX, pathY) &&
+              navigation.FindPath(startX, pathY, endX, pathY, path),
+              "narrow passage: BOT navigation allows the same corridor");
+    }
+}
+
 void TestSolidSpawns() {
     CollisionFixture sim;
     if (!sim.LoadMapHeadless(FindMapPath())) {
@@ -527,6 +575,7 @@ int main() {
     TestMultiHumanC4PlantDefuseIsolation();
     TestSpectateHumanTeammateAndControllerSwitch();
     TestSolidCharacters();
+    TestNarrowTerrainPassage();
     TestSolidSpawns();
 
     std::printf("\n===== pixelsim_actor_test: %d passed, %d failed =====\n", g_passed, g_failed);

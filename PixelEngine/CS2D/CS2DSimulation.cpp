@@ -611,7 +611,7 @@ bool CS2DSimulation::TryPlaceAtSpawn(Player& actor, Team team, bool preferSafe) 
     }
 
     // Maps with invalid or sparse spawn markers still need a free, fully walkable spot.
-    const float radius = actor.size * .5f;
+    constexpr float radius = Tuning::ActorTerrainRadius;
     const float tileSize = static_cast<float>(std::min(world_->GetTileWidth(), world_->GetTileHeight()));
     const float step = std::max(1.0f, std::min(radius, tileSize));
     for (float y = radius; y + radius <= world_->GetMapPixelH(); y += step) {

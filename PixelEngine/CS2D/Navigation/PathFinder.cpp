@@ -46,7 +46,9 @@ void PathFinder::Build(const CS2DWorld& world, float agentRadius) {
             const float cx = CenterX(col);
             const float cy = CenterY(row);
             // 角色碰撞体完全落在可通行区域才算可走
-            const bool blocked = world.CheckRectCollision(cx - agentRadius, cy - agentRadius, d, d);
+            const bool blocked = cx < agentRadius || cy < agentRadius ||
+                cx + agentRadius > world.GetMapPixelW() || cy + agentRadius > world.GetMapPixelH() ||
+                world.CheckRectCollision(cx - agentRadius, cy - agentRadius, d, d);
             walkable_[static_cast<size_t>(row) * w_ + col] = blocked ? 0 : 1;
         }
     }

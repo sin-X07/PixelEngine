@@ -26,6 +26,7 @@ constexpr float MeleeGripToCenterMul = 0.35f;
 constexpr float ScopeMoveMul = 0.6f;
 // 全地图共享的固定世界属性，按高清地图的全局空间基准校准。
 constexpr float PlayerSize = 14.0f;
+constexpr float ActorTerrainRadius = 2.0f; // 地形阻挡使用较小的脚底占位。
 constexpr float SmokeRadius = 140.0f;
 // 烟雾视觉半径相对判定半径的倍率：判定用的有效半径不变，
 // 但渲染要盖住「看起来有烟」的全部区域，否则会出现
@@ -108,7 +109,7 @@ constexpr float RepathLatchRetry = 0.3f;     // P1-5：寻路方向锁存跳过�
 constexpr float ShortGoalDist    = 200.0f;   // P1-5/P2-3：短距离目标阈值（直线直达 + 放宽重算）
 constexpr float HoldSpreadRadius = 56.0f;    // P1-5：同区域多槽位驻守点环形散开半径（环上相邻两点约 43px > 40px）
 constexpr float WaypointReach    = 16.0f;     // 到达路点判定
-constexpr float PathAgentRadius  = 8.0f;     // 烘焙可行走网格的角色半径
+constexpr float PathAgentRadius  = ActorTerrainRadius;
 
 // ---------------- 受击撤退 ----------------
 constexpr float RetreatHealth    = 30.0f;    // 中弹后血量低于此值触发撤退

@@ -23,7 +23,7 @@ struct SpriteDrawParams {
     float meleeSwing = 0;
     float x       = 0.0f;
     float y       = 0.0f;
-    float size    = Tuning::PlayerSize; // 角色视觉盒与碰撞盒共享尺寸。
+    float size    = Tuning::PlayerSize; // 角色视觉盒与射击命中轮廓共享尺寸。
     float aimAngle = 0.0f;
     int   spriteKey  = 0;   // 0=CT头盔, 1=T无头盔, 2=T备选
     int   weaponId   = 0;   // WeaponId（决定手持武器贴图）
