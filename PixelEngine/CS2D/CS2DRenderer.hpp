@@ -32,11 +32,9 @@ struct SpriteDrawParams {
     int   animState  = 0;   // 0=Idle, 1=Walk, 2=Shoot, 3=Dead
     float animTimer  = 0.0f;
     float deathTimer = 0.0f;
-    bool  hurt = false;
     Uint8 alpha      = 255;
     // 契约 v1 第 5 节：阵营/标识只复用「已通过可见性剔除」的 sprite
     Team  team        = Team::None;
-    bool  friendly    = false;   // 相对当前观察者
     bool  localPlayer = false;   // 本地玩家自己
 };
 

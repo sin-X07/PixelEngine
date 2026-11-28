@@ -237,7 +237,6 @@ public:
         int       prevWeaponSlot = 1;      // 切到投掷物之前持有的槽位
         int       spriteKey  = 0;
         float     deathTimer = 0.0f;
-        float     hurtTimer = 0.0f;
 
         int AppearanceKey() const {
             return team == Team::CT ? 0 : team == Team::T ? 1 : spriteKey;
@@ -1289,7 +1288,7 @@ protected:
     struct BodyVisibilityCache {
         const Player* observer = nullptr;
         const Player* target = nullptr;
-        std::array<float, 16> signature{};
+        std::array<float, 15> signature{};
         BodyVisibility result;
     };
     mutable std::vector<BodyVisibilityCache> bodyVisibilityCache_;

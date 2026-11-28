@@ -110,7 +110,7 @@ void CS2DGame::Render(int viewW, int viewH) {
             renderer_->SetVisibilityFilter([this,playerView](float x,float y) {
                 return visibility_.HasLineOfSight(playerView.x, playerView.y, x, y);
             },true);
-            auto sp = MakeActorDrawParams(local, &local);
+            auto sp = MakeActorDrawParams(local);
             sp.alpha = static_cast<Uint8>(std::lround(255.0f * (1.0f - SmokeOpacityAt(sp.x, sp.y))));
             renderer_->DrawCharacter(sp);
             renderer_->SetVisibilityFilter({});
@@ -118,32 +118,30 @@ void CS2DGame::Render(int viewW, int viewH) {
     }
 
     // 闪光致盲（最上层）：致盲期间完全丧失视野，最后 0.4s 快速淡出
-    if (local.flashTimer > 0.0f) {
+    if (local.flashTimer > 0.0f && !IsDeathFreeze()) {
         const float fade = std::clamp(local.flashTimer / 0.4f, 0.0f, 1.0f);
         const float peak = std::clamp(local.flashPeak > 0.0f ? local.flashPeak : 1.0f, 0.0f, 1.0f);
         renderer_->DrawFlashOverlay(static_cast<Uint8>(255.0f * fade * peak));
     }
 }
 
-SpriteDrawParams CS2DGame::MakeActorDrawParams(const Player& actor, const Player* observer) const {
+SpriteDrawParams CS2DGame::MakeActorDrawParams(const Player& actor) const {
     SpriteDrawParams sp;
     const auto view = GetActorView(actor);
     sp.x = view.x;
     sp.y = view.y;
     sp.size = actor.size;
-    sp.aimAngle = (actor.id == localActorId_) ? GetRenderAimAngle() : view.aimAngle;
+    sp.aimAngle = !actor.alive ? actor.aimAngle :
+        (actor.id == localActorId_ ? GetRenderAimAngle() : view.aimAngle);
     sp.spriteKey = actor.AppearanceKey();
-    sp.hurt = actor.hurtTimer > 0.0f;
     sp.weaponSlot = ActorPoseSlot(actor);
     sp.weaponId = static_cast<int>(sp.weaponSlot == 4 ? WeaponId::C4 : actor.CurrentWeapon().id);
     sp.meleeSwing = actor.shootAnimTimer / .12f;
-    sp.animState = static_cast<int>(actor.animState);
+    sp.animState = static_cast<int>(actor.alive ? actor.animState : AnimState::Dead);
     sp.animTimer = view.animTimer;
     sp.deathTimer = actor.deathTimer;
-    const bool deathmatch = (mode_ == MatchMode::DeathMatch);
-    sp.team = deathmatch ? Team::None : actor.team;
-    sp.friendly = deathmatch ? false : (actor.team == LocalActor().team);
-    sp.localPlayer = (&actor == observer);
+    sp.team = actor.team;
+    sp.localPlayer = actor.id == localActorId_;
     return sp;
 }
 
@@ -201,6 +199,7 @@ void CS2DGame::DrawWorldPass(bool lens) {
         renderer_->DrawFireCells(f.cells, f.x, f.y, f.radius, f.age, f.life, f.seed);
     }
 
+    const bool showLocalDeath = IsDeathFreeze();
     const bool scopedBody = local.alive && GetRenderScopeView().transition > .001f;
     const auto isTeammate = [&](const Player& actor) {
         return &actor != &local && mode_ != MatchMode::DeathMatch &&
@@ -211,9 +210,9 @@ void CS2DGame::DrawWorldPass(bool lens) {
         if (!actor.alive && actor.deathTimer > CharacterFrames::CorpseSeconds) continue;
 
         if (&actor == &local) {
-            if (IsSpectating()) continue;
+            if (showLocalDeath || IsSpectating()) continue;
             if (!lens && scopedBody) continue;
-            const SpriteDrawParams sp = MakeActorDrawParams(actor, observer);
+            const SpriteDrawParams sp = MakeActorDrawParams(actor);
             renderer_->SetVisibilityFilter(ownBodyVisible, true);
             renderer_->DrawCharacter(sp);
             if (ActorHasC4(actor))
@@ -222,7 +221,7 @@ void CS2DGame::DrawWorldPass(bool lens) {
             continue;
         }
 
-        const SpriteDrawParams sp = MakeActorDrawParams(actor, observer);
+        const SpriteDrawParams sp = MakeActorDrawParams(actor);
         if (&actor == observer)
             renderer_->SetVisibilityFilter(ownBodyVisible, true);
         else
@@ -302,12 +301,19 @@ void CS2DGame::DrawWorldPass(bool lens) {
     for (const auto& actor : actors_) {
         if (!actor.IsActive() || !isTeammate(actor)) continue;
         if (!actor.alive && actor.deathTimer > CharacterFrames::CorpseSeconds) continue;
-        SpriteDrawParams sp = MakeActorDrawParams(actor, observer);
+        SpriteDrawParams sp = MakeActorDrawParams(actor);
         const auto sight = sightAt(sp.x, sp.y);
         const float fog = (1.0f - sight.geometry) * fogStrength;
         sp.alpha = static_cast<Uint8>(std::lround(255.0f * sight.Transmission() * (1.0f - fog)));
         renderer_->DrawCharacter(sp);
         if (ActorHasC4(actor))
             renderer_->DrawBackpackC4(sp.x, sp.y, sp.size, sp.aimAngle, clockSec_, sp.alpha);
+    }
+
+    // Keep the local timeline legible even through smoke or overlapping teammates.
+    if (showLocalDeath) {
+        auto pose = MakeActorDrawParams(local);
+        pose.deathTimer = DeathFreezeSeconds - GetDeathPresentation().remaining;
+        renderer_->DrawCharacter(pose);
     }
 }

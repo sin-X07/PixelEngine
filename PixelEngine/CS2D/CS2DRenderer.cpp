@@ -759,7 +759,7 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
     const auto* sheet = &playerSheet_;
     if (!sheet->tex) return;
     const bool dead = p.animState == 3;
-    const int column = CharacterFrames::Column(p.weaponSlot, p.hurt, dead, p.deathTimer);
+    const int column = CharacterFrames::Column(p.weaponSlot, dead, p.deathTimer);
     const int row = CharacterFrames::Row(p.spriteKey);
     const SDL_Rect src{column * sheet->frameW, row * sheet->frameH, sheet->frameW, sheet->frameH};
 
@@ -767,14 +767,7 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
     const float cx = (p.x - cameraX_) * zoom_;
     const float cy = (p.y - cameraY_) * zoom_;
     const float sz = p.size * zoom_;
-    Uint8 alpha = p.alpha;
-
-    if (dead) {
-        const float life = CharacterFrames::CorpseSeconds - CharacterFrames::FallSeconds;
-        const float fade = std::clamp((CharacterFrames::CorpseSeconds - p.deathTimer) / life, 0.0f, 1.0f);
-        alpha = static_cast<Uint8>(alpha * fade);
-        if (alpha < 5) return;
-    }
+    const Uint8 alpha = p.alpha;
 
     // 行走不再做上下 bobbing：角色与瞄准线共用同一个世界锚点，
     // 任何纵向偏移都会让准星与人物不同步（玩家反馈的「人跟着晃」）。
@@ -782,7 +775,7 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
 
     // 射击后坐力（世界单位）
     float xOff = 0.0f;
-    if (p.animState == 2 && !p.hurt) {
+    if (p.animState == 2) {
         xOff = -std::max(0.0f, 1.0f - p.animTimer * 6.0f) * 1.6f * zoom_;
     }
 
@@ -798,29 +791,20 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
     const float charAngle = p.aimAngle / Tuning::DegreesToRadians + poseAngleOffset;
 
     // ---- 敌我轮廓素材（紧贴角色剪影）----
-    // 友军蓝 / 敌军红 / 自己白；白色描边素材 + ColorMod，所以一份素材服务三色。
+    // CT 蓝、T 红、本地玩家白。三个死亡姿势都跳过描边。
     // 先画轮廓再画角色，轮廓被本体盖住内侧，只剩贴边的一圈。
     {
         const auto* outline = &outlineSheet_;
 
-        Uint8 rr = 236, gg = 88, bb = 78; // 敌军：红
-        if (p.localPlayer) {
-            rr = 240;
-            gg = 244;
-            bb = 250;
-        } // 自己：白
-        else if (p.friendly) {
-            rr = 88;
-            gg = 168;
-            bb = 245;
-        } // 友军：蓝
+        const SDL_Color outlineColor = p.localPlayer ? SDL_Color{240, 244, 250, 255} :
+            (p.team == Team::CT ? SDL_Color{88, 168, 245, 255} : SDL_Color{236, 88, 78, 255});
 
         if (outline->tex && !dead) {
 #if SDL_VERSION_ATLEAST(2, 0, 12)
             // 最近邻采样：1px 描边不会被双线性插值糊成 2px
             SDL_SetTextureScaleMode(outline->tex, SDL_ScaleModeNearest);
 #endif
-            SDL_SetTextureColorMod(outline->tex, rr, gg, bb);
+            SDL_SetTextureColorMod(outline->tex, outlineColor.r, outlineColor.g, outlineColor.b);
             // 略降不透明度：1px 描边在放大后不会显得"重"
             SDL_SetTextureAlphaMod(outline->tex, static_cast<Uint8>(alpha * 0.82f));
             // 轮廓素材本身就是外扩一圈，绘制框与本体相同即可贴合
@@ -834,7 +818,7 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
                         for (int ox = -1; ox <= 1; ++ox) {
                             const float px = x + ox * step, py = y + oy * step;
                             if (BodyGeometry::Contains(p.spriteKey, p.weaponSlot, p.x, p.y, p.size,
-                                                       p.aimAngle, p.animState, p.animTimer, px, py, p.hurt) &&
+                                                       p.aimAngle, p.animState, p.animTimer, px, py) &&
                                 characterVisibility(px, py))
                                 return true;
                         }
@@ -858,12 +842,9 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
         if (column == 1) {
             forward = .42f;
             right = row == 1 ? .10f : 0.0f;
-        } else if (column == CharacterFrames::Hurt) {
-            forward = row == 1 ? .24f : .045f;
-            right = .45f;
         }
         DrawWeaponForCharacter(cx + xOff, cy + yOff, p.size, p.aimAngle, p.weaponSlot, p.weaponId,
-                               p.animState == 2 && !p.hurt, p.meleeSwing, alpha, forward, right);
+                               p.animState == 2, p.meleeSwing, alpha, forward, right);
     }
 }
 // 枪口火焰：cx/cy 为武器中心的屏幕坐标
