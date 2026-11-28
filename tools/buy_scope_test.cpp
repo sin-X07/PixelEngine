@@ -2580,7 +2580,6 @@ struct CS2DGameTestAccess {
             bot.health = hp;
             bot.armor = armor;
             bot.helmet = helmet;
-            bot.hurtTimer = 0.0f;
             game.view_.hitMarkerTimer_ = 0;
             game.bullets_.clear();
             const auto& pose = BodyGeometry::Get(bot.AppearanceKey(), game.ActorPoseSlot(bot));
@@ -4595,6 +4594,7 @@ struct CS2DGameTestAccess {
         CS2DGame::SmokeCloud s;
         s.x = 400.0f; s.y = 400.0f;
         s.radius = Tuning::SmokeRadius;
+        check(s.radius == 70.0f, "Smoke uses half the previous 140-world-pixel radius");
         s.age = 3.0f;
         s.expandTime = 1.6f;
         s.life = 12.0f;
@@ -5262,23 +5262,78 @@ struct SpriteAssetReview {
                     actor.x = (108 + col * 212)/12.0f;
                     actor.y = (172 + team * 340)/12.0f;
                     actor.aimAngle = -Tuning::Pi / 2;
-                    actor.friendly = team == 0;
+                    actor.team = team == 0 ? Team::CT : Team::T;
                     actor.spriteKey = team;
                     actor.weaponSlot = std::min(col, 2);
                     const std::array<WeaponId, 3> weapons{WeaponId::M4A4, WeaponId::USP_S, WeaponId::Knife};
                     if (col < 3) actor.weaponId = static_cast<int>(weapons[col]);
-                    actor.hurt = col == CharacterFrames::Hurt;
-                    if (col == CharacterFrames::Falling) {
+                    if (col >= CharacterFrames::Impact) {
                         actor.animState = 3;
-                        actor.deathTimer = .05f;
-                    } else if (col == CharacterFrames::Dead) {
-                        actor.animState = 3;
-                        actor.deathTimer = CharacterFrames::FallSeconds;
+                        if (col == CharacterFrames::Falling)
+                            actor.deathTimer = CharacterFrames::ImpactSeconds;
+                        else if (col == CharacterFrames::Dead)
+                            actor.deathTimer = CharacterFrames::ImpactSeconds + CharacterFrames::FallSeconds;
                     }
                     renderer.DrawCharacter(actor);
                 }
             }
             save("character-poses");
+            SpriteDrawParams sample;
+            sample.x = sample.y = 20;
+            const auto sampleFrame = [&](const SpriteDrawParams& player) {
+                clear();
+                renderer.DrawCharacter(player);
+                SDL_RenderFlush(output);
+                const auto* pixels = static_cast<const Uint8*>(surface->pixels);
+                return std::vector<Uint8>(pixels, pixels + surface->pitch * surface->h);
+            };
+            const auto withoutOutline = [&](const SpriteDrawParams& player) {
+                SDL_Texture* outline = renderer.outlineSheet_.tex;
+                renderer.outlineSheet_.tex = nullptr;
+                auto pixels = sampleFrame(player);
+                renderer.outlineSheet_.tex = outline;
+                return pixels;
+            };
+            const auto neutral = withoutOutline(sample);
+            const auto countOutline = [&](const std::vector<Uint8>& pixels, auto matches) {
+                int count = 0;
+                for (size_t i = 0; i + 4 <= pixels.size(); i += 4) {
+                    if (neutral[i] == 65 && neutral[i + 1] == 72 && neutral[i + 2] == 80 &&
+                        matches(pixels[i], pixels[i + 1], pixels[i + 2])) ++count;
+                }
+                return count;
+            };
+            sample.team = Team::CT;
+            check(countOutline(sampleFrame(sample), [](int r, int g, int b) { return b - r > 50 && g - r > 25; }) > 50,
+                  "A living CT has a blue outline");
+            sample.team = Team::T;
+            check(countOutline(sampleFrame(sample), [](int r, int g, int b) { return r - g > 55 && r - b > 55; }) > 50,
+                  "A living T has a red outline even when using the same pose art");
+            sample.localPlayer = true;
+            check(countOutline(sampleFrame(sample), [](int r, int g, int b) { return r > 175 && g > 175 && b > 175; }) > 50,
+                  "The local player has a white outline on either team");
+
+            sample.animState = 3;
+            std::vector<Uint8> lastPose;
+            const float fallStart = CharacterFrames::ImpactSeconds;
+            const float finalStart = fallStart + CharacterFrames::FallSeconds;
+            for (const auto& timing : std::array<std::array<float, 2>, 3>{{
+                     {0.0f, fallStart - .05f},
+                     {fallStart, finalStart - .05f},
+                     {finalStart, CharacterFrames::AnimationSeconds - .05f}}}) {
+                sample.deathTimer = timing[0];
+                const auto first = sampleFrame(sample);
+                check(first == withoutOutline(sample), "Each death pose draws without an outline");
+                sample.deathTimer = timing[1];
+                check(first == sampleFrame(sample) && (lastPose.empty() || first != lastPose),
+                      "Every death pose stays opaque and changes only when the next frame begins");
+                lastPose = first;
+            }
+            check(CharacterFrames::Column(0, false, .2f) == 0 &&
+                  CharacterFrames::Column(0, true, 0) == CharacterFrames::Impact &&
+                  CharacterFrames::Column(0, true, fallStart) == CharacterFrames::Falling &&
+                  CharacterFrames::Column(0, true, finalStart) == CharacterFrames::Dead,
+                  "Death uses columns four to six in order; living actors keep their weapon poses");
             std::filesystem::create_directories("build-evidence/pix34-round2");
             renderer.SetPreviewCamera(1280.0f/12,720.0f/12,6,false);
             for (int equipment=0;equipment<2;++equipment) {
@@ -6271,7 +6326,7 @@ struct EngineTestAccess {
             CS2DGameTestAccess::KillExperienceActor(*engine.cs2dGame);
             const auto& player=engine.cs2dGame->GetPlayer();
             engine.cs2dGame->Update(.2f,false,player.x,player.y,false,false,false,false,false,false,false,nullptr);
-            frame();saveScene("death-card.png");
+            frame();saveScene("death-card.png");saveScene("death-impact.png");
             // 阵亡定格期改为直播：镜头固定，但世界逐帧重画。
             // (a) 相隔 0.5 秒的两帧像素不同（世界在动）
             // (b) 两帧的相机位置相同（镜头固定在阵亡位置）
@@ -6292,12 +6347,14 @@ struct EngineTestAccess {
                 frame();
             }
             readFrame(liveSecond);
-            saveScene("death-live-frame-b.png");
+            saveScene("death-live-frame-b.png");saveScene("death-fall.png");
             check(liveFirst!=liveSecond,"experience death freeze keeps rendering the live world (two frames half a second apart differ)");
             check(engine.cs2dRenderer->GetCameraX()==cameraX0 &&
                   engine.cs2dRenderer->GetCameraY()==cameraY0 &&
                   engine.cs2dRenderer->GetZoom()==cameraZoom0,
                   "experience death freeze keeps the camera locked at the death position");
+            engine.cs2dGame->Update(.2f,false,player.x,player.y,false,false,false,false,false,false,false,nullptr);
+            frame();saveScene("death-final.png");
             const float remaining=engine.cs2dGame->GetDeathPresentation().remaining;
             engine.currentState=PAUSED;engine.Update(.5f);engine.currentState=PLAYING;
             check(engine.cs2dGame->GetDeathPresentation().remaining==remaining,"experience pause preserves the death presentation timer");

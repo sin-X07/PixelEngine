@@ -284,8 +284,7 @@ CS2DSimulation::BodyVisibility CS2DSimulation::QueryBodyVisibility(const Player 
     }
     const bool observerIsBot = observer.IsBot();
     const float observerFlash = observer.flashTimer;
-    const bool hurt = target.hurtTimer > 0.0f;
-    const std::array<float, 16> signature = {
+    const std::array<float, 15> signature = {
         observer.x,
         observer.y,
         observer.EffectiveAim(),
@@ -294,7 +293,6 @@ CS2DSimulation::BodyVisibility CS2DSimulation::QueryBodyVisibility(const Player 
         target.EffectiveAim(),
         target.size,
         static_cast<float>(target.AppearanceKey()),
-        hurt ? 1.f : 0.f,
         static_cast<float>(ActorPoseSlot(target)),
         static_cast<float>(target.animState),
         target.animTimer,
@@ -310,7 +308,7 @@ CS2DSimulation::BodyVisibility CS2DSimulation::QueryBodyVisibility(const Player 
     const float targetAim = target.EffectiveAim();
     const float observerAim = observer.EffectiveAim();
     const auto center = BodyGeometry::Transform({0,0},target.x,target.y,target.size,targetAim,
-                                                static_cast<int>(target.animState),target.animTimer,hurt);
+                                                static_cast<int>(target.animState),target.animTimer);
     const float bound = target.size * .707107f + .01f;
     const float dx=center.x-observer.x, dy=center.y-observer.y;
     const float distance=std::hypot(dx,dy);
@@ -354,13 +352,13 @@ CS2DSimulation::BodyVisibility CS2DSimulation::QueryBodyVisibility(const Player 
         bodyVisibilityCache_.push_back({&observer,&target,signature,result});
         return result;
     }
-    const auto &pose = BodyGeometry::Get(target.AppearanceKey(), ActorPoseSlot(target), hurt);
+    const auto &pose = BodyGeometry::Get(target.AppearanceKey(), ActorPoseSlot(target));
     std::array<bool, BodyGeometry::Resolution * BodyGeometry::Resolution> visible{};
     int count = 0;
     float closestBodyAim = target.size;
     const bool aimZones = observerIsBot && distance > .001f;
     const auto headCenter = BodyGeometry::Transform(pose.headCenter, target.x, target.y,
-        target.size, targetAim, static_cast<int>(target.animState), target.animTimer, hurt);
+        target.size, targetAim, static_cast<int>(target.animState), target.animTimer);
     if (aimZones && pose.HeadAt(pose.headCenter) && CanSeePoint(observer, headCenter.x, headCenter.y))
         result.headAim = headCenter;
     float closestHeadAim = result.headAim ? 0.0f : target.size;
@@ -437,7 +435,7 @@ CS2DSimulation::BodyVisibility CS2DSimulation::QueryBodyVisibility(const Player 
             {(best % BodyGeometry::Resolution + .5f) / BodyGeometry::Resolution - .5f,
              (best / BodyGeometry::Resolution + .5f) / BodyGeometry::Resolution - .5f},
             target.x, target.y, target.size, target.EffectiveAim(), static_cast<int>(target.animState),
-            target.animTimer, hurt);
+            target.animTimer);
     }
     bodyVisibilityCache_.push_back({&observer, &target, signature, result});
     return result;

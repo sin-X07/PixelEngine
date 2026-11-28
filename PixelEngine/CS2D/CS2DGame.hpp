@@ -218,7 +218,7 @@ protected:
     friend struct CS2DGameTestAccess;
 
     void DrawWorldPass(bool lens = false);
-    SpriteDrawParams MakeActorDrawParams(const Player& actor, const Player* observer) const;
+    SpriteDrawParams MakeActorDrawParams(const Player& actor) const;
 
     // 兼容现有白盒测试的包装方法（内部委托 CS2DSimulation 并刷新 SimEvent 到 view_）
     void UpdateSpectatorState() { view_.UpdateSpectatorState(*this); }

@@ -43,7 +43,8 @@ void CS2DClientView::OnLocalActorSpawned(const CS2DSimulation& sim) {
 }
 
 void CS2DClientView::BeginTick(float dt, CS2DSimulation& sim, const ActorInput* localInput) {
-    deathPresentation_.remaining = std::max(0.0f, deathPresentation_.remaining - dt);
+    if (!sim.LocalActor().alive)
+        deathPresentation_.remaining = std::max(0.0f, deathPresentation_.remaining - dt);
     dryFireHintTimer_ = std::max(0.0f, dryFireHintTimer_ - dt);
 
     if (IsSpectating(sim)) {

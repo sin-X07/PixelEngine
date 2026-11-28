@@ -348,12 +348,11 @@ void CS2DSimulation::UpdateBullets(float dt) {
             if (!actor.IsActive() || !actor.alive || bullet.ownerId == actor.id ||
                 !IsHostileTeam(bullet.ownerTeam, actor.team))
                 continue;
-            const bool hurt = actor.hurtTimer > 0.0f;
             const int slot = ActorPoseSlot(actor);
             if (stats) {
-                const auto& pose = BodyGeometry::Get(actor.AppearanceKey(), slot, hurt);
+                const auto& pose = BodyGeometry::Get(actor.AppearanceKey(), slot);
                 const auto center = BodyGeometry::Transform({0, 0}, actor.x, actor.y, actor.size,
-                    actor.EffectiveAim(), static_cast<int>(actor.animState), actor.animTimer, hurt);
+                    actor.EffectiveAim(), static_cast<int>(actor.animState), actor.animTimer);
                 const auto head = BodyGeometry::HeadIntersection(pose, {prevX, prevY}, {bullet.x, bullet.y},
                                                                  center, actor.size, actor.EffectiveAim());
                 if (head && *head < nearest) {
@@ -373,7 +372,7 @@ void CS2DSimulation::UpdateBullets(float dt) {
                 const float x = prevX + dx * fraction, y = prevY + dy * fraction;
                 if (!BodyGeometry::Contains(actor.AppearanceKey(), slot, actor.x, actor.y, actor.size,
                                             actor.EffectiveAim(), static_cast<int>(actor.animState),
-                                            actor.animTimer, x, y, hurt))
+                                            actor.animTimer, x, y))
                     continue;
                 nearest = fraction;
                 hitActor = actor.id;
@@ -435,10 +434,9 @@ void CS2DSimulation::UpdateBullets(float dt) {
             const float traveled = bullet.traveled - distance * (1 - nearest);
             bool headshot = false;
             if (stats && speed > .001f) {
-                const bool hurt = target.hurtTimer > 0.0f;
-                const auto& pose = BodyGeometry::Get(target.AppearanceKey(), ActorPoseSlot(target), hurt);
+                const auto& pose = BodyGeometry::Get(target.AppearanceKey(), ActorPoseSlot(target));
                 const auto center = BodyGeometry::Transform({0, 0}, target.x, target.y, target.size,
-                    target.EffectiveAim(), static_cast<int>(target.animState), target.animTimer, hurt);
+                    target.EffectiveAim(), static_cast<int>(target.animState), target.animTimer);
                 // Classify the unobstructed path through the struck character using the pose's head mask.
                 const Vec2 impact{bullet.x, bullet.y};
                 const float trace = std::min(target.size, std::max(0.0f, bullet.maxDist - traveled));
@@ -795,13 +793,12 @@ float CS2DSimulation::ExpectedBlastDamage(float x, float y, const Player &target
     const float distance = std::hypot(target.x - x, target.y - y);
     if (distance >= Tuning::NadeBlastRadius)
         return 0;
-    const bool hurt = target.hurtTimer > 0.0f;
-    const auto &pose = BodyGeometry::Get(target.AppearanceKey(), ActorPoseSlot(target), hurt);
+    const auto &pose = BodyGeometry::Get(target.AppearanceKey(), ActorPoseSlot(target));
     int exposed = 0, total = 0;
     for (size_t i = 0; i < pose.samples.size(); i += 8) {
         const auto point =
             BodyGeometry::Transform(pose.samples[i], target.x, target.y, target.size, target.EffectiveAim(),
-                                    static_cast<int>(target.animState), target.animTimer, hurt);
+                                    static_cast<int>(target.animState), target.animTimer);
         exposed += visibility_.HasLineOfSight(x, y, point.x, point.y) ? 1 : 0;
         ++total;
     }
@@ -1225,7 +1222,6 @@ bool CS2DSimulation::ApplyDamage(Player& victim, int amount, float armorPen, boo
     if (victim.armor <= 0) victim.helmet = false;   // 护甲耗尽，头盔失效
 
     victim.health -= r.healthDamage;
-    victim.hurtTimer = CharacterFrames::HurtSeconds;
     if (victim.health <= 0) {
         victim.health = 0;
         return true;
