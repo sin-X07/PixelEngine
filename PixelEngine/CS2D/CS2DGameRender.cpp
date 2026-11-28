@@ -139,7 +139,6 @@ SpriteDrawParams CS2DGame::MakeActorDrawParams(const Player& actor) const {
     sp.meleeSwing = actor.shootAnimTimer / .12f;
     sp.animState = static_cast<int>(actor.alive ? actor.animState : AnimState::Dead);
     sp.animTimer = view.animTimer;
-    sp.deathTimer = actor.deathTimer;
     sp.team = actor.team;
     sp.localPlayer = actor.id == localActorId_;
     return sp;
@@ -150,14 +149,12 @@ void CS2DGame::DrawWorldPass(bool lens) {
 
     const auto& local = LocalActor();
     const bool freeView = IsSpectating() && view_.specMode_ == SpectateMode::Free;
-    const Player *observer = GetSpectatedPlayer();
-    if (!observer)
-        observer = &local;
-    const auto observerView = GetActorView(*observer);
+    const Player* followed = GetSpectatedPlayer();
+    const auto observerView = GetActorView(followed ? *followed : local);
     const bool bombView = view_.specMode_ == SpectateMode::Bomb && IsSpectating();
     const float observerX = bombView ? bombX_ : freeView ? view_.specFreeX_ : observerView.x;
     const float observerY = bombView ? bombY_ : freeView ? view_.specFreeY_ : observerView.y;
-    const float observerAngle = (observer == &local) ? GetRenderAimAngle() : observerView.aimAngle;
+    const float observerAngle = followed ? observerView.aimAngle : GetRenderAimAngle();
 
     // 自由视角：视野来自「存活队友视锥的并集」，与最后跟随的那只 BOT 的朝向无关。
     // 没有存活队友时回退为按自己（阵亡位置）的朝向，画面不会黑屏。
@@ -206,7 +203,7 @@ void CS2DGame::DrawWorldPass(bool lens) {
                local.team != Team::None && actor.team == local.team;
     };
     for (const auto& actor : actors_) {
-        if (!actor.IsActive() || isTeammate(actor)) continue;
+        if (!actor.IsActive() || &actor == followed || isTeammate(actor)) continue;
         if (!actor.alive && actor.deathTimer > CharacterFrames::CorpseSeconds) continue;
 
         if (&actor == &local) {
@@ -222,17 +219,11 @@ void CS2DGame::DrawWorldPass(bool lens) {
         }
 
         const SpriteDrawParams sp = MakeActorDrawParams(actor);
-        if (&actor == observer)
-            renderer_->SetVisibilityFilter(ownBodyVisible, true);
-        else
-            renderer_->SetVisibilityFilter(actorVisible);
+        renderer_->SetVisibilityFilter(actorVisible);
         renderer_->DrawCharacter(sp);
         if (ActorHasC4(actor))
             renderer_->DrawBackpackC4(sp.x, sp.y, sp.size, sp.aimAngle, clockSec_, sp.alpha);
-        if (&actor == observer)
-            renderer_->SetVisibilityFilter(worldVisible, false, true);
-        else
-            renderer_->SetVisibilityFilter(worldVisible);
+        renderer_->SetVisibilityFilter(worldVisible);
     }
 
     // 枪弹视觉段：玩法层已生成的唯一数据源，UI 只绘制（契约 v1 第 6 节）
@@ -295,25 +286,28 @@ void CS2DGame::DrawWorldPass(bool lens) {
     renderer_->SetVisibilityFilter({});
     renderer_->DrawVisionFogUnion(observers, observerCount, smokeVolumes);
 
-    // Allies are recognizable through regular fog. Dense grenade smoke hides them.
+    // 后绘制队友。跟随目标的本体只受脚下烟雾影响，视锥继续遮挡周围场景。
     constexpr float kAllyFogStrength = .85f;
     const float fogStrength = kAllyFogStrength * renderer_->EffectiveFogAlpha() / 255.0f;
     for (const auto& actor : actors_) {
-        if (!actor.IsActive() || !isTeammate(actor)) continue;
+        if (!actor.IsActive() || (&actor != followed && !isTeammate(actor))) continue;
         if (!actor.alive && actor.deathTimer > CharacterFrames::CorpseSeconds) continue;
         SpriteDrawParams sp = MakeActorDrawParams(actor);
-        const auto sight = sightAt(sp.x, sp.y);
-        const float fog = (1.0f - sight.geometry) * fogStrength;
-        sp.alpha = static_cast<Uint8>(std::lround(255.0f * sight.Transmission() * (1.0f - fog)));
+        float opacity;
+        if (&actor == followed) {
+            opacity = 1.0f - SmokeOpacityAt(sp.x, sp.y);
+        } else {
+            const auto sight = sightAt(sp.x, sp.y);
+            const float fog = (1.0f - sight.geometry) * fogStrength;
+            opacity = sight.Transmission() * (1.0f - fog);
+        }
+        sp.alpha = static_cast<Uint8>(std::lround(255.0f * opacity));
         renderer_->DrawCharacter(sp);
         if (ActorHasC4(actor))
             renderer_->DrawBackpackC4(sp.x, sp.y, sp.size, sp.aimAngle, clockSec_, sp.alpha);
     }
 
-    // Keep the local timeline legible even through smoke or overlapping teammates.
-    if (showLocalDeath) {
-        auto pose = MakeActorDrawParams(local);
-        pose.deathTimer = DeathFreezeSeconds - GetDeathPresentation().remaining;
-        renderer_->DrawCharacter(pose);
-    }
+    // Keep the local corpse legible even through smoke or overlapping teammates.
+    if (showLocalDeath)
+        renderer_->DrawCharacter(MakeActorDrawParams(local));
 }

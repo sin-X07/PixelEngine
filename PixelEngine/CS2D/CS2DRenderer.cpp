@@ -759,14 +759,14 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
     const auto* sheet = &playerSheet_;
     if (!sheet->tex) return;
     const bool dead = p.animState == 3;
-    const int column = CharacterFrames::Column(p.weaponSlot, dead, p.deathTimer);
+    const int column = dead ? CharacterFrames::Dead : CharacterFrames::LiveColumn(p.weaponSlot);
     const int row = CharacterFrames::Row(p.spriteKey);
     const SDL_Rect src{column * sheet->frameW, row * sheet->frameH, sheet->frameW, sheet->frameH};
 
-    // ---- 屏幕坐标：视觉盒严格等于命中盒 p.size ----
+    // 活人和射击命中轮廓共用尺寸，阵亡贴图按全身比例单独放大。
     const float cx = (p.x - cameraX_) * zoom_;
     const float cy = (p.y - cameraY_) * zoom_;
-    const float sz = p.size * zoom_;
+    const float sz = p.size * zoom_ * (dead ? CharacterFrames::CorpseScale : 1.0f);
     const Uint8 alpha = p.alpha;
 
     // 行走不再做上下 bobbing：角色与瞄准线共用同一个世界锚点，
@@ -786,12 +786,10 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
     dst.h = sz;
 
     SDL_SetTextureAlphaMod(sheet->tex, alpha);
-    SDL_FPoint center = {sz * 0.5f, sz * 0.5f};
-    const float poseAngleOffset = column == CharacterFrames::Falling ? 0.0f : 90.0f;
-    const float charAngle = p.aimAngle / Tuning::DegreesToRadians + poseAngleOffset;
+    const float charAngle = p.aimAngle / Tuning::DegreesToRadians + 90.0f;
 
     // ---- 敌我轮廓素材（紧贴角色剪影）----
-    // CT 蓝、T 红、本地玩家白。三个死亡姿势都跳过描边。
+    // CT 蓝、T 红、本地玩家白。阵亡姿势跳过描边。
     // 先画轮廓再画角色，轮廓被本体盖住内侧，只剩贴边的一圈。
     {
         const auto* outline = &outlineSheet_;

@@ -5108,7 +5108,7 @@ struct CS2DGameTestAccess {
             renderer.UpdateCamera(local.x, local.y, width, height, 2.0f);
             const int cx = static_cast<int>((ally.x - renderer.GetCameraX()) * renderer.GetZoom());
             const int cy = static_cast<int>((ally.y - renderer.GetCameraY()) * renderer.GetZoom());
-            const auto centerBrightness = [&](bool lookingAtAlly, int fogPct) {
+            const auto centerBrightness = [&](bool lookingAtAlly, int fogPct, int sampleRadius = 2) {
                 renderer.SetFogOpacityPct(fogPct);
                 game.SetAimTarget(lookingAtAlly ? 470.0f : 130.0f, local.y);
                 SDL_SetRenderDrawColor(output, 0, 0, 0, 255);
@@ -5116,9 +5116,9 @@ struct CS2DGameTestAccess {
                 game.DrawWorldPass();
                 SDL_RenderPresent(output);
                 int darkest = 255 * 3;
-                for (int y = cy - 2; y <= cy + 2; ++y) {
+                for (int y = cy - sampleRadius; y <= cy + sampleRadius; ++y) {
                     const auto* row = static_cast<const Uint8*>(surface->pixels) + y * surface->pitch;
-                    for (int x = cx - 2; x <= cx + 2; ++x)
+                    for (int x = cx - sampleRadius; x <= cx + sampleRadius; ++x)
                         darkest = std::min(darkest, row[4*x] + row[4*x+1] + row[4*x+2]);
                 }
                 return darkest;
@@ -5148,6 +5148,31 @@ struct CS2DGameTestAccess {
             const int rimAlly = centerBrightness(true, 0);
             check(std::abs(rimAlly - rimBackground) > 3,
                   "An ally gradually returns through the thinner smoke rim");
+
+            game.smokes_.clear();
+            local.alive = false;
+            local.deathTimer = CharacterFrames::CorpseSeconds + 1.0f;
+            game.SpectatorBegin();
+            check(game.GetSpectatedPlayer() == &ally, "Follow camera targets the living BOT");
+            bool clearInEveryDirection = true;
+            for (int direction = 0; direction < 8; ++direction) {
+                ally.aimAngle = direction * Tuning::Pi / 4.0f;
+                const int withoutFog = centerBrightness(true, 0, 0);
+                const int withFog = centerBrightness(true, 100, 0);
+                if (std::abs(withoutFog - withFog) > 2)
+                    std::printf("Followed BOT heading %d center RGB sum %d/%d\n", direction, withoutFog, withFog);
+                clearInEveryDirection &= std::abs(withoutFog - withFog) <= 2;
+            }
+            check(clearInEveryDirection, "The followed BOT stays clear of directional fog at all eight headings");
+
+            cloud.x = ally.x;
+            cloud.y = ally.y;
+            game.smokes_.push_back(cloud);
+            const int smokedBot = centerBrightness(true, 100);
+            ally.controller = ControllerKind::Empty;
+            const int smokeOnly = centerBrightness(true, 100);
+            ally.controller = ControllerKind::Bot;
+            check(smokedBot == smokeOnly, "Grenade smoke still hides the followed BOT at its center");
         }
         SDL_DestroyRenderer(output);
         SDL_FreeSurface(surface);
@@ -5398,23 +5423,19 @@ struct SpriteAssetReview {
             save("ground-main-view");
             clear();
             for (int team = 0; team < 2; ++team) {
-                for (int col = 0; col < CharacterFrames::Columns; ++col) {
+                for (int col = 0; col <= CharacterFrames::LiveColumns; ++col) {
                     SpriteDrawParams actor;
-                    actor.x = (108 + col * 212)/12.0f;
+                    actor.x = (150 + col * 325)/12.0f;
                     actor.y = (172 + team * 340)/12.0f;
                     actor.aimAngle = -Tuning::Pi / 2;
                     actor.team = team == 0 ? Team::CT : Team::T;
                     actor.spriteKey = team;
                     actor.weaponSlot = std::min(col, 2);
                     const std::array<WeaponId, 3> weapons{WeaponId::M4A4, WeaponId::USP_S, WeaponId::Knife};
-                    if (col < 3) actor.weaponId = static_cast<int>(weapons[col]);
-                    if (col >= CharacterFrames::Impact) {
+                    if (col < CharacterFrames::LiveColumns)
+                        actor.weaponId = static_cast<int>(weapons[col]);
+                    else
                         actor.animState = 3;
-                        if (col == CharacterFrames::Falling)
-                            actor.deathTimer = CharacterFrames::ImpactSeconds;
-                        else if (col == CharacterFrames::Dead)
-                            actor.deathTimer = CharacterFrames::ImpactSeconds + CharacterFrames::FallSeconds;
-                    }
                     renderer.DrawCharacter(actor);
                 }
             }
@@ -5454,27 +5475,33 @@ struct SpriteAssetReview {
             check(countOutline(sampleFrame(sample), [](int r, int g, int b) { return r > 175 && g > 175 && b > 175; }) > 50,
                   "The local player has a white outline on either team");
 
-            sample.animState = 3;
-            std::vector<Uint8> lastPose;
-            const float fallStart = CharacterFrames::ImpactSeconds;
-            const float finalStart = fallStart + CharacterFrames::FallSeconds;
-            for (const auto& timing : std::array<std::array<float, 2>, 3>{{
-                     {0.0f, fallStart - .05f},
-                     {fallStart, finalStart - .05f},
-                     {finalStart, CharacterFrames::AnimationSeconds - .05f}}}) {
-                sample.deathTimer = timing[0];
-                const auto first = sampleFrame(sample);
-                check(first == withoutOutline(sample), "Each death pose draws without an outline");
-                sample.deathTimer = timing[1];
-                check(first == sampleFrame(sample) && (lastPose.empty() || first != lastPose),
-                      "Every death pose stays opaque and changes only when the next frame begins");
-                lastPose = first;
+            const auto silhouetteHeight = [&](const std::vector<Uint8>& pixels) {
+                int top = surface->h, bottom = -1;
+                for (int y = 0; y < surface->h; ++y) {
+                    const auto* row = pixels.data() + y * surface->pitch;
+                    for (int x = 0; x < surface->w; ++x) {
+                        if (row[4*x] == 65 && row[4*x+1] == 72 && row[4*x+2] == 80) continue;
+                        top = std::min(top, y);
+                        bottom = y;
+                        break;
+                    }
+                }
+                return std::max(0, bottom - top + 1);
+            };
+            sample.aimAngle = -Tuning::Pi / 2;
+            for (int team = 0; team < 2; ++team) {
+                sample.spriteKey = team;
+                sample.animState = 0;
+                const int liveHeight = silhouetteHeight(withoutOutline(sample));
+                sample.animState = 3;
+                const auto corpse = sampleFrame(sample);
+                check(corpse == withoutOutline(sample), "The corpse draws without a team outline");
+                check(liveHeight > 0 && silhouetteHeight(corpse) > liveHeight * 1.10f,
+                      "The enlarged full-body corpse is longer than the living top-down sprite");
+                sample.weaponSlot = 2;
+                check(corpse == sampleFrame(sample), "Death immediately draws the same corpse regardless of held weapon");
+                sample.weaponSlot = 0;
             }
-            check(CharacterFrames::Column(0, false, .2f) == 0 &&
-                  CharacterFrames::Column(0, true, 0) == CharacterFrames::Impact &&
-                  CharacterFrames::Column(0, true, fallStart) == CharacterFrames::Falling &&
-                  CharacterFrames::Column(0, true, finalStart) == CharacterFrames::Dead,
-                  "Death uses columns four to six in order; living actors keep their weapon poses");
             std::filesystem::create_directories("build-evidence/pix34-round2");
             renderer.SetPreviewCamera(1280.0f/12,720.0f/12,6,false);
             for (int equipment=0;equipment<2;++equipment) {

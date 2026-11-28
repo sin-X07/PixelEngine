@@ -31,7 +31,6 @@ struct SpriteDrawParams {
     int   weaponSlot = 0;   // 0=主武器, 1=副武器, 2=近战, 3=投掷物（决定姿态帧）
     int   animState  = 0;   // 0=Idle, 1=Walk, 2=Shoot, 3=Dead
     float animTimer  = 0.0f;
-    float deathTimer = 0.0f;
     Uint8 alpha      = 255;
     // 契约 v1 第 5 节：阵营/标识只复用「已通过可见性剔除」的 sprite
     Team  team        = Team::None;
