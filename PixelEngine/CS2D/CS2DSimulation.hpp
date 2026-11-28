@@ -252,6 +252,7 @@ public:
         WeaponId  grenades[MAX_GRENADES] = { WeaponId::None, WeaponId::None,
                                              WeaponId::None, WeaponId::None };
         int       grenadeCount = 0;
+        std::array<uint8_t, WeaponDB::GrenadeTypes> grenadePurchases{};
         WeaponId  lastGun = WeaponId::None;
         int       grenadeSlot  = 0;
 
@@ -572,8 +573,8 @@ public:
         float expandTime = 1.6f;
         float seed = 0.0f;
 
-        SmokeField::Volume Optics() const {
-            return SmokeField::MakeVolume(x, y, radius, age, expandTime, life);
+        SmokeField::Volume Optics(const std::vector<SmokeField::Blast>* blasts = nullptr) const {
+            return SmokeField::MakeVolume(x, y, radius, age, expandTime, life, blasts);
         }
     };
 
@@ -727,6 +728,8 @@ public:
     const std::vector<Presentation::BulletVisualSegment>& GetBulletVisuals() const { return bulletVisuals_; }
     const std::vector<Grenade>& GetGrenades() const { return grenades_; }
     const std::vector<SmokeCloud>& GetSmokes() const { return smokes_; }
+    void AddSmokeDispersal(float x, float y) { smokeBlasts_.push_back({x, y}); }
+    void AdvanceSmokeDispersal(float dt);
     float SmokeOpacityAt(float x, float y) const;
     float SmokeTransmission(float x1, float y1, float x2, float y2) const;
     const std::vector<FireZone>& GetFires() const { return fires_; }
@@ -1049,6 +1052,7 @@ protected:
     std::vector<Bullet> bullets_;
     std::vector<Grenade> grenades_;
     std::vector<SmokeCloud> smokes_;
+    std::vector<SmokeField::Blast> smokeBlasts_;
     std::vector<FireZone>   fires_;
     std::vector<Decoy> decoys_;
 

@@ -149,7 +149,7 @@ public:
     void DrawVisionFogUnion(const VisibilityQuery::Observer* observers, std::size_t count,
                             const std::vector<SmokeField::Volume>& smoke = {});
 
-    // 燃烧弹火区：地面火焰贴图（火焰全部走地图贴图逻辑，不再叠矢量火焰）
+    // Continuous procedural fire, clipped to the active simulation cells.
     void DrawFireCells(const std::vector<Vec2>& cells,float x,float y,float radius,float age,float life,float seed, WeaponId weapon = WeaponId::GrenadeMolotov);
     void DrawFlashOverlay(Uint8 alpha);
 
@@ -280,9 +280,8 @@ private:
 
     // 雷达底图：把地图背景（或碰撞网格）一次性烘焙成纹理，避免每帧逐像素采样
     SDL_Texture* kitTexture_ = nullptr;
-    // 燃烧弹火区贴图：三张无缝火焰贴图，按 32 世界单位拼贴火区地面
-    std::array<SDL_Texture*, 3> fireTileTex_{};
-    void EnsureFireTiles();
+    // Shared streaming texture for the continuous fire field.
+    SDL_Texture* fireTex_ = nullptr;
     SDL_Texture* radarMapTex_ = nullptr;
     std::array<SDL_Texture*, 2> radarFrameTex_{};
     std::array<int, 2> radarFrameSize_{};

@@ -173,7 +173,7 @@ void CS2DGame::DrawWorldPass(bool lens) {
     std::vector<SmokeField::Volume> smokeVolumes;
     smokeVolumes.reserve(smokes_.size());
     for (const auto& smoke : smokes_) {
-        const auto volume = smoke.Optics();
+        const auto volume = smoke.Optics(&smokeBlasts_);
         if (volume.opacity > 0.0f) smokeVolumes.push_back(volume);
     }
     const auto sightAt = [&](float x, float y) {

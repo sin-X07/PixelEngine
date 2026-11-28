@@ -208,6 +208,7 @@ void CS2DSimulation::ResetToNewMatch() {
     nextBulletVisualId_ = 1;
     grenades_.clear();
     smokes_.clear();
+    smokeBlasts_.clear();
     fires_.clear();
     decoys_.clear();
     matchOverAnnounced_ = false;
@@ -407,11 +408,11 @@ Presentation::BuyCode CS2DSimulation::EvaluatePurchaseFor(
     if (request.kind == Presentation::BuyKind::Weapon) {
         const WeaponDef& def = WeaponDB::Get(request.weapon);
         if (def.slot == WeaponSlotKind::Grenade) {
-            if (actor.grenadeCount >= Player::MAX_GRENADES) return BuyCode::InventoryFull;
-            const int limit = (request.weapon == WeaponId::GrenadeFlash) ? 2 : 1;
-            if (actor.CountGrenade(request.weapon) >= limit) {
+            const int index = WeaponDB::GrenadeIndex(request.weapon);
+            const int limit = WeaponDB::GrenadeLimit(request.weapon);
+            if (actor.grenadePurchases[index] >= limit || actor.CountGrenade(request.weapon) >= limit)
                 return BuyCode::ItemLimitReached;
-            }
+            if (actor.grenadeCount >= Player::MAX_GRENADES) return BuyCode::InventoryFull;
         }
     }
 
@@ -495,6 +496,7 @@ Presentation::BuyResult CS2DSimulation::ExecutePurchaseFor(
             case WeaponSlotKind::Grenade:
                 actor.grenadeEquipment[actor.grenadeCount] = receipt;
                 actor.grenades[actor.grenadeCount++] = request.weapon;
+                ++actor.grenadePurchases[WeaponDB::GrenadeIndex(request.weapon)];
                 actor.SyncActiveGrenade();
                 break;
         }
@@ -535,6 +537,12 @@ Presentation::BuyResult CS2DSimulation::ExecutePurchaseFor(
     buyEv.y = actor.y;
     buyEv.buyRequest = request;
     buyEv.buyResult = result;
+    if (request.kind == Presentation::BuyKind::Weapon &&
+        WeaponDB::Get(request.weapon).cls == WeaponClass::Grenade) {
+        buyEv.flagD = true;
+        buyEv.intParam = actor.grenadePurchases[WeaponDB::GrenadeIndex(request.weapon)];
+        buyEv.amount = static_cast<float>(GetRoundNumber());
+    }
     EmitSimEvent(std::move(buyEv));
 
     return result;
@@ -673,6 +681,7 @@ void CS2DSimulation::SpawnPlayer(Player& actor) {
     actor.weapons[3] = WeaponId::None;
     actor.weapons[4] = WeaponId::None;
     actor.grenadeCount = 0;
+    actor.grenadePurchases = {};
     actor.grenadeSlot = 0;
     for (int gi = 0; gi < Player::MAX_GRENADES; ++gi)
         actor.grenades[gi] = WeaponId::None;
@@ -799,6 +808,7 @@ void CS2DSimulation::SpawnBOT(Player& bot, Team team) {
         }
     }
     bot.grenadeCount = 0;
+    bot.grenadePurchases = {};
     bot.grenadeSlot = 0;
     for (int gi = 0; gi < Player::MAX_GRENADES; ++gi)
         bot.grenades[gi] = WeaponId::None;
@@ -1339,6 +1349,9 @@ bool CS2DSimulation::ExecuteRefundFor(ActorId actorId, const Presentation::BuyRe
                     newest = record.id;
                 }
             }
+            if (selected < 0) return false;
+            auto& purchases = actor.grenadePurchases[WeaponDB::GrenadeIndex(request.weapon)];
+            if (purchases > 0) --purchases;
             const int previousIndex = actor.grenadeSlot;
             actor.grenadeSlot = selected;
             actor.ConsumeActiveGrenade();
@@ -1369,5 +1382,21 @@ bool CS2DSimulation::ExecuteRefundFor(ActorId actorId, const Presentation::BuyRe
         EmitSimEvent(std::move(sr));
     }
     actor.money += quote.amount;
+    if (request.kind == Presentation::BuyKind::Weapon &&
+        WeaponDB::Get(request.weapon).cls == WeaponClass::Grenade) {
+        SimEvent refund;
+        refund.type = SimEventType::BuyResult;
+        refund.actorId = actorId;
+        refund.buyRequest = request;
+        refund.buyResult.request = request;
+        refund.buyResult.code = Presentation::BuyCode::Ok;
+        refund.buyResult.moneyAfter = actor.money;
+        refund.buyResult.quantityAfter = actor.CountGrenade(request.weapon);
+        refund.flagC = true;
+        refund.flagD = true;
+        refund.intParam = actor.grenadePurchases[WeaponDB::GrenadeIndex(request.weapon)];
+        refund.amount = static_cast<float>(GetRoundNumber());
+        EmitSimEvent(std::move(refund));
+    }
     return true;
 }

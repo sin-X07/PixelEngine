@@ -302,7 +302,7 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 break;
             }
             case SimEventType::BuyResult: {
-                if (audio && ev.buyResult.code == Presentation::BuyCode::Ok) {
+                if (audio && !ev.flagC && ev.buyResult.code == Presentation::BuyCode::Ok) {
                     if (isLocalActor) audio->PlaySound(SoundEffect::EQUIP);
                     else audio->PlaySoundAt(SoundEffect::EQUIP, ev.x, ev.y, lx, ly);
                 }

@@ -597,7 +597,14 @@ void CS2DSimulation::ThrowGrenade(Player &thrower, float aimAngle, float targetD
     }
 }
 
+void CS2DSimulation::AdvanceSmokeDispersal(float dt) {
+    for (auto& blast : smokeBlasts_) blast.remaining -= dt;
+    smokeBlasts_.erase(std::remove_if(smokeBlasts_.begin(), smokeBlasts_.end(),
+        [](const SmokeField::Blast& blast) { return blast.remaining <= 0.0f; }), smokeBlasts_.end());
+}
+
 void CS2DSimulation::UpdateGrenades(float dt) {
+    AdvanceSmokeDispersal(dt);
     // 投掷物飞行 + 撞墙反弹 + 引信
     for (auto &g : grenades_) {
         if (!g.active)
@@ -923,6 +930,13 @@ void CS2DSimulation::ExtinguishFiresInSmoke() {
 void CS2DSimulation::ExplodeGrenade(const Grenade& g) {
     switch (g.type) {
         case WeaponId::GrenadeHE: {
+            const bool dispersesSmoke = std::any_of(smokes_.begin(), smokes_.end(), [&](const SmokeCloud& smoke) {
+                const float smokeRadius = Tuning::SmokeEffectiveRadius(smoke.radius, smoke.age, smoke.expandTime, smoke.life);
+                const float reach = Tuning::SmokeBlastRadius + smokeRadius;
+                const float dx = smoke.x - g.x, dy = smoke.y - g.y;
+                return smoke.life > 0.0f && dx * dx + dy * dy < reach * reach;
+            });
+            if (dispersesSmoke) AddSmokeDispersal(g.x, g.y);
             const float RADIUS  = Tuning::NadeBlastRadius;
 
             for (auto& p : actors_) {
@@ -944,6 +958,7 @@ void CS2DSimulation::ExplodeGrenade(const Grenade& g) {
                 SimEvent ev{};
                 ev.type = SimEventType::GrenadeEvent;
                 ev.grenadeKind = GrenadeEventKind::ExplodeHE;
+                ev.flagA = dispersesSmoke;
                 ev.actorId = g.ownerId;
                 ev.weapon = g.type;
                 ev.x = g.x;
@@ -1062,7 +1077,7 @@ float CS2DSimulation::SmokeTransmission(float x1, float y1, float x2, float y2) 
     const SmokeField::Ray ray(x1, y1, x2, y2);
     float transmission = 1.0f;
     for (const auto& smoke : smokes_) {
-        transmission *= ray.Transmission(smoke.Optics());
+        transmission *= ray.Transmission(smoke.Optics(&smokeBlasts_));
         if (transmission <= 0.0f) break;
     }
     return transmission;
@@ -1463,7 +1478,7 @@ void CS2DSimulation::TryPickupDropsFor(ActorId actorId, bool manual) {
             bool taken = false;
 
             if (d.isGrenade) {
-                const int limit = (d.id == WeaponId::GrenadeFlash) ? 2 : 1;
+                const int limit = WeaponDB::GrenadeLimit(d.id);
                 if (actor.grenadeCount < Player::MAX_GRENADES && actor.CountGrenade(d.id) < limit) {
                     actor.grenadeEquipment[actor.grenadeCount] = d.equipment;
                     actor.grenades[actor.grenadeCount++] = d.id;
@@ -1525,7 +1540,7 @@ void CS2DSimulation::TryPickupDropsFor(ActorId actorId, bool manual) {
                     if (!h.IsHuman() || !h.alive) continue;
                     const bool hCanTake = drop.isGrenade
                         ? (h.grenadeCount < Player::MAX_GRENADES &&
-                           h.CountGrenade(drop.id) < (drop.id == WeaponId::GrenadeFlash ? 2 : 1))
+                           h.CountGrenade(drop.id) < WeaponDB::GrenadeLimit(drop.id))
                         : (h.weapons[targetSlot] == WeaponId::None);
                     if (hCanTake && std::hypot(h.x - drop.x, h.y - drop.y) <= Tuning::DropPickupRadius) {
                         humanClaims = true;
@@ -1536,7 +1551,7 @@ void CS2DSimulation::TryPickupDropsFor(ActorId actorId, bool manual) {
             }
 
             if (drop.isGrenade) {
-                const int limit = drop.id == WeaponId::GrenadeFlash ? 2 : 1;
+                const int limit = WeaponDB::GrenadeLimit(drop.id);
                 if (actor.grenadeCount >= Player::MAX_GRENADES || actor.CountGrenade(drop.id) >= limit) continue;
                 actor.grenadeEquipment[actor.grenadeCount] = drop.equipment;
                 actor.grenades[actor.grenadeCount++] = drop.id;

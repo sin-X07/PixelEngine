@@ -2163,7 +2163,7 @@ static const char* BuyCodeText(Presentation::BuyCode code) {
         case Presentation::BuyCode::NotInLoadout:      return "未配装";
         case Presentation::BuyCode::InsufficientFunds: return "余额不足";
         case Presentation::BuyCode::InventoryFull:     return "投掷物已满 4 个";
-        case Presentation::BuyCode::ItemLimitReached:  return "该投掷物已达携带上限";
+        case Presentation::BuyCode::ItemLimitReached:  return "该投掷物已达本轮购买或携带上限";
         case Presentation::BuyCode::AlreadyEquipped:   return "已装备";
     }
     return "无法购买";
@@ -3167,6 +3167,8 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
         const auto textWidth = [&](const std::string& text) {
             return std::ceil(font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text.c_str()).x);
         };
+        SDL_Texture* headshotIcon = weaponIconCache_
+            ? weaponIconCache_->Get("cs2d/sprites/kill_headshot.png") : nullptr;
         for (const auto& entry : ctx.killFeed) {
             const float yTarget = nextKillY;
             auto* storage = ImGui::GetStateStorage();
@@ -3184,7 +3186,8 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
             if (icon && SDL_QueryTexture(icon, nullptr, nullptr, &sourceW, &sourceH) != 0) icon = nullptr;
             const float iconW = icon && sourceH > 0 ? std::min(UI(52), UI(17) * sourceW / sourceH) : 0.0f;
             const float iconH = iconW > 0 ? iconW * sourceH / sourceW : 0.0f;
-            const float badge = entry.headshot ? UI(15) : 0.0f;
+            const float badge = entry.headshot
+                ? (headshotIcon ? UI(16) : textWidth("爆头")) : 0.0f;
             const float fixed = 2 * padding + 2 * gap + textWidth(entry.weaponName) +
                                 (iconW > 0 ? iconW + gap : 0.0f) + (badge > 0 ? badge + gap : 0.0f);
             std::string killer = entry.killer, victim = entry.victim;
@@ -3218,13 +3221,14 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
                 cursor += iconW + gap;
             }
             drawText(entry.weaponName, SDL_Color{218, 226, 232, 255});
-            if (badge > 0) {
-                const ImVec2 center(cursor + badge * .5f, y + height * .5f);
-                const ImU32 gold = IM_COL32(255, 198, 99, alpha);
-                fg->AddCircle(center, UI(4.5f), gold, 16, UI(1.2f));
-                fg->AddLine(ImVec2(center.x - UI(7), center.y), ImVec2(center.x + UI(7), center.y), gold, UI(1.1f));
-                fg->AddLine(ImVec2(center.x, center.y - UI(7)), ImVec2(center.x, center.y + UI(7)), gold, UI(1.1f));
+            if (badge > 0 && headshotIcon) {
+                const float badgeY = y + (height - badge) * .5f;
+                fg->AddImage((ImTextureID)headshotIcon, ImVec2(cursor, badgeY),
+                             ImVec2(cursor + badge, badgeY + badge), ImVec2(0, 0), ImVec2(1, 1),
+                             IM_COL32(255, 255, 255, alpha));
                 cursor += badge + gap;
+            } else if (badge > 0) {
+                drawText("爆头", SDL_Color{255, 255, 255, 255});
             }
             drawText(victim, GetTeamVisualStyle(entry.victimTeam).accent);
         }
