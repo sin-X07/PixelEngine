@@ -139,6 +139,7 @@ void CS2DSimulation::RespawnAllForRound(bool carryWeapons) {
 
         if (actor.IsHuman()) {
             if (!TryPlaceAtSpawn(actor, actor.team, false)) continue;
+            ResetFootstepStride(actor);
             actor.health = actor.maxHealth;
             actor.alive = true;
             actor.reloading = false;

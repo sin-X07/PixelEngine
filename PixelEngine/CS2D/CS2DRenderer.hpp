@@ -120,7 +120,7 @@ public:
         Shape shape = Shape::Circle;
     };
     // C4 携带者后背的贴图（取代旧的黄色菱形标记）。angle 用于让背包随人物朝向转动。
-    void DrawBackpackC4(float worldX, float worldY, float size, float aimAngle, float timeSec);
+    void DrawBackpackC4(float worldX, float worldY, float size, float aimAngle, float timeSec, Uint8 alpha = 255);
 
     void SetConeAngleDeg(float angle) { vis_.SetConeAngleDeg(angle); }
     void DrawAimLine(float playerX, float playerY, float angle,
@@ -299,7 +299,7 @@ private:
     void BuildRadarTexture();
 
     void DrawWeaponForCharacter(float cx, float cy, float size, float aimAngle,
-                                int weaponSlot, int weaponId, bool muzzleFlash, float meleeSwing = 0);
+                                int weaponSlot, int weaponId, bool muzzleFlash, float meleeSwing, Uint8 alpha);
     void DrawMuzzleFlash(float cx, float cy, float size, float aimAngle, int weaponSlot);
 
     // ========= 视野遮罩 =========

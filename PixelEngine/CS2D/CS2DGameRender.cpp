@@ -317,13 +317,17 @@ void CS2DGame::DrawWorldPass(bool lens) {
     } else {
         renderer_->DrawVisionFog(observerX, observerY, observerAngle);
     }
-    // Teammates stay readable over the vision mask without opening visibility into the world.
+    // Keep allies readable through fog while making out-of-sight allies visibly hazier.
+    constexpr float kAllyFogStrength = .35f;
+    const float fogStrength = kAllyFogStrength * renderer_->EffectiveFogAlpha() / 255.0f;
     for (const auto& actor : actors_) {
         if (!actor.IsActive() || !isTeammate(actor)) continue;
         if (!actor.alive && actor.deathTimer > 2.0f) continue;
-        const SpriteDrawParams sp = MakeActorDrawParams(actor, observer);
+        SpriteDrawParams sp = MakeActorDrawParams(actor, observer);
+        const float fog = (1.0f - visibilityAt(sp.x, sp.y)) * fogStrength;
+        sp.alpha = static_cast<Uint8>(std::lround(sp.alpha * (1.0f - fog)));
         renderer_->DrawCharacter(sp);
         if (ActorHasC4(actor))
-            renderer_->DrawBackpackC4(sp.x, sp.y, sp.size, sp.aimAngle, clockSec_);
+            renderer_->DrawBackpackC4(sp.x, sp.y, sp.size, sp.aimAngle, clockSec_, sp.alpha);
     }
 }

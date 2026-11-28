@@ -1159,6 +1159,7 @@ void Engine::DrawMatchShowcase() {
     const float shotSeconds = ShowcaseCamera::kShotSeconds;
     const int shot = static_cast<int>(elapsed / shotSeconds);
     const float phase = std::fmod(elapsed, shotSeconds);
+    const bool crossfading = shot > 0 && phase < ShowcaseCamera::kCrossfadeSeconds;
     const auto current = ShowcaseCamera::Sample(phase, shot, world.GetMapPixelW(), world.GetMapPixelH(),
                                                 logicalW_, logicalH_, points);
     SDL_Texture *target = SDL_GetRenderTarget(renderer);
@@ -1178,16 +1179,16 @@ void Engine::DrawMatchShowcase() {
     };
     if (showcaseTextures_[0] && showcaseTextures_[1]) {
         renderView(0, current);
-        if (shot > 0 && phase < 1.2f)
+        if (crossfading)
             renderView(1, ShowcaseCamera::Sample(phase + shotSeconds, shot - 1, world.GetMapPixelW(),
                                                  world.GetMapPixelH(), logicalW_, logicalH_, points));
         SDL_SetRenderTarget(renderer, target);
         SDL_RenderSetViewport(renderer, &viewport);
         SDL_RenderSetClipRect(renderer, clipped ? &clip : nullptr);
-        if (shot > 0 && phase < 1.2f) {
+        if (crossfading) {
             SDL_SetTextureAlphaMod(showcaseTextures_[1], 255);
             SDL_RenderCopy(renderer, showcaseTextures_[1], nullptr, nullptr);
-            const float t = phase / 1.2f;
+            const float t = phase / ShowcaseCamera::kCrossfadeSeconds;
             SDL_SetTextureAlphaMod(showcaseTextures_[0], static_cast<Uint8>(255 * t * t * (3 - 2 * t)));
         } else
             SDL_SetTextureAlphaMod(showcaseTextures_[0], 255);

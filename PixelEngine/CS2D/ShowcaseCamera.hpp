@@ -6,7 +6,8 @@
 
 namespace ShowcaseCamera {
 // 单个机位时长（秒）。Engine 的淡入淡出也用它，避免两边各写一份魔法数字。
-inline constexpr float kShotSeconds = 6.8f;
+inline constexpr float kShotSeconds = 11.5f;
+inline constexpr float kCrossfadeSeconds = 1.8f;
 
 struct View {
     SDL_FPoint center{};
@@ -58,12 +59,12 @@ inline View Sample(float seconds, int shot, float mapW, float mapH, float viewW,
         uy = uy * 0.88f + ay * 0.12f;
     }
 
-    // 镜头内的往复漂移（0 → 峰值 → 0），让静态截图里也看得出在动。
+    // 镜头内的缓慢漂移，与结算界面的阅读节奏保持一致。
     const float t = std::clamp(seconds / kShotSeconds, 0.0f, 1.0f);
     const float cycle = t * 6.2831853f;
     const float sway = (shot % 2 == 0) ? 1.0f : -1.0f;
-    const float driftX = std::sin(cycle) * spanX * 0.10f * sway;
-    const float driftY = std::sin(cycle * 2.0f) * spanY * 0.10f;
+    const float driftX = std::sin(cycle) * spanX * 0.045f * sway;
+    const float driftY = std::sin(cycle * 2.0f) * spanY * 0.035f;
 
     result.center = {
         std::clamp(loX + spanX * ux + driftX, loX, hiX),

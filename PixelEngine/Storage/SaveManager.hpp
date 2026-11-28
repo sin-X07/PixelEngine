@@ -1,5 +1,6 @@
 #pragma once
 #include "../CS2D/AimLineStyle.hpp"
+#include "../CS2D/Tuning.hpp"
 #include "../CS2D/Weapons/WeaponDef.hpp"
 #include <string>
 #include "../Input/KeyBindings.hpp"
@@ -48,7 +49,7 @@ struct GameSettings {
     bool  radarRotateWithPlayer = false;
     bool  radarBlendBg          = false;
     int   radarBgAlpha          = 160;
-    int   radarHudSize          = 120;
+    int   radarHudSize          = Tuning::DefaultRadarHudSize;
     float radarMapZoom          = 1.0f;
 
     // 主菜单 3D 自定义（索引 0=T, 1=CT, 2..4=三只小鸡）

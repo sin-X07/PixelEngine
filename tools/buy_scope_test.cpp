@@ -3661,8 +3661,8 @@ struct CS2DGameTestAccess {
     // 脚步：按实际位移触发，玩家与 BOT 同一套
     static void TestPix36Footsteps() {
         std::printf("\n===== PIX-36 脚步 =====\n");
-        check(std::fabs(Tuning::FootstepStride - 28.0f) < 0.001f,
-              "PIX-36 stride is 28 px (one body diameter)");
+        check(Tuning::FootstepStride / Tuning::BotMoveSpeed >= .35f,
+              "Full-speed movement leaves at least 350 ms between footsteps");
         CS2DGame game;
         game.SetMatchMode(MatchMode::DeathMatch);
         if (!game.LoadMap(MapPath(), nullptr, true)) return;
@@ -3675,12 +3675,12 @@ struct CS2DGameTestAccess {
         player.weaponSlot = 2;              // 匕首：120 px/s，最快档
         game.view_.scopeLevel_ = 0;
 
-        // ---- 步数：以已知速度直线行走已知距离，断言步数 ≈ 距离/28（±1 步） ----
+        // 步数按实际走过的距离与步幅计算。
         // 用固定长度的合成位移驱动累计器（与真实移动解耦，只验证「位移→步数」映射）
         game.ResetFootstepStride();
         player.x = 300.0f; player.y = 300.0f;
         player.vx = 120.0f; player.vy = 0.0f;
-        const float stepDistance = Tuning::FootstepStride * 0.5f;   // 每帧半身位
+        const float stepDistance = Tuning::FootstepStride * 0.5f;
         const int frames = 40;                                       // 20 个步幅 = 20 步
         int observed = 0;
         float walked = 0.0f;
@@ -3690,19 +3690,19 @@ struct CS2DGameTestAccess {
             observed += game.AccumulateFootstep(player, nullptr, false);
         }
         const float expectedSteps = walked / Tuning::FootstepStride;
-        check(std::fabs(walked - 560.0f) < 0.001f, "PIX-36 walked exactly 560 px (20 strides)");
+        check(std::fabs(walked - 20.0f * Tuning::FootstepStride) < 0.001f,
+              "Footstep fixture walks twenty strides");
         check(std::abs(static_cast<float>(observed) - expectedSteps) <= 1.0f,
               "PIX-36 step count matches distance / stride (+-1 step)");
         check(static_cast<int>(game.PlayerFootstepCount()) == observed,
               "PIX-36 the player step statistic matches the triggered steps");
 
-        // 单帧最多 2 步：一次瞬移 5 个步幅只允许触发 2 步（防卡顿后连响）
+        // 单帧跨过多个步幅时只保留一次脚步声。
         game.ResetFootstepStride();
         game.AccumulateFootstep(player, nullptr, false);
         player.x += Tuning::FootstepStride * 5.0f;
         const int burst = game.AccumulateFootstep(player, nullptr, false);
-        check(burst <= Tuning::FootstepMaxPerFrame,
-              "PIX-36 a single frame never emits more than the per-frame step cap");
+        check(burst == 1, "A long frame produces a single footstep");
 
         // ---- 卡墙：有输入无位移 → 不触发步声 ----
         game.ResetFootstepStride();
@@ -3748,7 +3748,7 @@ struct CS2DGameTestAccess {
         check(runDistance > 20.0f && scopeDistance < runDistance * 0.85f,
               "PIX-36 scoped movement covers less ground so the step cadence slows down");
 
-        // ---- BOT 同一套：各自累计器，步频 ≈ 移速 / 28 ----
+        // BOT 也按同一个步幅累计脚步。
         ClearBots(game);
         CS2DGame::Player bot;
         bot.team = Team::T;
@@ -3768,7 +3768,6 @@ struct CS2DGameTestAccess {
             botWalked += 120.0f / 60.0f;
             botSteps += game.AccumulateFootstep(botActor, nullptr, true);
         }
-        // 2 秒 × 120 px/s = 240 px → 240/28 ≈ 8.57 → 8..9 步
         const float expectedBotSteps = botWalked / Tuning::FootstepStride;
         check(std::abs(static_cast<float>(botSteps) - expectedBotSteps) <= 1.0f,
               "PIX-36 a BOT's step cadence follows its own speed / stride");
@@ -4877,7 +4876,72 @@ struct CS2DGameTestAccess {
     //    实现放在 SpriteAssetReview（它是 CS2DRenderer 的友元，能读到 perimeter 成员）。
     static void TestPix38RadarPerimeterStub() {}
 
-    // 6) 结算页机位跨度：相邻 shot 必须落在地图的不同区域
+    static void TestTeammateFog() {
+        constexpr int width = 512, height = 384;
+        SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
+        SDL_Renderer* output = surface ? SDL_CreateSoftwareRenderer(surface) : nullptr;
+        check(output != nullptr, "Teammate fog software renderer initializes");
+        if (!output) {
+            SDL_FreeSurface(surface);
+            return;
+        }
+        {
+            CS2DRenderer renderer;
+            renderer.Initialize(output, "assets/cs2d/maps", width, height);
+            CS2DGame game;
+            game.SetMatchMode(MatchMode::BombDefusal);
+            CS2DMapData map;
+            map.mapWidth = map.mapHeight = 100;
+            map.tileWidth = map.tileHeight = 8;
+            game.GetWorld().Build(map);
+            renderer.SetWorld(&game.GetWorld());
+            game.Visibility().SetWorld(&game.GetWorld());
+            game.renderer_ = &renderer;
+            game.GetActors().resize(2);
+            auto& local = game.LocalActor();
+            local.team = Team::CT;
+            local.alive = true;
+            local.x = local.y = 300;
+            auto& ally = game.GetActors()[1];
+            ally.id = 1;
+            ally.controller = ControllerKind::Bot;
+            ally.team = Team::CT;
+            ally.alive = true;
+            ally.x = 370;
+            ally.y = 300;
+            ally.spriteKey = 0;
+            renderer.UpdateCamera(local.x, local.y, width, height, 2.0f);
+            const int cx = static_cast<int>((ally.x - renderer.GetCameraX()) * renderer.GetZoom());
+            const int cy = static_cast<int>((ally.y - renderer.GetCameraY()) * renderer.GetZoom());
+            const auto centerBrightness = [&](bool lookingAtAlly, int fogPct) {
+                renderer.SetFogOpacityPct(fogPct);
+                game.SetAimTarget(lookingAtAlly ? 470.0f : 130.0f, local.y);
+                SDL_SetRenderDrawColor(output, 0, 0, 0, 255);
+                SDL_RenderClear(output);
+                game.DrawWorldPass();
+                SDL_RenderPresent(output);
+                int darkest = 255 * 3;
+                for (int y = cy - 2; y <= cy + 2; ++y) {
+                    const auto* row = static_cast<const Uint8*>(surface->pixels) + y * surface->pitch;
+                    for (int x = cx - 2; x <= cx + 2; ++x)
+                        darkest = std::min(darkest, row[4*x] + row[4*x+1] + row[4*x+2]);
+                }
+                return darkest;
+            };
+            const int visible = centerBrightness(true, 100);
+            const int fogged = centerBrightness(false, 100);
+            const int fogOff = centerBrightness(false, 0);
+            ally.controller = ControllerKind::Empty;
+            const int background = centerBrightness(false, 100);
+            check(fogged > visible + 5 && fogged < background - 5,
+                  "An ally outside the vision cone looks fogged and stays visible");
+            check(fogOff == visible, "Turning off fog draws the ally at full opacity");
+        }
+        SDL_DestroyRenderer(output);
+        SDL_FreeSurface(surface);
+    }
+
+    // 结算页相邻机位必须落在地图的不同区域。
     static void TestPix38ShowcaseSpread() {
         std::printf("\n===== PIX-38 结算机位跨度 =====\n");
         const float mapW = 1920.0f, mapH = 1080.0f;
@@ -4906,6 +4970,15 @@ struct CS2DGameTestAccess {
                        v.center.y >= loY - 0.5f && v.center.y <= hiY + 0.5f && v.zoom > 0;
         }
         check(allLegal, "PIX-38 every showcase camera stays inside the legal map range");
+        float maxDrift = 0;
+        for (int shot = 0; shot < static_cast<int>(views.size()); ++shot) {
+            const auto oneSecond = ShowcaseCamera::Sample(1.0f, shot, mapW, mapH, viewW, viewH, noPoints);
+            const float dx = (oneSecond.center.x - views[shot].center.x) / mapW;
+            const float dy = (oneSecond.center.y - views[shot].center.y) / mapH;
+            maxDrift = std::max(maxDrift, std::hypot(dx, dy));
+        }
+        check(maxDrift < .025f && ShowcaseCamera::kShotSeconds >= 10,
+              "The results background drifts gently and holds each shot for at least ten seconds");
 
         // 相邻机位的位移必须占地图的相当比例（旧实现只有 ~0.2 的局部晃动）
         float minAdjacent = 1e9f;
@@ -5329,6 +5402,7 @@ static void TestPix34Input() {
     legacy.SetInt("bindings", "0", SDL_SCANCODE_Q);
     legacy.SetInt("bindings", "1", SDL_SCANCODE_F1);
     legacy.SetBool("bindings", "left_handed", true);
+    legacy.SetInt("radar", "hud_size", 120);
     legacy.Save(savePath.string());
     SaveManager migrated;
     migrated.Load();
@@ -5341,11 +5415,22 @@ static void TestPix34Input() {
     check(legacyBindings[GameAction::Fire] == InputBinding::Mouse(SDL_BUTTON_RIGHT) &&
           legacyBindings[GameAction::Scope] == InputBinding::Mouse(SDL_BUTTON_LEFT),
           "round2 legacy handedness migrates into independent mouse bindings");
+    check(migrated.GetSettings().radarHudSize == Tuning::DefaultRadarHudSize,
+          "A legacy radar at the old default upgrades to the larger size");
+    migrated.MutableSettings().radarHudSize = 120;
     migrated.Save();
     SaveManager migratedAgain;
     migratedAgain.Load();
     check(migratedAgain.GetSettings().bindings.keys == legacyBindings.keys,
           "round2 migrated named bindings remain stable after another restart");
+    check(migratedAgain.GetSettings().radarHudSize == 120,
+          "An explicitly saved small radar stays small after migration");
+    legacy.SetInt("radar", "hud_size", 210);
+    legacy.Save(savePath.string());
+    SaveManager customLegacy;
+    customLegacy.Load();
+    check(customLegacy.GetSettings().radarHudSize == 210,
+          "A legacy radar with a custom size retains that size");
     PathUtils::SetBaseDir(previous);
 }
 
@@ -6026,7 +6111,9 @@ struct EngineTestAccess {
             actions.resetSettingsSection(GameUI::SettingsSection::VisionScope);
             check(settings.fogOpacityPct==100 && settings.scopeSensitivity==1,"experience vision reset applies default values");
             actions.setRadarHudSize(300);actions.resetSettingsSection(GameUI::SettingsSection::Radar);
-            check(settings.radarHudSize==120 && engine.cs2dOverlay.radar.hudSize==120,"experience radar reset updates the active overlay");
+            check(settings.radarHudSize==Tuning::DefaultRadarHudSize &&
+                  engine.cs2dOverlay.radar.hudSize==Tuning::DefaultRadarHudSize,
+                  "experience radar reset updates the active overlay");
             engine.audioManager->SetMusicVolume(7);engine.audioManager->SetMuted(true);
             actions.resetSettingsSection(GameUI::SettingsSection::Audio);
             check(engine.audioManager->GetMusicVolume()==40 && !engine.audioManager->IsMuted(),"experience audio reset applies default volume and unmute");
@@ -6502,6 +6589,9 @@ int main(int argc,char** argv) {
     if (argc > 1 && std::string(argv[1]) == "--gameplay-polish") {
         CS2DGameTestAccess::TestPix35();
         CS2DGameTestAccess::TestSaveGunSpacing();
+        CS2DGameTestAccess::TestTeammateFog();
+        CS2DGameTestAccess::TestPix38ShowcaseSpread();
+        CS2DGameTestAccess::TestPix36Footsteps();
         TestPix34Input();
         SpriteAssetReview::TestPix38RadarPerimeter();
         std::printf("Gameplay polish: %d passed, %d failed\n", g_pass, g_fail);
@@ -6613,6 +6703,7 @@ int main(int argc,char** argv) {
     CS2DGameTestAccess::TestPix36HighSpeedHit();
     CS2DGameTestAccess::TestPix36SpectateUnion();
     CS2DGameTestAccess::TestPix36Footsteps();
+    CS2DGameTestAccess::TestTeammateFog();
     CS2DGameTestAccess::TestPix36DefuseIsolation();
     CS2DGameTestAccess::TestPix36ScopeLevelsAndLensPlayer();
     CS2DGameTestAccess::TestPix37DefuseRangeAndLos();

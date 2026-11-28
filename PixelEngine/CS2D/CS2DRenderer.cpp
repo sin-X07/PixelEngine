@@ -914,7 +914,7 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
     // 武器
     if (p.animState != 3) {
         DrawWeaponForCharacter(cx + xOff, cy + yOff, p.size, p.aimAngle, p.weaponSlot, p.weaponId,
-                               p.animState == 2, p.meleeSwing);
+                               p.animState == 2, p.meleeSwing, alpha);
     }
 }
 // 枪口火焰：cx/cy 为武器中心的屏幕坐标
@@ -1028,7 +1028,7 @@ void CS2DRenderer::DrawMuzzleFlash(float cx, float cy, float size, float aimAngl
 }
 
 void CS2DRenderer::DrawWeaponForCharacter(float cx, float cy, float size, float aimAngle,
-                                          int weaponSlot, int weaponId, bool muzzleFlash, float meleeSwing) {
+                                          int weaponSlot, int weaponId, bool muzzleFlash, float meleeSwing, Uint8 alpha) {
     if (weaponId <= 0 || weaponId >= static_cast<int>(weaponSprites_.size())) return;
     SDL_Texture* tex = weaponSprites_[weaponId];
     if (!tex) return;
@@ -1057,8 +1057,9 @@ void CS2DRenderer::DrawWeaponForCharacter(float cx, float cy, float size, float 
     const float drawW = textureW * scale;
     const float drawH = textureH * scale;
     SDL_FRect wdst{wx - drawW * 0.5f, wy - drawH * 0.5f, drawW, drawH};
-    SDL_FPoint wcenter{drawW * 0.5f, drawH * 0.5f};
+    SDL_SetTextureAlphaMod(tex, alpha);
     MaskedCopy(tex,nullptr,wdst,weaponAngle * 180.0f / 3.14159265f + degOffset);
+    SDL_SetTextureAlphaMod(tex, 255);
 
     // 开枪瞬间的枪口火焰（近战/投掷物不画）
     if (muzzleFlash && def.cls != WeaponClass::Melee && def.cls != WeaponClass::Grenade) {
@@ -1826,7 +1827,7 @@ void CS2DRenderer::DrawFlashOverlay(Uint8 alpha) {
 }
 
 void CS2DRenderer::DrawBackpackC4(float worldX, float worldY, float size, float aimAngle,
-                                  float timeSec) {
+                                  float timeSec, Uint8 alpha) {
     if (!renderer_ || (visibilityFilter_ && !visibilityFilter_(worldX, worldY))) return;
     const int c4Id = static_cast<int>(WeaponId::C4);
     SDL_Texture* tex = nullptr;
@@ -1857,7 +1858,9 @@ void CS2DRenderer::DrawBackpackC4(float worldX, float worldY, float size, float 
     // 会把背包切出一堆方块缺口（背包比角色剪影宽）。整块贴图随可见性即可。
     const float deg = aimAngle * 180.0f / 3.14159265f + 90.0f;
     const SDL_FPoint pivot{dw * 0.5f, dh * 0.5f};
+    SDL_SetTextureAlphaMod(tex, alpha);
     SDL_RenderCopyExF(renderer_, tex, nullptr, &dst, deg, &pivot, SDL_FLIP_NONE);
+    SDL_SetTextureAlphaMod(tex, 255);
 }
 
 // 命中反馈：准星处画一个 X（四条短斜线）

@@ -744,6 +744,7 @@ void CS2DSimulation::SpawnBOT(Player& bot, Team team) {
         bot.alive = false;
         return;
     }
+    ResetFootstepStride(bot);
     bot.aimKick = 0.0f;
     bot.fireStates = {};
     bot.equipment = {};
@@ -1231,31 +1232,19 @@ int CS2DSimulation::AccumulateFootstep(Player& actor, bool positional) {
     actor.footstepStride += moved;
     if (actor.footstepStride < Tuning::FootstepStride) return 0;
 
-    int steps = 0;
-    while (actor.footstepStride >= Tuning::FootstepStride && steps < Tuning::FootstepMaxPerFrame) {
-        actor.footstepStride -= Tuning::FootstepStride;
-        ++steps;
-    }
-    if (actor.footstepStride >= Tuning::FootstepStride) {
-        actor.footstepStride = std::fmod(actor.footstepStride, Tuning::FootstepStride);
-    }
-    if (steps <= 0) return 0;
-
-    actor.footstepCount += static_cast<std::uint64_t>(steps);
-    {
-        SimEvent ev;
-        ev.type = SimEventType::FootstepEvent;
-        ev.actorId = ActorIdOf(actor);
-        ev.x = actor.x;
-        ev.y = actor.y;
-        ev.intParam = steps;
-        ev.flagA = positional;
-        EmitSimEvent(std::move(ev));
-    }
-    for (int i = 0; i < steps; ++i) {
-        OnFootstepSound(actor, actor.x, actor.y);
-    }
-    return steps;
+    // Discard extra whole strides after a frame hitch to avoid clustered sounds.
+    actor.footstepStride = std::fmod(actor.footstepStride, Tuning::FootstepStride);
+    ++actor.footstepCount;
+    SimEvent ev;
+    ev.type = SimEventType::FootstepEvent;
+    ev.actorId = ActorIdOf(actor);
+    ev.x = actor.x;
+    ev.y = actor.y;
+    ev.intParam = 1;
+    ev.flagA = positional;
+    EmitSimEvent(std::move(ev));
+    OnFootstepSound(actor, actor.x, actor.y);
+    return 1;
 }
 
 void CS2DSimulation::GetTeamSpawnCenter(Team team, float& outX, float& outY) const {
