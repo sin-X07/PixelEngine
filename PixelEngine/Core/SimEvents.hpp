@@ -89,10 +89,10 @@ struct SimEvent {
 
     int intParam = 0; // HitConfirm: victim had a helmet at impact.
 
-    bool flagA = false;
+    bool flagA = false; // GrenadeEvent/ExplodeHE: an active smoke cloud was dispersed.
     bool flagB = false;
-    bool flagC = false;
-    bool flagD = false; // ShotFired: decoy. HitConfirm / KillFeed: headshot.
+    bool flagC = false; // BuyResult: refund.
+    bool flagD = false; // ShotFired: decoy. HitConfirm / KillFeed: headshot. BuyResult: grenade purchase count in intParam.
 
     GrenadeEventKind grenadeKind = GrenadeEventKind::PullPin;
     BombEventKind    bombKind    = BombEventKind::Beep;

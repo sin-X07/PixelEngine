@@ -4324,6 +4324,97 @@ struct CS2DGameTestAccess {
               "PIX-37 no planted C4 means no defuse range");
     }
 
+    static void TestGrenadePurchaseQuotas() {
+        CS2DGame game;
+        game.SetMatchMode(MatchMode::DeathMatch);
+        if (!game.LoadMap(MapPath(), nullptr, true)) return;
+        ClearBots(game);
+        CS2DMapData open;
+        open.mapWidth = open.mapHeight = 100;
+        open.tileWidth = open.tileHeight = 8;
+        ObjectLayerDef spawns;
+        spawns.name = "Spawns";
+        spawns.objects.push_back({"spawn_ct", "", 400, 400});
+        open.objectLayers.push_back(std::move(spawns));
+        game.GetWorld().Build(open);
+        auto& player = game.LocalActor();
+        player.x = player.y = 400;
+        player.team = Team::CT;
+        player.money = 16000;
+        const auto buy = [&](WeaponId id) { return game.ExecutePurchase(WeaponReq(id)).code; };
+        const auto use = [&](WeaponId id) {
+            if (!player.SelectGrenade(id)) return false;
+            const int count = player.grenadeCount;
+            game.ThrowGrenade(player, 0, nullptr, 180);
+            return player.grenadeCount == count - 1;
+        };
+        using Presentation::BuyCode;
+        const auto smoke = WeaponReq(WeaponId::GrenadeSmoke);
+        check(buy(WeaponId::GrenadeSmoke) == BuyCode::Ok && game.ExecuteRefund(smoke),
+              "An unused grenade refund restores its purchase allowance");
+        for (const auto id : {WeaponId::GrenadeSmoke, WeaponId::GrenadeHE, WeaponId::GrenadeDecoy,
+                              WeaponId::GrenadeIncendiary, WeaponId::GrenadeFlash}) {
+            const int limit = id == WeaponId::GrenadeFlash ? 2 : 1;
+            bool accepted = true;
+            for (int i = 0; i < limit; ++i) accepted &= buy(id) == BuyCode::Ok && use(id);
+            const int money = player.money;
+            check(accepted && player.CountGrenade(id) == 0 && buy(id) == BuyCode::ItemLimitReached &&
+                  player.money == money, "A thrown grenade still counts against its own purchase allowance");
+        }
+        player.team = Team::T;
+        check(buy(WeaponId::GrenadeMolotov) == BuyCode::Ok && use(WeaponId::GrenadeMolotov) &&
+              buy(WeaponId::GrenadeMolotov) == BuyCode::ItemLimitReached,
+              "T Molotov uses its own single purchase allowance");
+        game.RespawnAllForRound(false);
+        player.money = 16000;
+        check(buy(WeaponId::GrenadeHE) == BuyCode::Ok, "A new round resets the grenade purchase counts");
+    }
+
+    static void TestExplosiveSmokeDispersal() {
+        CS2DGame game;
+        game.SetMatchMode(MatchMode::BombDefusal);
+        if (!game.LoadMap(MapPath(), nullptr, true)) return;
+        ClearBots(game);
+        auto& p = game.LocalActor();
+        p.health = p.maxHealth = 100000;
+        CS2DMapData open;
+        open.mapWidth = open.mapHeight = 100;
+        open.tileWidth = open.tileHeight = 8;
+        game.GetWorld().Build(open);
+        game.Visibility().SetWorld(&game.GetWorld());
+
+        CS2DGame::Grenade grenade;
+        grenade.type = WeaponId::GrenadeSmoke;
+        grenade.x = 400;
+        grenade.y = 400;
+        game.ExplodeGrenade(grenade, nullptr);
+        grenade.y = 650;
+        game.ExplodeGrenade(grenade, nullptr);
+        game.UpdateGrenades(2.f, nullptr);
+        check(game.SegmentBlockedBySmoke(300, 400, 500, 400), "A dense smoke cloud blocks the full sightline");
+        grenade.type = WeaponId::GrenadeHE;
+        grenade.x = 490;
+        grenade.y = 400;
+        game.CS2DSimulation::ExplodeGrenade(grenade);
+        const auto events = game.DrainEvents();
+        check(std::any_of(events.begin(), events.end(), [](const SimEvent& e) {
+            return e.type == SimEventType::GrenadeEvent && e.grenadeKind == GrenadeEventKind::ExplodeHE && e.flagA;
+        }), "The authoritative HE event tells clients that smoke was displaced");
+        check(game.SmokeOpacityAt(450, 400) == 0 && game.SegmentBlockedBySmoke(300, 400, 500, 400),
+              "An off-center HE opens its local pocket while the uncut smoke bank still blocks sight");
+        grenade.x = 400;
+        game.ExplodeGrenade(grenade, nullptr);
+        check(game.SmokeTransmission(300, 400, 500, 400) > .90f &&
+              game.SmokeOpacityAt(400, 650) == 1 && game.GetSmokes().size() == 2,
+              "A centered HE opens a usable sightline without removing smoke or affecting another cloud");
+        game.UpdateGrenades(1.20f, nullptr);
+        const float refilling = game.SmokeOpacityAt(400, 400);
+        check(refilling > .05f && refilling < .95f, "The displaced area gradually refills");
+        game.UpdateGrenades(.65f, nullptr);
+        check(game.SegmentBlockedBySmoke(300, 400, 500, 400) && game.GetSmokes().size() == 2,
+              "Normal occlusion returns in 1.8 seconds without resetting smoke lifetime");
+    }
+
     static void TestFireGrenadeMechanics() {
         std::printf("\n===== 燃烧伤害与烟雾灭火 =====\n");
         CS2DGame game;
@@ -4478,7 +4569,24 @@ struct CS2DGameTestAccess {
             renderer.DrawFireCells(cells, 320, 240, 60, 2.0f, 5.0f, 0.3f);
             SDL_RenderPresent(software);
             check(IMG_SavePNG(surface, (directory / "fire-tiles.png").string().c_str()) == 0,
-                  "PIX-37 fire tile evidence saved");
+                  "Procedural fire evidence saved");
+            const auto redAt = [&](int x, int y) -> Uint8 {
+                const auto* pixels = static_cast<const Uint8*>(surface->pixels);
+                return pixels[y * surface->pitch + 4 * x];
+            };
+            bool seamless = true;
+            for (int x = 278; x < 362; ++x) seamless &= redAt(x, 240) > 60;
+            check(seamless, "The fire field stays lit across internal cell boundaries");
+
+            cells.erase(std::remove_if(cells.begin(), cells.end(), [](Vec2 cell) {
+                return cell.x >= 316 && cell.x <= 324;
+            }), cells.end());
+            SDL_SetRenderDrawColor(software, 18, 22, 28, 255);
+            SDL_RenderClear(software);
+            renderer.DrawFireCells(cells, 320, 240, 60, 2.0f, 5.0f, 0.3f);
+            SDL_RenderPresent(software);
+            check(redAt(320, 240) == 18 && redAt(310, 240) > 60 && redAt(330, 240) > 60,
+                  "The continuous fire field respects a gap in its terrain footprint");
 
             // --- (c) 烟雾里的角色：逐级渐隐 ---
             SDL_SetRenderDrawColor(software, 30, 34, 40, 255);
@@ -4912,7 +5020,7 @@ struct CS2DGameTestAccess {
             renderer.SetWorld(&world);
             renderer.SetFogOpacityPct(0);
             renderer.SetPreviewCamera(350, 350, 1.0f, false);
-            const std::vector<SmokeField::Volume> smoke{
+            std::vector<SmokeField::Volume> smoke{
                 SmokeField::MakeVolume(350, 350, 70, 2, 1.6f, 10)};
             const auto draw = [&](const VisibilityQuery::Observer& observer, Uint8 ground) {
                 SDL_SetRenderDrawColor(output, ground, ground, ground, 255);
@@ -4950,6 +5058,14 @@ struct CS2DGameTestAccess {
             const auto both = query.ComputeSmokeSight(observers, 2, smoke, 550, 350);
             check(one.geometry > 0 && one.throughSmoke == 0 && both.throughSmoke > 0,
                   "Spectators keep an unobstructed teammate's view when another view crosses smoke");
+            std::vector<SmokeField::Blast> blasts{{350, 350}};
+            smoke.front() = SmokeField::MakeVolume(350, 350, 70, 2, 1.6f, 10, &blasts);
+            draw({150, 350, 0}, 218);
+            check(red(350, 350) == 218 && red(550, 350) > 212,
+                  "The HE opening clears the smoke pixels and reveals the ground beyond");
+            blasts.clear();
+            draw({150, 350, 0}, 218);
+            check(red(550, 350) == shadow, "The rendered smoke occlusion returns when the HE effect ends");
         }
         SDL_DestroyRenderer(output);
         SDL_FreeSurface(surface);
@@ -6776,6 +6892,8 @@ int main(int argc,char** argv) {
         CS2DGameTestAccess::TestPix36HighSpeedHit();
         CS2DGameTestAccess::TestSmokeSightRender();
         CS2DGameTestAccess::TestTeammateFog();
+        CS2DGameTestAccess::TestGrenadePurchaseQuotas();
+        CS2DGameTestAccess::TestExplosiveSmokeDispersal();
         CS2DGameTestAccess::TestFireGrenadeMechanics();
         CS2DGameTestAccess::TestFireSpreadTiming();
         CS2DGameTestAccess::TestPix38ShowcaseSpread();
@@ -6808,6 +6926,8 @@ int main(int argc,char** argv) {
         CS2DGameTestAccess::TestPix36DefuseIsolation();
         CS2DGameTestAccess::TestPix36ScopeLevelsAndLensPlayer();
         CS2DGameTestAccess::TestPix37DefuseRangeAndLos();
+        CS2DGameTestAccess::TestGrenadePurchaseQuotas();
+        CS2DGameTestAccess::TestExplosiveSmokeDispersal();
         CS2DGameTestAccess::TestFireGrenadeMechanics();
         CS2DGameTestAccess::TestPix37AimLineDuringFreeze();
         CS2DGameTestAccess::TestPix37BombCarrierPresentation();
@@ -6896,6 +7016,8 @@ int main(int argc,char** argv) {
     CS2DGameTestAccess::TestPix36DefuseIsolation();
     CS2DGameTestAccess::TestPix36ScopeLevelsAndLensPlayer();
     CS2DGameTestAccess::TestPix37DefuseRangeAndLos();
+    CS2DGameTestAccess::TestGrenadePurchaseQuotas();
+    CS2DGameTestAccess::TestExplosiveSmokeDispersal();
     CS2DGameTestAccess::TestFireGrenadeMechanics();
     CS2DGameTestAccess::TestPix37AimLineDuringFreeze();
     CS2DGameTestAccess::TestPix37BombCarrierPresentation();

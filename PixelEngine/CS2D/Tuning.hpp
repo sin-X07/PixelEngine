@@ -28,6 +28,9 @@ constexpr float ScopeMoveMul = 0.6f;
 // 全地图共享的固定世界属性，按高清地图的全局空间基准校准。
 constexpr float PlayerSize = 14.0f;
 constexpr float SmokeRadius = 70.0f;
+constexpr float SmokeBlastRadius = 78.0f;
+constexpr float SmokeBlastSeconds = 1.8f;
+constexpr float SmokeBlastRefillSeconds = 1.15f;
 constexpr float PlayerAcceleration = 1200.0f;
 constexpr float PlayerStopSpeed = 2.0f;
 constexpr float BulletHitPadding = 4.0f;

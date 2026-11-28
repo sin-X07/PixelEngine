@@ -112,7 +112,7 @@ void CS2DRenderer::Clean() {
     scopeSceneTex_ = nullptr;
     scopeReturnTarget_ = nullptr;
     if (kitTexture_) { SDL_DestroyTexture(kitTexture_); kitTexture_=nullptr; }
-    for (auto*& tex : fireTileTex_) { if (tex) SDL_DestroyTexture(tex); tex = nullptr; }
+    if (fireTex_) { SDL_DestroyTexture(fireTex_); fireTex_ = nullptr; }
     if (radarMapTex_) { SDL_DestroyTexture(radarMapTex_); radarMapTex_ = nullptr; }
     for (auto*& texture : radarFrameTex_) {
         if (texture) SDL_DestroyTexture(texture);
@@ -1615,93 +1615,89 @@ void CS2DRenderer::CreateSmokeTexture() {
     SDL_SetTextureScaleMode(smokeTex_, SDL_ScaleModeLinear);
 }
 
-void CS2DRenderer::EnsureFireTiles() {
-    static const char* kFireTilePaths[3] = {
-        "assets/cs2d/sprites/fire_tile_1.png",
-        "assets/cs2d/sprites/fire_tile_2.png",
-        "assets/cs2d/sprites/fire_tile_3.png",
-    };
-    for (int i = 0; i < 3; ++i) {
-        if (!fireTileTex_[i]) fireTileTex_[i] = LoadTexture(kFireTilePaths[i]);
-    }
-}
-
 void CS2DRenderer::DrawFireCells(const std::vector<Vec2>& cells, float x, float y, float radius,
                                 float age, float life, float seed, WeaponId weapon) {
-    const float activeRadius = Tuning::FireEffectiveRadius(radius, age, life);
+    const float active = Tuning::FireEffectiveRadius(radius, age, life);
     const float opacity = std::clamp(age / .12f, 0.0f, 1.0f) * std::clamp(life / .65f, 0.0f, 1.0f);
-    if (!renderer_ || cells.empty() || activeRadius <= .5f || opacity <= .01f) return;
-    EnsureFireTiles();
+    if (!renderer_ || cells.empty() || active <= .5f || opacity <= .01f) return;
 
-    const bool incendiary = weapon == WeaponId::GrenadeIncendiary;
-    const float lifetime = incendiary ? Tuning::IncendiaryLife : Tuning::FireLife;
-    const float remaining = std::clamp(life / lifetime, 0.0f, 1.0f);
-    constexpr float cellSize = Tuning::FireCellSize;
-    constexpr float patchSize = cellSize * 3.0f;
-    const int extent = static_cast<int>(std::ceil(activeRadius / patchSize)) + 1;
-    const int side = 2 * extent + 1;
-    struct Patch {
-        Vec2 point{};
-        float distanceSq = -1.0f;
-        float edge = 0.0f;
-    };
-    std::vector<Patch> patches(side * side);
-    std::array<std::vector<SDL_FRect>, 3> glow;
-    const float activeSq = activeRadius * activeRadius;
+    constexpr float gridStep = Tuning::FireCellSize;
+    constexpr int textureSide = 144;
+    const float bound = std::ceil(active / gridStep) * gridStep + gridStep;
+    const SDL_FRect dst{(x - bound - cameraX_) * zoom_, (y - bound - cameraY_) * zoom_,
+                        2 * bound * zoom_, 2 * bound * zoom_};
+    if (dst.x + dst.w < 0 || dst.y + dst.h < 0 || dst.x > viewW_ || dst.y > viewH_) return;
+
+    const int extent = static_cast<int>(bound / gridStep);
+    const int side = extent * 2 + 1;
+    std::vector<uint8_t> covered(side * side, 0);
+    bool visible = false;
     for (const Vec2 cell : cells) {
         const float dx = cell.x - x, dy = cell.y - y;
-        const float distanceSq = dx * dx + dy * dy;
-        if (distanceSq > activeSq) continue;
-        const float sx = (cell.x - cameraX_) * zoom_;
-        const float sy = (cell.y - cameraY_) * zoom_;
-        const float half = cellSize * .5f * zoom_;
-        const float margin = patchSize * zoom_;
-        if (sx < -margin || sx > viewW_ + margin || sy < -margin || sy > viewH_ + margin ||
+        if (dx * dx + dy * dy > active * active ||
             (visibilityFilter_ && !visibilityFilter_(cell.x, cell.y))) continue;
-
-        const float edge = 1.0f - .7f * distanceSq / activeSq;
-        const int glowLevel = std::min(2, static_cast<int>(edge * 3.0f));
-        glow[glowLevel].push_back({sx - half, sy - half, 2 * half, 2 * half});
-
-        const int col = static_cast<int>(std::round(dx / patchSize));
-        const int row = static_cast<int>(std::round(dy / patchSize));
-        auto& patch = patches[(row + extent) * side + col + extent];
-        const float offX = dx - col * patchSize, offY = dy - row * patchSize;
-        const float score = offX * offX + offY * offY;
-        if (patch.distanceSq < 0.0f || score < patch.distanceSq)
-            patch = {cell, score, edge};
+        const int col = static_cast<int>(std::round(dx / gridStep)) + extent;
+        const int row = static_cast<int>(std::round(dy / gridStep)) + extent;
+        covered[row * side + col] = 1;
+        visible = true;
+    }
+    if (!visible) return;
+    if (!fireTex_) {
+        fireTex_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32,
+                                     SDL_TEXTUREACCESS_STREAMING, textureSide, textureSide);
+        if (!fireTex_) return;
+        SDL_SetTextureBlendMode(fireTex_, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(fireTex_, SDL_ScaleModeLinear);
     }
 
-    SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
-    for (int i = 0; i < static_cast<int>(glow.size()); ++i) {
-        if (glow[i].empty()) continue;
-        const Uint8 green = static_cast<Uint8>((incendiary ? 45 : 67) + 13 * i);
-        const Uint8 alpha = static_cast<Uint8>((34 + 16 * i) * opacity);
-        SDL_SetRenderDrawColor(renderer_, 231, green, 20, alpha);
-        SDL_RenderFillRectsF(renderer_, glow[i].data(), static_cast<int>(glow[i].size()));
-    }
+    void* locked = nullptr;
+    int pitch = 0;
+    if (SDL_LockTexture(fireTex_, nullptr, &locked, &pitch) != 0) return;
+    const auto maskAt = [&](int col, int row) -> float {
+        if (col < 0 || row < 0 || col >= side || row >= side) return 0;
+        return covered[row * side + col];
+    };
+    const auto smooth = [](float lo, float hi, float value) {
+        const float t = std::clamp((value - lo) / (hi - lo), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    };
+    const bool incendiary = weapon == WeaponId::GrenadeIncendiary;
+    const float heat = std::clamp(life / (incendiary ? Tuning::IncendiaryLife : Tuning::FireLife), 0.0f, 1.0f);
+    const float sampleStep = 2 * bound / textureSide;
+    for (int v = 0; v < textureSide; ++v) {
+        auto* output = static_cast<Uint8*>(locked) + v * pitch;
+        const float worldY = y - bound + (v + .5f) * sampleStep;
+        const float gy = (worldY - y) / gridStep + extent;
+        const int row = static_cast<int>(std::floor(gy));
+        const float fy = gy - row;
+        for (int u = 0; u < textureSide; ++u, output += 4) {
+            const float worldX = x - bound + (u + .5f) * sampleStep;
+            const float gx = (worldX - x) / gridStep + extent;
+            const int col = static_cast<int>(std::floor(gx));
+            const float fx = gx - col;
+            output[0] = output[1] = output[2] = output[3] = 0;
+            if (!maskAt(col + (fx >= .5f), row + (fy >= .5f))) continue;
 
-    // The footprint stays on the simulated cells while larger flames flicker above it.
-    for (int i = 0; i < static_cast<int>(patches.size()); ++i) {
-        const auto& patch = patches[i];
-        if (patch.distanceSq < 0.0f) continue;
-        auto* texture = fireTileTex_[i % fireTileTex_.size()];
-        if (!texture) continue;
-        const float phase = age * (7.0f + i % 5) + i * 2.39996f + seed * 6.28f;
-        const float pulse = .85f + .15f * std::sin(phase);
-        const float hue = .52f + .48f * patch.edge;
-        const float size = (6.0f + 5.5f * patch.edge) * zoom_;
-        const float height = size * (.68f + .68f * remaining) * pulse;
-        const float sx = (patch.point.x - cameraX_) * zoom_;
-        const float sy = (patch.point.y - cameraY_) * zoom_;
-        const SDL_FRect dst{sx - size * .5f, sy - height * .68f, size, height};
-        SDL_SetTextureColorMod(texture, 255, incendiary ? 207 : 252, incendiary ? 169 : 222);
-        SDL_SetTextureAlphaMod(texture, static_cast<Uint8>(255 * opacity * pulse * hue));
-        const float angle = static_cast<float>((i * 73) % 70 - 35);
-        MaskedCopy(texture, nullptr, dst, angle);
-        SDL_SetTextureAlphaMod(texture, 255);
-        SDL_SetTextureColorMod(texture, 255, 255, 255);
+            const float upper = maskAt(col, row) * (1 - fx) + maskAt(col + 1, row) * fx;
+            const float lower = maskAt(col, row + 1) * (1 - fx) + maskAt(col + 1, row + 1) * fx;
+            // Clip to active ground and soften only the outer edge. Neighboring burning cells
+            // have full coverage on both sides of their shared boundary.
+            const float edge = smooth(.48f, .98f, upper * (1 - fy) + lower * fy);
+            const float flow = SmokeNoise(worldX * .084f + seed * 9.0f - age * .52f,
+                                          worldY * .091f + age * .86f);
+            const float wisps = SmokeNoise(worldX * .22f + flow * 1.4f + age * .36f,
+                                           worldY * .19f - age * 1.23f);
+            const float glow = smooth(.20f, .82f, .70f * flow + .30f * wisps);
+            const float core = smooth(.44f, .82f, .56f * flow + .44f * wisps) * edge;
+            output[0] = static_cast<Uint8>(165 + 90 * glow);
+            output[1] = static_cast<Uint8>((incendiary ? 27 : 38) + 140 * glow + 60 * core);
+            output[2] = static_cast<Uint8>(9 + 47 * glow + 95 * core);
+            output[3] = static_cast<Uint8>(255 * edge * opacity * (.40f + .30f * glow + .25f * core) *
+                                           (.73f + .27f * heat));
+        }
     }
+    SDL_UnlockTexture(fireTex_);
+    SDL_RenderCopyF(renderer_, fireTex_, nullptr, &dst);
 }
 
 void CS2DRenderer::DrawFlashOverlay(Uint8 alpha) {

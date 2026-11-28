@@ -91,6 +91,7 @@ void CS2DSimulation::RespawnAllForRound(bool carryWeapons) {
     ++purchaseEpoch_;
     grenades_.clear();
     smokes_.clear();
+    smokeBlasts_.clear();
     fires_.clear();
     decoys_.clear();
     for (auto& actor : actors_) {
@@ -146,6 +147,7 @@ void CS2DSimulation::RespawnAllForRound(bool carryWeapons) {
             actor.reloadTimer = 0.0f;
             actor.deathTimer = 0.0f;
             actor.fireExposure = 0.0f;
+            actor.grenadePurchases = {};
             actor.vx = actor.vy = 0.0f;
             actor.holdingC4 = false;
             actor.plantProgress = 0.0f;
@@ -294,12 +296,14 @@ void CS2DSimulation::BotBuyLoadout(Player& bot) {
         for (WeaponId gid : order) {
             if (!WeaponDB::TeamAllowed(gid, isT)) continue;
             const WeaponDef& gd = WeaponDB::Get(gid);
-            const int limit = (gid == WeaponId::GrenadeFlash) ? 2 : 1;
+            const int limit = WeaponDB::GrenadeLimit(gid);
+            auto& purchases = bot.grenadePurchases[WeaponDB::GrenadeIndex(gid)];
             while (bot.grenadeCount < Player::MAX_GRENADES &&
                    bot.grenadeCount < maxTotal &&
-                   bot.CountGrenade(gid) < limit &&
+                   bot.CountGrenade(gid) < limit && purchases < limit &&
                    gd.price > 0 && bot.money >= gd.price) {
                 bot.grenades[bot.grenadeCount++] = gid;
+                ++purchases;
                 bot.money -= gd.price;
                 if (gid == fireGrenade) {
                     ++counters_.molotovBuys;

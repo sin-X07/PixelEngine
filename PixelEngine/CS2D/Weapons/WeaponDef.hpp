@@ -125,6 +125,16 @@ struct WeaponDef {
 
 namespace WeaponDB {
 
+inline constexpr int GrenadeLimit(WeaponId id) {
+    return id == WeaponId::GrenadeFlash ? 2 : 1;
+}
+
+inline constexpr int GrenadeIndex(WeaponId id) {
+    return static_cast<int>(id) - static_cast<int>(WeaponId::GrenadeHE);
+}
+
+inline constexpr int GrenadeTypes = GrenadeIndex(WeaponId::GrenadeDecoy) + 1;
+
 // CS2 击杀奖励（按武器类型）
 //   步枪/手枪/机枪/手雷 = $300
 //   SMG = $600（P90 特殊：$300）

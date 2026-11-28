@@ -25,6 +25,7 @@ void MixPlayer(TickHasher& h, const CS2DGame::Player& p) {
     h.Mix(p.armor);
     h.Mix(static_cast<uint8_t>(p.helmet ? 1 : 0));
     h.Mix(p.grenadeCount);
+    for (auto purchases : p.grenadePurchases) h.Mix(purchases);
     for (int i = 0; i < CS2DGame::Player::MAX_GRENADES; ++i) {
         h.Mix(static_cast<int>(p.grenades[i]));
     }
