@@ -802,7 +802,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
                 ImGui::SetCursorScreenPos(rowPos(x, y, 4));
                 ImGui::SetNextItemWidth(fieldW);
                 int size = ctx.radarHudSize;
-                if (Controls::Field(imGuiUI_, ImGui::SliderInt("##radarSize", &size, 60, 400))) actions.setRadarHudSize(size);
+                if (Controls::Field(imGuiUI_, ImGui::SliderInt("##radarSize", &size, Tuning::MinRadarHudSize, Tuning::MaxRadarHudSize))) actions.setRadarHudSize(size);
 
                 rowLabel(x, y, 5, "地图缩放");
                 ImGui::SetCursorScreenPos(rowPos(x, y, 5));

@@ -374,7 +374,7 @@ void CS2DSimulation::UpdateBullets(float dt) {
             const float radius = actor.size;
             const float from = std::max(0.0f, projection - radius / std::max(.001f, length));
             const float to = std::min(nearest, projection + radius / std::max(.001f, length));
-            const float step = std::max(.001f, actor.size / 128 / std::max(.001f, length));
+            const float step = actor.size / (2 * BodyGeometry::Resolution) / std::max(.001f, length);
             for (float fraction = from; fraction <= to; fraction += step) {
                 const float x = prevX + dx * fraction, y = prevY + dy * fraction;
                 if (!BodyGeometry::Contains(actor.spriteKey, ActorPoseSlot(actor), actor.x, actor.y,
@@ -405,9 +405,13 @@ void CS2DSimulation::UpdateBullets(float dt) {
             if (!IsHostileTeam(bullet.ownerTeam, target.team)) continue;
 
             if (target.IsBot()) {
-                const float dx = bullet.x - target.x;
-                const float dy = bullet.y - target.y;
-                if (dx * dx + dy * dy < Tuning::BulletNearRadius * Tuning::BulletNearRadius) {
+                const float dx = bullet.x - prevX, dy = bullet.y - prevY;
+                const float lengthSq = dx * dx + dy * dy;
+                const float along = lengthSq > 0 ? std::clamp(
+                    ((target.x - prevX) * dx + (target.y - prevY) * dy) / lengthSq, 0.0f, 1.0f) : 0.0f;
+                const float offsetX = prevX + along * dx - target.x;
+                const float offsetY = prevY + along * dy - target.y;
+                if (offsetX * offsetX + offsetY * offsetY < Tuning::BulletNearRadius * Tuning::BulletNearRadius) {
                     auto& ai = AiAt(i);
                     const float spd = std::max(std::hypot(bullet.vx, bullet.vy), 1.0f);
                     ai.dodgeX = target.x - bullet.vy / spd * Tuning::BulletDodgeDistance;
@@ -1008,48 +1012,23 @@ void CS2DSimulation::ExplodeGrenade(const Grenade& g) {
     }
 }
 
-// 烟雾遮蔽程度 0..1：中心浓、边缘淡，并与「消散」同步变淡。
-// 与 SegmentBlockedBySmoke 用同一个有效半径（判定口径不变），
-// 但这里给出的是连续值，专供渲染做人物渐隐/渐显。
 float CS2DSimulation::SmokeOpacityAt(float x, float y) const {
-    if (smokes_.empty()) return 0.0f;
-    float best = 0.0f;
-    for (const auto& s : smokes_) {
-        const float radius = Tuning::SmokeEffectiveRadius(s.radius, s.age, s.expandTime, s.life);
-        if (radius <= 0.5f) continue;
-        const float d = std::hypot(x - s.x, y - s.y);
-        if (d >= radius) continue;
-        // 径向衰减：内侧 62% 视为「浓烟」，之后平滑收到边缘 0。
-        const float t = std::clamp((d / radius - 0.62f) / 0.38f, 0.0f, 1.0f);
-        const float radial = 1.0f - t * t * (3.0f - 2.0f * t);
-        // 生长期 + 消散期：与 DrawSmokeCloud 的 fadeIn/fadeOut 一致，
-        // 保证「烟快没了」时人物也同步渐显。
-        const float fadeIn = std::clamp(s.age / 0.28f, 0.0f, 1.0f);
-        const float fadeOut = std::clamp(s.life / std::min(2.0f, std::max(0.1f, s.maxLife)), 0.0f, 1.0f);
-        best = std::max(best, radial * fadeIn * fadeOut);
-    }
-    return std::clamp(best, 0.0f, 1.0f);
+    return 1.0f - SmokeTransmission(x, y, x, y);
 }
 
-// 线段是否被任一烟雾云遮挡（用于视野判定）
-bool CS2DSimulation::SegmentBlockedBySmoke(float x1, float y1, float x2, float y2) const {
-    if (smokes_.empty()) return false;
-
-    const float dx = x2 - x1;
-    const float dy = y2 - y1;
-    const float len2 = dx * dx + dy * dy;
-
-    for (const auto& s : smokes_) {
-        // 点到线段最短距离，与烟雾半径比较
-        float t = len2>0.0001f ? ((s.x - x1) * dx + (s.y - y1) * dy) / len2 : 0;
-        t = std::clamp(t, 0.0f, 1.0f);
-        const float px = x1 + dx * t;
-        const float py = y1 + dy * t;
-        const float ddx = s.x - px;
-        const float ddy = s.y - py;
-        if (ddx * ddx + ddy * ddy <= std::pow(Tuning::SmokeEffectiveRadius(s.radius,s.age,s.expandTime,s.life),2)) return true;
+float CS2DSimulation::SmokeTransmission(float x1, float y1, float x2, float y2) const {
+    if (smokes_.empty()) return 1.0f;
+    const SmokeField::Ray ray(x1, y1, x2, y2);
+    float transmission = 1.0f;
+    for (const auto& smoke : smokes_) {
+        transmission *= ray.Transmission(smoke.Optics());
+        if (transmission <= 0.0f) break;
     }
-    return false;
+    return transmission;
+}
+
+bool CS2DSimulation::SegmentBlockedBySmoke(float x1, float y1, float x2, float y2) const {
+    return SmokeTransmission(x1, y1, x2, y2) <= 0.0f;
 }
 
 // ============================================================================

@@ -146,11 +146,9 @@ public:
     void DrawVisionFog(float playerX, float playerY, float aimAngle);
     // 视野遮罩（多观察者并集：观战自由视角 = 存活队友视锥并集）。
     // 与单观察者版本共用同一套像素循环，逐像素取并集最大值，软边/雾色完全一致。
-    void DrawVisionFogUnion(const VisibilityQuery::Observer* observers, std::size_t count);
+    void DrawVisionFogUnion(const VisibilityQuery::Observer* observers, std::size_t count,
+                            const std::vector<SmokeField::Volume>& smoke = {});
 
-    // 烟雾云 / 闪光致盲整屏覆盖
-    void DrawSmokeCloud(float worldX, float worldY, float worldRadius,
-                        float age, float expandTime, float life, float maxLife, float seed);
     // 燃烧弹火区：地面火焰贴图（火焰全部走地图贴图逻辑，不再叠矢量火焰）
     void DrawFireCells(const std::vector<Vec2>& cells,float x,float y,float radius,float age,float life,float seed);
     void DrawFlashOverlay(Uint8 alpha);

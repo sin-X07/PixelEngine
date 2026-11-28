@@ -120,6 +120,31 @@ float VisibilityQuery::ComputeVisibilityUnion(const Observer* observers, std::si
     return best;
 }
 
+VisibilityQuery::Sight VisibilityQuery::ComputeSmokeSight(
+    const Observer* observers, std::size_t count, const std::vector<SmokeField::Volume>& smoke,
+    float targetX, float targetY) const {
+    if (smoke.empty()) {
+        const float visible = ComputeVisibilityUnion(observers, count, targetX, targetY);
+        return {visible, visible, 1.0f};
+    }
+    Sight sight;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& observer = observers[i];
+        const float geometry = ComputeVisibility(observer.x, observer.y, observer.angle, targetX, targetY);
+        sight.geometry = std::max(sight.geometry, geometry);
+        const SmokeField::Ray ray(observer.x, observer.y, targetX, targetY);
+        float transmission = 1.0f;
+        for (const auto& cloud : smoke) {
+            transmission *= ray.Transmission(cloud);
+            if (transmission <= 0.0f) break;
+        }
+        sight.smokeTransmission = std::max(sight.smokeTransmission, transmission);
+        sight.throughSmoke = std::max(sight.throughSmoke, geometry * transmission);
+        if (sight.throughSmoke >= 1.0f) break;
+    }
+    return sight;
+}
+
 // ============================================================================
 // 视口换算（原 CS2DRenderer::UpdateCamera 的两段公式，抽出来给无头仿真复用）
 // ============================================================================

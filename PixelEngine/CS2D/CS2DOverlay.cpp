@@ -293,7 +293,9 @@ std::function<void(int)> CS2DOverlay::MakeSetRadarBgAlpha() {
     return [this](int v) { radar.bgAlpha = v; };
 }
 std::function<void(int)> CS2DOverlay::MakeSetRadarHudSize() {
-    return [this](int v) { radar.hudSize = v; };
+    return [this](int v) {
+        radar.hudSize = std::clamp(v, Tuning::MinRadarHudSize, Tuning::MaxRadarHudSize);
+    };
 }
 std::function<void(float)> CS2DOverlay::MakeSetRadarMapZoom() {
     return [this](float v) { radar.mapZoom = v; };

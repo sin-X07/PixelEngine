@@ -313,7 +313,8 @@ CS2DSimulation::BodyVisibility CS2DSimulation::QueryBodyVisibility(const Player 
     const float dx=center.x-observer.x, dy=center.y-observer.y;
     const float distance=std::hypot(dx,dy);
     float cone = visibility_.ConeAngleDeg();
-    bool blind = !observer.alive || (observer.flashTimer > 0.0f);
+    const bool blind = !observer.alive || observer.flashTimer > 0.0f ||
+        SmokeOpacityAt(observer.x, observer.y) >= 1.0f;
     if (observerIsBot) {
         const auto& ai = AiAt(AiIndexOf(observer));
         cone = Tuning::VisionConeDeg * tactics_.perception[std::clamp(ai.difficulty,0,3)].angle;

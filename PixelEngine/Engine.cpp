@@ -340,6 +340,7 @@ GameUI::Actions Engine::BuildActions() {
         saveManager->MutableSettings().radarBgAlpha = v;
     };
     a.setRadarHudSize = [this](int v) {
+        v = std::clamp(v, Tuning::MinRadarHudSize, Tuning::MaxRadarHudSize);
         cs2dOverlay.radar.hudSize = v;
         saveManager->MutableSettings().radarHudSize = v;
     };

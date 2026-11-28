@@ -772,6 +772,7 @@ void CS2DRenderer::MaskedCopy(SDL_Texture *texture, const SDL_Rect *source, cons
 }
 
 void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
+    if (p.alpha == 0) return;
     // 选序列帧 sheet
     const SpriteSheetDef *sheet = nullptr;
     if (p.spriteKey == 0)
@@ -1683,68 +1684,6 @@ void CS2DRenderer::CreateSmokeTexture() {
     SDL_SetTextureScaleMode(smokeTex_, SDL_ScaleModeLinear);
 }
 
-void CS2DRenderer::DrawSmokeCloud(float worldX, float worldY, float worldRadius,
-                                  float age, float expandTime, float life,
-                                  float maxLife, float seed) {
-    if (!renderer_ || !smokeTex_) return;
-
-    const float cx = (worldX - cameraX_) * zoom_;
-    const float cy = (worldY - cameraY_) * zoom_;
-    const float p = std::clamp(age / std::max(0.08f, expandTime), 0.0f, 1.0f);
-    const float ease = 1.0f - (1.0f - p) * (1.0f - p);          // 先快后慢地扩散
-    // 视觉半径盖住判定半径之外的一圈：判定仍用原始有效半径，
-    // 这样「看得到的烟」一定覆盖「判定被挡住的区域」，不会出现判定/视觉错位。
-    const float r = Tuning::SmokeEffectiveRadius(worldRadius,age,expandTime,life) *
-                    Tuning::SmokeVisualRadiusMul * zoom_;
-    if (r < 1.5f) return;
-
-    // 出现时快速淡入，最后 2 秒淡出
-    const float fadeIn  = std::clamp(age / 0.28f, 0.0f, 1.0f);
-    const float fadeOut = std::clamp(life / std::min(2.0f, std::max(0.1f, maxLife)), 0.0f, 1.0f);
-    const float k = fadeIn * fadeOut;
-    if (k <= 0.01f) return;
-
-    auto drawPuff = [&](float ox, float oy, float scale, float rot, float alphaMul) {
-        const float size = r * 2.0f * std::min(scale,std::max(.01f,.98f-std::hypot(ox,oy)/r));
-        SDL_FRect dst = { cx + ox - size * 0.5f, cy + oy - size * 0.5f, size, size };
-        const Uint8 a = static_cast<Uint8>(std::clamp(alphaMul * k * 255.0f, 0.0f, 255.0f));
-        if (a < 3) return;
-        SDL_SetTextureAlphaMod(smokeTex_, a);
-        const SDL_FPoint center = { size * 0.5f, size * 0.5f };
-        SDL_RenderCopyExF(renderer_, smokeTex_, nullptr, &dst, rot, &center, SDL_FLIP_NONE);
-    };
-
-    // 底层：中心最大的一团
-    drawPuff(0.0f, 0.0f, 0.95f, seed * 360.0f, 0.85f);
-
-    // 体积层：围绕中心缓慢漂移的几团，制造层次和轮廓
-    constexpr int kPuffs = 12;
-    for (int i = 0; i < kPuffs; ++i) {
-        const float ang = seed * 6.2831853f + static_cast<float>(i) * 2.39996f;
-        const float wob = 0.18f + 0.22f * std::fmod(static_cast<float>(i) * 0.61f + seed * 3.0f, 1.0f);
-        const float ox = std::cos(ang) * r * wob;
-        const float oy = std::sin(ang) * r * wob * 0.82f;
-        const float scale = 0.40f + 0.22f * std::fmod(static_cast<float>(i) * 0.37f + seed, 1.0f);
-        const float rot = (seed + static_cast<float>(i) * 0.23f) * 360.0f;
-        drawPuff(ox, oy, scale, rot, 0.52f);
-    }
-
-    // 爆炸初期：从中心向外散开的一圈烟（很快消失）
-    if (age < 0.6f) {
-        const float bp = age / 0.6f;
-        const float ba = 1.0f - bp;
-        for (int i = 0; i < 7; ++i) {
-            const float ang = seed * 6.2831853f + static_cast<float>(i) * 0.8976f;
-            const float dist = r * (0.10f + 0.85f * bp);
-            const float ox = std::cos(ang) * dist;
-            const float oy = std::sin(ang) * dist * 0.85f;
-            drawPuff(ox, oy, 0.25f + 0.45f * bp, ang * 57.2958f, 0.5f * ba);
-        }
-    }
-
-    SDL_SetTextureAlphaMod(smokeTex_, 255);
-}
-
 void CS2DRenderer::EnsureFireTiles() {
     static const char* kFireTilePaths[3] = {
         "assets/cs2d/sprites/fire_tile_1.png",
@@ -1914,32 +1853,49 @@ void CS2DRenderer::DrawVisionFog(float playerX, float playerY, float aimAngle) {
     DrawVisionFogUnion(&observer, 1);
 }
 
-void CS2DRenderer::DrawVisionFogUnion(const VisibilityQuery::Observer* observers, std::size_t count) {
+void CS2DRenderer::DrawVisionFogUnion(const VisibilityQuery::Observer* observers, std::size_t count,
+                                      const std::vector<SmokeField::Volume>& smoke) {
     const Uint64 fogStart = SDL_GetPerformanceCounter();
     lastFogMs_ = 0.0f;
     if (!visionTex_ || visionPixels_.empty() || !world_ || !observers || count == 0) return;
 
-    // 契约 v1.2：雾 alpha 再乘用户设置的透明度百分比（只影响视觉，不影响可见性判定）
-    const int baseAlpha = VISION_FOG_ALPHA;
-    const float pctScale = static_cast<float>(std::clamp(fogOpacityPct_, 0, 100)) / 100.0f;
-    const Uint8 maxFogAlpha = static_cast<Uint8>(
-        std::lround(static_cast<float>(baseAlpha) * pctScale));
-
+    const float fogOpacity = EffectiveFogAlpha() / 255.0f;
     for (int y = 0; y < maskH_; ++y) {
         for (int x = 0; x < maskW_; ++x) {
             const float worldX = cameraX_ + (x + 0.5f) * VISION_MASK_SCALE / zoom_;
             const float worldY = cameraY_ + (y + 0.5f) * VISION_MASK_SCALE / zoom_;
-
-            // 与敌人剔除共用同一套几何，避免遮罩与可见性漂移。
-            // 多观察者（观战自由视角）取并集最大值：任一队友看得见即点亮。
-            const float vis = vis_.ComputeVisibilityUnion(observers, count, worldX, worldY);
-            const Uint8 alpha = static_cast<Uint8>(std::lround((1.0f - vis) * maxFogAlpha));
-
             const size_t idx = (static_cast<size_t>(y) * maskW_ + x) * 4;
-            visionPixels_[idx]     = VISION_FOG_R;
-            visionPixels_[idx + 1] = VISION_FOG_G;
-            visionPixels_[idx + 2] = VISION_FOG_B;
-            visionPixels_[idx + 3] = alpha;
+            if (smoke.empty()) {
+                const float visible = vis_.ComputeVisibilityUnion(observers, count, worldX, worldY);
+                visionPixels_[idx]     = VISION_FOG_R;
+                visionPixels_[idx + 1] = VISION_FOG_G;
+                visionPixels_[idx + 2] = VISION_FOG_B;
+                visionPixels_[idx + 3] = static_cast<Uint8>(std::lround(255.0f * (1.0f - visible) * fogOpacity));
+                continue;
+            }
+            const auto sight = vis_.ComputeSmokeSight(observers, count, smoke, worldX, worldY);
+            float cloudClear = 1.0f;
+            for (const auto& cloud : smoke)
+                cloudClear *= 1.0f - cloud.DensityAt(worldX, worldY);
+
+            // The ray already includes the density at its destination. Allocate
+            // that part to cloud color and use the remaining occlusion as shadow.
+            const float transmission = std::min(sight.Transmission(), cloudClear);
+            const float fogWeight = (1.0f - sight.geometry) * fogOpacity * transmission;
+            const float shadowWeight = cloudClear - transmission;
+            const float cloudWeight = 1.0f - cloudClear;
+            const float opacity = fogWeight + shadowWeight + cloudWeight;
+            const float cloudGray = cloudWeight > 0.0f
+                ? 142.0f + 24.0f * SmokeNoise(worldX * .065f, worldY * .065f) : 0.0f;
+            const auto channel = [&](float fog, float shadow, float cloud) -> Uint8 {
+                if (opacity <= 0.0f) return 0;
+                return static_cast<Uint8>(std::lround((fog * fogWeight + shadow * shadowWeight +
+                                                       cloud * cloudWeight) / opacity));
+            };
+            visionPixels_[idx]     = channel(VISION_FOG_R, 37.0f, cloudGray);
+            visionPixels_[idx + 1] = channel(VISION_FOG_G, 41.0f, cloudGray);
+            visionPixels_[idx + 2] = channel(VISION_FOG_B, 46.0f, cloudGray + 5.0f);
+            visionPixels_[idx + 3] = static_cast<Uint8>(std::lround(255.0f * opacity));
         }
     }
 

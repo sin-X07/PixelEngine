@@ -565,6 +565,10 @@ public:
         float age = 0.0f;
         float expandTime = 1.6f;
         float seed = 0.0f;
+
+        SmokeField::Volume Optics() const {
+            return SmokeField::MakeVolume(x, y, radius, age, expandTime, life);
+        }
     };
 
     struct KillFeedEntry {
@@ -717,6 +721,7 @@ public:
     const std::vector<Grenade>& GetGrenades() const { return grenades_; }
     const std::vector<SmokeCloud>& GetSmokes() const { return smokes_; }
     float SmokeOpacityAt(float x, float y) const;
+    float SmokeTransmission(float x1, float y1, float x2, float y2) const;
     const std::vector<FireZone>& GetFires() const { return fires_; }
     const std::vector<KillFeedEntry>& GetKillFeed() const { return killFeed_; }
     std::vector<ScoreRow> BuildScoreboard() const;

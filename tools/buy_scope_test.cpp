@@ -3397,26 +3397,26 @@ struct CS2DGameTestAccess {
         std::printf("\n===== PIX-36 弹速分档 =====\n");
         struct Sample { WeaponId id; float speed; const char* label; };
         const Sample samples[] = {
-            { WeaponId::AWP,          5600.0f, "sniper AWP 5600" },
-            { WeaponId::SSG08,        4800.0f, "sniper SSG08 4800" },
-            { WeaponId::SCAR20,       4800.0f, "sniper SCAR-20 4800" },
-            { WeaponId::G3SG1,        4800.0f, "sniper G3SG1 4800" },
-            { WeaponId::M4A4,         3400.0f, "rifle M4A4 3400" },
-            { WeaponId::SG553,        3300.0f, "rifle SG553 3300" },
-            { WeaponId::AK47,         3200.0f, "rifle AK-47 3200" },
-            { WeaponId::GalilAR,      3100.0f, "rifle Galil AR 3100" },
-            { WeaponId::M249,         3300.0f, "MG M249 3300" },
-            { WeaponId::Negev,        3100.0f, "MG Negev 3100" },
-            { WeaponId::MP5SD,        2500.0f, "SMG MP5-SD 2500" },
-            { WeaponId::MP9,          2400.0f, "SMG MP9 2400" },
-            { WeaponId::UMP45,        2300.0f, "SMG UMP-45 2300" },
-            { WeaponId::Deagle,       2500.0f, "pistol Desert Eagle 2500" },
-            { WeaponId::FiveSeven,    2200.0f, "pistol Five-SeveN 2200" },
-            { WeaponId::USP_S,        2100.0f, "pistol USP-S 2100" },
-            { WeaponId::Glock18,      2000.0f, "pistol Glock-18 2000" },
-            { WeaponId::Nova,         1600.0f, "shotgun Nova 1600" },
-            { WeaponId::MAG7,         1600.0f, "shotgun MAG-7 1600" },
-            { WeaponId::Zeus,         4000.0f, "Zeus unchanged at 4000" },
+            { WeaponId::AWP,          20400.0f, "sniper AWP 20400" },
+            { WeaponId::SSG08,        20000.0f, "sniper SSG08 20000" },
+            { WeaponId::SCAR20,       20000.0f, "sniper SCAR-20 20000" },
+            { WeaponId::G3SG1,        20000.0f, "sniper G3SG1 20000" },
+            { WeaponId::M4A4,         19300.0f, "rifle M4A4 19300" },
+            { WeaponId::SG553,        19250.0f, "rifle SG553 19250" },
+            { WeaponId::AK47,         19200.0f, "rifle AK-47 19200" },
+            { WeaponId::GalilAR,      19150.0f, "rifle Galil AR 19150" },
+            { WeaponId::M249,         19250.0f, "MG M249 19250" },
+            { WeaponId::Negev,        19150.0f, "MG Negev 19150" },
+            { WeaponId::MP5SD,        18850.0f, "SMG MP5-SD 18850" },
+            { WeaponId::MP9,          18800.0f, "SMG MP9 18800" },
+            { WeaponId::UMP45,        18750.0f, "SMG UMP-45 18750" },
+            { WeaponId::Deagle,       18850.0f, "pistol Desert Eagle 18850" },
+            { WeaponId::FiveSeven,    18700.0f, "pistol Five-SeveN 18700" },
+            { WeaponId::USP_S,        18650.0f, "pistol USP-S 18650" },
+            { WeaponId::Glock18,      18600.0f, "pistol Glock-18 18600" },
+            { WeaponId::Nova,         18400.0f, "shotgun Nova 18400" },
+            { WeaponId::MAG7,         18400.0f, "shotgun MAG-7 18400" },
+            { WeaponId::Zeus,         19600.0f, "Zeus 19600" },
             { WeaponId::GrenadeHE,     840.0f, "grenade physics unchanged at 840" },
         };
         for (const auto& s : samples) {
@@ -3431,22 +3431,21 @@ struct CS2DGameTestAccess {
               "PIX-36 Deagle outruns Glock-18");
         check(WeaponDB::Get(WeaponId::GalilAR).bulletSpeed > WeaponDB::Get(WeaponId::Deagle).bulletSpeed,
               "PIX-36 rifles still outrun pistols");
-        // 全表核对：所有 34 把枪的弹速都大于旧值上限（旧表最高 2200，Zeus/投掷物除外）
+        // 全表核对普通枪械和宙斯均在相同的高速区间。
         int checkedWeapons = 0;
         for (int id = static_cast<int>(WeaponId::Glock18);
              id <= static_cast<int>(WeaponId::Negev); ++id) {
             const auto& def = WeaponDB::Get(static_cast<WeaponId>(id));
-            if (def.cls == WeaponClass::Grenade || def.cls == WeaponClass::ZeusGun ||
-                def.cls == WeaponClass::Bomb || def.cls == WeaponClass::Melee)
+            if (def.cls == WeaponClass::Grenade || def.cls == WeaponClass::Bomb || def.cls == WeaponClass::Melee)
                 continue;
             ++checkedWeapons;
-            check(def.bulletSpeed >= 1600.0f,
-                  "PIX-36 every firearm got a faster bullet than the old 1200-2200 band");
+            check(def.bulletSpeed >= 18400.0f && def.bulletSpeed <= 20400.0f,
+                  "All firearms use the compressed flight-speed band");
         }
-        check(checkedWeapons == 33, "PIX-36 bullet speed table covers all 33 firearms");
+        check(checkedWeapons == 34, "Bullet speed table covers all 34 projectile weapons");
     }
 
-    // 高速命中回归：AWP 5600 px/s 打远距离目标，必须登记命中（无跨帧穿透漏检）
+    // 高速命中回归，验证子弹跨过多个瓦片仍能命中目标。
     static void TestPix36HighSpeedHit() {
         std::printf("\n===== PIX-36 高速命中 =====\n");
         CS2DGame game;
@@ -3484,7 +3483,7 @@ struct CS2DGameTestAccess {
         game.bullets_.clear();
         game.FireBullet(player.x, player.y, std::atan2(dirY, dirX),
                         WeaponDB::Get(WeaponId::AWP), 0, player.team);
-        // 按 60fps 推进：AWP 每帧约 93 px，扫掠检测必须在到达目标前登记命中
+        // 在 60Hz 下确认高速射弹仍保留飞行时间。
         int framesToHit = -1;
         for (int frame = 0; frame < 60; ++frame) {
             game.UpdateBullets(1.0f / 60.0f, nullptr);
@@ -3492,17 +3491,17 @@ struct CS2DGameTestAccess {
             if (game.bullets_.empty()) break;
         }
         check(Bot(game, 0).health < 100000,
-              "PIX-36 AWP 5600 px/s hits a distant target without tunneling");
-        check(framesToHit > 0 && framesToHit <= 30,
-              "PIX-36 AWP reaches a 1600 px target within the expected sub-second flight time");
+              "AWP at 20400 px/s hits a distant target without tunneling");
+        check(framesToHit == 5,
+              "AWP reaches a 1600 px target in five 60 Hz simulation steps");
         // 弹道视觉段必须仍然存在（狙击开火不能变成「无弹道瞬移」）
         check(!game.GetBulletVisuals().empty(), "PIX-36 fast bullets still emit a tracer segment");
 
-        // 各档位速度对比：同一帧内 AWP 走过的距离远大于手枪
+        // AWP 的单帧位移仍略长于手枪。
         const float awpStep = WeaponDB::Get(WeaponId::AWP).bulletSpeed / 60.0f;
         const float pistolStep = WeaponDB::Get(WeaponId::Glock18).bulletSpeed / 60.0f;
-        check(awpStep > pistolStep * 2.0f,
-              "PIX-36 AWP step distance is more than twice the pistol per frame");
+        check(awpStep > pistolStep && awpStep < pistolStep * 1.12f,
+              "AWP gains under 12 percent on Glock each step");
         // 实机模拟验证：单帧位移与表值一致（防表值填对但发射用了别的字段）
         CS2DGame stepGame;
         stepGame.SetMatchMode(MatchMode::DeathMatch);
@@ -4585,8 +4584,6 @@ struct CS2DGameTestAccess {
     // 6) 烟雾：视觉范围盖住判定范围，且人物进出烟雾渐隐/渐显
     static void TestPix37SmokeCoverageAndFade() {
         std::printf("\n===== PIX-37 烟雾范围与人物渐隐 =====\n");
-        check(Tuning::SmokeVisualRadiusMul > 1.0f,
-              "PIX-37 smoke renders wider than its gameplay radius");
 
         CS2DGame game;
         game.SetMatchMode(MatchMode::BombDefusal);
@@ -4601,28 +4598,24 @@ struct CS2DGameTestAccess {
         s.maxLife = 12.0f;
         game.smokes_.push_back(s);
 
-        const float gameplayR = Tuning::SmokeEffectiveRadius(s.radius, s.age, s.expandTime, s.life);
-        const float visualR = gameplayR * Tuning::SmokeVisualRadiusMul;
-        // 判定半径处一定是 1（完全遮挡）
-        check(game.SmokeOpacityAt(400.0f, 400.0f) > 0.95f,
-              "PIX-37 the smoke centre is fully opaque to actors");
-        // 视觉半径（> 判定半径）内仍有可见遮蔽，视觉与判定不再错位
-        std::printf("[PIX-37] smoke gameplayR=%.1f visualR=%.1f\n", gameplayR, visualR);
-        check(visualR > gameplayR, "PIX-37 visual radius exceeds the gameplay radius");
-        // 判定半径 ↔ 视觉半径之间这一圈：必须仍有遮蔽（旧实现的空洞就在这里）
-        check(game.SmokeOpacityAt(400.0f + gameplayR * 0.99f, 400.0f) > 0.0f,
-              "PIX-37 opacity is still non-zero just inside the gameplay radius");
-        check(game.SmokeOpacityAt(400.0f + gameplayR, 400.0f) >= 0.0f,
-              "PIX-37 opacity is defined across the gameplay radius boundary");
-        // 视觉半径之外完全不受影响
-        check(game.SmokeOpacityAt(400.0f + visualR + 10.0f, 400.0f) == 0.0f,
-              "PIX-37 outside the visual radius the smoke has no effect");
-        // 径向衰减：中心比边缘更浓
-        check(game.SmokeOpacityAt(400.0f, 400.0f) >
-              game.SmokeOpacityAt(400.0f + gameplayR * 0.9f, 400.0f),
-              "PIX-37 smoke opacity falls off toward the edge");
+        const float radius = Tuning::SmokeEffectiveRadius(s.radius, s.age, s.expandTime, s.life);
+        const float innerRim = game.SmokeOpacityAt(400.0f + radius * .75f, 400.0f);
+        const float outerRim = game.SmokeOpacityAt(400.0f + radius * .90f, 400.0f);
+        check(game.SmokeOpacityAt(400, 400) == 1.0f &&
+              innerRim < 1.0f && innerRim > outerRim && outerRim > 0.0f &&
+              game.SmokeOpacityAt(400.0f + radius, 400.0f) == 0.0f,
+              "Smoke density decreases smoothly from a fully opaque core to the shared edge");
 
-        // 消散时整体变淡（人物同步渐显）
+        const float clearRay = game.SmokeTransmission(170, 400 + radius, 620, 400 + radius);
+        const float rimRay = game.SmokeTransmission(170, 400 + radius * .9f, 620, 400 + radius * .9f);
+        check(game.SmokeTransmission(170, 400, 620, 400) == 0.0f &&
+              game.SmokeTransmission(400, 400, 620, 400) == 0.0f &&
+              game.SmokeTransmission(400, 400, 400, 400) == 0.0f,
+              "The dense core blocks both observers behind it and observers standing inside");
+        check(clearRay == 1.0f && rimRay > 0.0f && rimRay < clearRay &&
+              std::abs(rimRay - (1.0f - outerRim)) < .001f,
+              "Grazing rays use the same gradient as the cloud density");
+
         const float dense = game.SmokeOpacityAt(400.0f, 400.0f);
         game.smokes_[0].life = 0.35f;   // 进入 fadeOut 窗口
         const float fading = game.SmokeOpacityAt(400.0f, 400.0f);
@@ -4772,22 +4765,21 @@ struct CS2DGameTestAccess {
         mate.spriteKey = 1;
         AddBot(game, mate);
 
-        // 无烟：alpha 满
-        const auto clear = game.MakeActorDrawParams(Bot(game, 0), &game.actors_[0]);
-        check(clear.alpha == 255, "PIX-38 without smoke the actor is fully opaque");
+        const auto actorTransmission = [&] {
+            const auto& actor = Bot(game, 0);
+            return 1.0f - game.SmokeOpacityAt(actor.x, actor.y);
+        };
+        check(actorTransmission() == 1.0f, "Without smoke the actor is fully opaque");
 
-        // 中心浓烟：alpha 显著下降，但不需要靠可见性过滤
+        // 浓烟芯完全遮挡角色，边缘按浓度渐隐。
         CS2DGame::SmokeCloud s;
         s.x = 400.0f; s.y = 400.0f;
         s.radius = Tuning::SmokeRadius;
         s.age = 3.0f; s.expandTime = 1.6f;
         s.life = 12.0f; s.maxLife = 12.0f;
         game.smokes_.push_back(s);
-        const auto inSmoke = game.MakeActorDrawParams(Bot(game, 0), &game.actors_[0]);
-        check(inSmoke.alpha < clear.alpha,
-              "PIX-38 a smoked actor gets a reduced alpha instead of disappearing");
-        check(inSmoke.alpha > 0,
-              "PIX-38 the smoked actor keeps a faint silhouette (never fully transparent)");
+        const float inSmoke = actorTransmission();
+        check(inSmoke == 0.0f, "An actor in the dense smoke core becomes fully hidden");
 
         // 同一位置：可见性判定不再把角色整块剔掉（烟雾只走 alpha）
         // 直接验证几何：烟雾遮挡为真，但 SmokeOpacityAt 给出的是连续值
@@ -4797,23 +4789,19 @@ struct CS2DGameTestAccess {
         check(opacity > 0.5f, "PIX-38 the smoke opacity at the centre is strong");
 
         // 边缘比中心可见度更高（渐隐随稀疏程度变化）
-        const float edgeAlpha =
-            [&] {
-                Bot(game, 0).x = 400.0f + Tuning::SmokeEffectiveRadius(s.radius, s.age, s.expandTime, s.life) * 0.95f;
-                return game.MakeActorDrawParams(Bot(game, 0), &game.actors_[0]).alpha;
-            }();
-        check(edgeAlpha > inSmoke.alpha,
+        Bot(game, 0).x = 400.0f + Tuning::SmokeEffectiveRadius(s.radius, s.age, s.expandTime, s.life) * 0.95f;
+        const float edgeAlpha = actorTransmission();
+        check(edgeAlpha > inSmoke && edgeAlpha < 1.0f,
               "PIX-38 the smoke edge keeps the actor more visible than the centre");
 
         // 烟散：alpha 回升（渐显）
         Bot(game, 0).x = 400.0f;
         game.smokes_[0].life = 0.03f;
-        const auto dispersing = game.MakeActorDrawParams(Bot(game, 0), &game.actors_[0]);
-        check(dispersing.alpha > inSmoke.alpha,
+        check(actorTransmission() > inSmoke,
               "PIX-38 the actor becomes visible again as the smoke dissipates");
 
         game.smokes_.clear();
-        check(game.MakeActorDrawParams(Bot(game, 0), &game.actors_[0]).alpha == 255,
+        check(actorTransmission() == 1.0f,
               "PIX-38 clearing the smoke restores full opacity");
     }
 
@@ -4876,6 +4864,69 @@ struct CS2DGameTestAccess {
     //    实现放在 SpriteAssetReview（它是 CS2DRenderer 的友元，能读到 perimeter 成员）。
     static void TestPix38RadarPerimeterStub() {}
 
+    static void TestSmokeSightRender() {
+        constexpr int width = 640, height = 480;
+        SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
+        SDL_Renderer* output = surface ? SDL_CreateSoftwareRenderer(surface) : nullptr;
+        check(output != nullptr, "Smoke sight software renderer initializes");
+        if (!output) {
+            SDL_FreeSurface(surface);
+            return;
+        }
+        {
+            CS2DWorld world;
+            CS2DMapData map;
+            map.mapWidth = map.mapHeight = 120;
+            map.tileWidth = map.tileHeight = 8;
+            world.Build(map);
+            CS2DRenderer renderer;
+            renderer.Initialize(output, "assets/cs2d/maps", width, height);
+            renderer.SetWorld(&world);
+            renderer.SetFogOpacityPct(0);
+            renderer.SetPreviewCamera(350, 350, 1.0f, false);
+            const std::vector<SmokeField::Volume> smoke{
+                SmokeField::MakeVolume(350, 350, 70, 2, 1.6f, 10)};
+            const auto draw = [&](const VisibilityQuery::Observer& observer, Uint8 ground) {
+                SDL_SetRenderDrawColor(output, ground, ground, ground, 255);
+                SDL_RenderClear(output);
+                renderer.DrawVisionFogUnion(&observer, 1, smoke);
+                SDL_RenderPresent(output);
+            };
+            const auto red = [&](int x, int y) {
+                const int px = x - static_cast<int>(renderer.GetCameraX());
+                const int py = y - static_cast<int>(renderer.GetCameraY());
+                return static_cast<const Uint8*>(surface->pixels)[py * surface->pitch + 4 * px];
+            };
+            draw({150, 350, 0}, 218);
+            const int shadow = red(550, 350);
+            const int cloud = red(350, 350);
+            draw({150, 410, 0}, 218);
+            const int rimShadow = red(550, 410);
+            draw({150, 430, 0}, 218);
+            const int clear = red(550, 430);
+            check(shadow < 60 && shadow + 20 < rimShadow && rimShadow + 20 < clear && clear == 218,
+                  "The rendered smoke shadow is solid through the core and fades across the rim");
+
+            draw({350, 350, 0}, 218);
+            const int ahead = red(550, 350), behind = red(150, 350);
+            draw({350, 350, 0}, 89);
+            check(ahead == shadow && behind == shadow && red(550, 350) == ahead &&
+                  red(150, 350) == behind && red(350, 350) == cloud,
+                  "The smoke core hides ground in all directions even at zero regular fog");
+
+            VisibilityQuery query;
+            query.SetWorld(&world);
+            query.SetVisionRadius(600);
+            const VisibilityQuery::Observer observers[]{{150, 350, 0}, {590, 350, Tuning::Pi}};
+            const auto one = query.ComputeSmokeSight(observers, 1, smoke, 550, 350);
+            const auto both = query.ComputeSmokeSight(observers, 2, smoke, 550, 350);
+            check(one.geometry > 0 && one.throughSmoke == 0 && both.throughSmoke > 0,
+                  "Spectators keep an unobstructed teammate's view when another view crosses smoke");
+        }
+        SDL_DestroyRenderer(output);
+        SDL_FreeSurface(surface);
+    }
+
     static void TestTeammateFog() {
         constexpr int width = 512, height = 384;
         SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
@@ -4933,9 +4984,26 @@ struct CS2DGameTestAccess {
             const int fogOff = centerBrightness(false, 0);
             ally.controller = ControllerKind::Empty;
             const int background = centerBrightness(false, 100);
-            check(fogged > visible + 5 && fogged < background - 5,
+            check(fogged > visible + 35 && fogged < background - 5,
                   "An ally outside the vision cone looks fogged and stays visible");
             check(fogOff == visible, "Turning off fog draws the ally at full opacity");
+
+            CS2DGame::SmokeCloud cloud;
+            cloud.x = 335; cloud.y = 300; cloud.radius = 22; cloud.age = 3;
+            game.smokes_.push_back(cloud);
+            ally.controller = ControllerKind::Bot;
+            const int hiddenAlly = centerBrightness(true, 0);
+            ally.controller = ControllerKind::Empty;
+            const int shadow = centerBrightness(true, 0);
+            check(hiddenAlly == shadow,
+                  "An ally behind dense smoke leaves no silhouette even with the regular fog off");
+
+            game.smokes_.front().y = 319;
+            const int rimBackground = centerBrightness(true, 0);
+            ally.controller = ControllerKind::Bot;
+            const int rimAlly = centerBrightness(true, 0);
+            check(std::abs(rimAlly - rimBackground) > 3,
+                  "An ally gradually returns through the thinner smoke rim");
         }
         SDL_DestroyRenderer(output);
         SDL_FreeSurface(surface);
@@ -5417,13 +5485,13 @@ static void TestPix34Input() {
           "round2 legacy handedness migrates into independent mouse bindings");
     check(migrated.GetSettings().radarHudSize == Tuning::DefaultRadarHudSize,
           "A legacy radar at the old default upgrades to the larger size");
-    migrated.MutableSettings().radarHudSize = 120;
+    migrated.MutableSettings().radarHudSize = 200;
     migrated.Save();
     SaveManager migratedAgain;
     migratedAgain.Load();
     check(migratedAgain.GetSettings().bindings.keys == legacyBindings.keys,
           "round2 migrated named bindings remain stable after another restart");
-    check(migratedAgain.GetSettings().radarHudSize == 120,
+    check(migratedAgain.GetSettings().radarHudSize == Tuning::MinRadarHudSize,
           "An explicitly saved small radar stays small after migration");
     legacy.SetInt("radar", "hud_size", 210);
     legacy.Save(savePath.string());
@@ -5431,6 +5499,17 @@ static void TestPix34Input() {
     customLegacy.Load();
     check(customLegacy.GetSettings().radarHudSize == 210,
           "A legacy radar with a custom size retains that size");
+    legacy.SetInt("radar", "hud_size", 160);
+    legacy.SetInt("radar", "hud_size_version", 1);
+    legacy.Save(savePath.string());
+    customLegacy.Load();
+    check(customLegacy.GetSettings().radarHudSize == Tuning::DefaultRadarHudSize,
+          "The previous release's default radar migrates to 300");
+    legacy.SetInt("radar", "hud_size", 900);
+    legacy.Save(savePath.string());
+    customLegacy.Load();
+    check(customLegacy.GetSettings().radarHudSize == Tuning::MaxRadarHudSize,
+          "A stored radar size above 500 is clamped");
     PathUtils::SetBaseDir(previous);
 }
 
@@ -6110,7 +6189,13 @@ struct EngineTestAccess {
             actions.setFogOpacity(20);actions.setScopeSensitivity(.5f);
             actions.resetSettingsSection(GameUI::SettingsSection::VisionScope);
             check(settings.fogOpacityPct==100 && settings.scopeSensitivity==1,"experience vision reset applies default values");
-            actions.setRadarHudSize(300);actions.resetSettingsSection(GameUI::SettingsSection::Radar);
+            actions.setRadarHudSize(100);
+            check(engine.cs2dOverlay.radar.hudSize == Tuning::MinRadarHudSize,
+                  "Radar action clamps to 200");
+            actions.setRadarHudSize(800);
+            check(engine.cs2dOverlay.radar.hudSize == Tuning::MaxRadarHudSize,
+                  "Radar action clamps to 500");
+            actions.resetSettingsSection(GameUI::SettingsSection::Radar);
             check(settings.radarHudSize==Tuning::DefaultRadarHudSize &&
                   engine.cs2dOverlay.radar.hudSize==Tuning::DefaultRadarHudSize,
                   "experience radar reset updates the active overlay");
@@ -6589,6 +6674,11 @@ int main(int argc,char** argv) {
     if (argc > 1 && std::string(argv[1]) == "--gameplay-polish") {
         CS2DGameTestAccess::TestPix35();
         CS2DGameTestAccess::TestSaveGunSpacing();
+        CS2DGameTestAccess::TestPix37SmokeCoverageAndFade();
+        CS2DGameTestAccess::TestPix38SmokeActorAlpha();
+        CS2DGameTestAccess::TestPix36BulletSpeeds();
+        CS2DGameTestAccess::TestPix36HighSpeedHit();
+        CS2DGameTestAccess::TestSmokeSightRender();
         CS2DGameTestAccess::TestTeammateFog();
         CS2DGameTestAccess::TestPix38ShowcaseSpread();
         CS2DGameTestAccess::TestPix36Footsteps();
@@ -6713,6 +6803,7 @@ int main(int argc,char** argv) {
         CS2DGameTestAccess::TestPix37VisualEvidence();
     CS2DGameTestAccess::TestPix37NoWalkBob();
     CS2DGameTestAccess::TestPix37SmokeCoverageAndFade();
+    CS2DGameTestAccess::TestSmokeSightRender();
     CS2DGameTestAccess::TestPix38OutlineNoBob();
     CS2DGameTestAccess::TestPix38SmokeActorAlpha();
     CS2DGameTestAccess::TestPix38FireTileSmaller();

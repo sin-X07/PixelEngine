@@ -28,10 +28,6 @@ constexpr float ScopeMoveMul = 0.6f;
 constexpr float PlayerSize = 14.0f;
 constexpr float ActorTerrainRadius = 2.0f; // 地形阻挡使用较小的脚底占位。
 constexpr float SmokeRadius = 140.0f;
-// 烟雾视觉半径相对判定半径的倍率：判定用的有效半径不变，
-// 但渲染要盖住「看起来有烟」的全部区域，否则会出现
-// 「人物明明在烟里却完全没被遮」的判定/视觉错位。
-constexpr float SmokeVisualRadiusMul = 1.32f;
 constexpr float PlayerAcceleration = 1200.0f;
 constexpr float PlayerStopSpeed = 2.0f;
 constexpr float BulletHitPadding = 4.0f;
@@ -74,7 +70,9 @@ constexpr float RecoilRifle = 0.6f, RecoilSniper = 2.5f, RecoilSmg = 0.35f;
 constexpr float RecoverRifle = 6.0f, RecoverSniper = 4.0f, RecoverSmg = 8.0f;
 constexpr float BloomSniper = 10.0f, BloomSmg = 24.0f;
 constexpr float DegreesToRadians = 3.14159265f / 180.0f;
-constexpr int DefaultRadarHudSize = 160;
+constexpr int MinRadarHudSize = 200;
+constexpr int MaxRadarHudSize = 500;
+constexpr int DefaultRadarHudSize = 300;
 constexpr float RadarFadeStart = 4.0f, RadarFadeEnd = 6.0f;
 constexpr float NadeThrowSpeedMin = 360.0f, NadeThrowSpeedMax = 920.0f;
 constexpr float NadeFriction = 2.0f;
