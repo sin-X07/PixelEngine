@@ -12,7 +12,8 @@
 
 namespace Tuning {
 inline float FireEffectiveRadius(float radius, float age, float life) {
-    return radius * std::clamp(age / .3f, 0.0f, 1.0f) * std::clamp(life, 0.0f, 1.0f);
+    const float spread = std::clamp(age / .85f, 0.0f, 1.0f);
+    return radius * (.15f + .85f * spread * (2.0f - spread)) * std::clamp(life / .65f, 0.0f, 1.0f);
 }
 inline float SmokeEffectiveRadius(float radius, float age, float expandTime, float life) {
     const float p = std::clamp(age / std::max(.08f, expandTime), 0.0f, 1.0f);
@@ -85,7 +86,7 @@ constexpr float VisionSoftEdge    = 40.0f;   // 距离软边（按半径等比�
 constexpr float VisionConeDeg     = 120.0f;  // 扇形总角度
 constexpr float VisionAngleSoftDeg= 14.0f;   // 角度软边（度）
 // ---------------- 回合 ----------------
-constexpr float BuyWindowSeconds = 15.0f;   // 开局可购买时间（秒，自回合开始计）
+constexpr float BuyWindowSeconds = 35.0f;   // 开局可购买时间（秒，自回合开始计）
 
 // ---------------- 移动 ----------------
 constexpr float PlayerBaseSpeed    = 120.0f;  // 玩家基础移速（再乘武器倍率）
@@ -139,10 +140,15 @@ constexpr float DefuseForceWindow = 12.0f;   // P0-3：强制拆包窗口（秒�
 constexpr float NadeBlastFxTime  = 0.35f;   // 爆炸特效持续
 
 // 燃烧弹 / 燃烧瓶：落地后形成一片持续燃烧的火区
-constexpr float FireRadius       = 60.0f;   // 火区半径（世界单位）
-constexpr float FireLife         = 7.0f;    // 燃烧持续时间（秒）
-constexpr float FireTickInterval = 0.25f;   // 伤害结算间隔
-constexpr int   FireTickDamage   = 3;       // 每次结算伤害（约 12 HP/s）
+constexpr float FireRadius = 60.0f;
+constexpr float IncendiaryRadius = 44.0f;
+constexpr float FireLife = 7.0f;
+constexpr float IncendiaryLife = 5.5f;
+constexpr float FireCellSize = 4.0f;
+constexpr float FireTickInterval = .20f;
+constexpr int FireMinTickDamage = 2;
+constexpr int FireMaxTickDamage = 8;
+constexpr float SmokeExtinguishDensity = .03f;
 // 闪光弹：致盲时长随距离衰减（贴脸最长、边缘很短）
 constexpr float FlashRadius      = 520.0f;  // 有效半径（超出完全不闪）
 constexpr float FlashMaxBlind    = 3.2f;    // 正中心致盲秒数

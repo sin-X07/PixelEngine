@@ -245,6 +245,8 @@ public:
             Team killerTeam = Team::None, victimTeam = Team::None;
             float life = 4;
             bool personal = false;
+            std::string weaponName;
+            bool headshot = false;
         };
         std::vector<KillView> killFeed;
         struct EquipmentView {

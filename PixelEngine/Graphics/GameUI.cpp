@@ -3159,36 +3159,74 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
 
     {
         float nextKillY = UI(100);
-        const float w = UI(344), x = vpW - w - UI(24);
-        for (const auto &entry : ctx.killFeed) {
-            const float targetY = nextKillY;
-            auto *storage = ImGui::GetStateStorage();
+        const float right = vpW - UI(24);
+        const float padding = UI(9), gap = UI(6), height = UI(30);
+        const float fontSize = UI(15);
+        auto* font = imGuiUI ? imGuiUI->GetFont(15) : nullptr;
+        if (!font) font = ImGui::GetFont();
+        const auto textWidth = [&](const std::string& text) {
+            return std::ceil(font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text.c_str()).x);
+        };
+        for (const auto& entry : ctx.killFeed) {
+            const float yTarget = nextKillY;
+            auto* storage = ImGui::GetStateStorage();
             const ImGuiID key = ImGui::GetID(("kill-" + std::to_string(entry.id)).c_str());
-            const float animatedY = storage->GetFloat(key, targetY - UI(8));
-            const float rowY =
-                animatedY + (targetY - animatedY) * (1 - std::exp(-ImGui::GetIO().DeltaTime * 20));
-            storage->SetFloat(key, rowY);
-            const float y = rowY;
-            const int alpha =
-                static_cast<int>(255 * std::min(std::clamp(entry.life / .65f, 0.0f, 1.0f),
-                                                std::clamp((4 - entry.life) / .12f, 0.0f, 1.0f)));
-            Palette::DrawGlassPanel(fg, ImVec2(x, y), ImVec2(x + w, y + UI(34)), Palette::GlassTint(IM_COL32(15, 19, 25, alpha * 3 / 4)),
-                              UI(5), alpha / 255.0f);
-            fg->AddRect(ImVec2(x, y), ImVec2(x + w, y + UI(34)),
-                        entry.personal ? IM_COL32(177, 199, 213, alpha * 2 / 3)
-                                       : IM_COL32(255, 255, 255, alpha / 12),
-                        UI(5));
-            auto name = [&](const std::string &text, Team team, float tx) {
-                const auto c = GetTeamVisualStyle(team).accent;
-                fg->PushClipRect(ImVec2(tx, y), ImVec2(tx + UI(115), y + UI(34)), true);
-                DrawImGuiText(imGuiUI, FitHudText(imGuiUI, text, UI(108), 15).c_str(), tx, y + UI(9), c.r,
-                              c.g, c.b, alpha, 15);
-                fg->PopClipRect();
+            const float oldY = storage->GetFloat(key, yTarget - UI(8));
+            const float y = oldY + (yTarget - oldY) * (1 - std::exp(-ImGui::GetIO().DeltaTime * 20));
+            storage->SetFloat(key, y);
+            nextKillY = yTarget + height + UI(5);
+            const int alpha = static_cast<int>(255 * std::min(
+                std::clamp(entry.life / .65f, 0.0f, 1.0f),
+                std::clamp((4.0f - entry.life) / .12f, 0.0f, 1.0f)));
+
+            auto* icon = weaponIconCache_ ? weaponIconCache_->GetHud(entry.icon) : nullptr;
+            int sourceW = 0, sourceH = 0;
+            if (icon && SDL_QueryTexture(icon, nullptr, nullptr, &sourceW, &sourceH) != 0) icon = nullptr;
+            const float iconW = icon && sourceH > 0 ? std::min(UI(52), UI(17) * sourceW / sourceH) : 0.0f;
+            const float iconH = iconW > 0 ? iconW * sourceH / sourceW : 0.0f;
+            const float badge = entry.headshot ? UI(15) : 0.0f;
+            const float fixed = 2 * padding + 2 * gap + textWidth(entry.weaponName) +
+                                (iconW > 0 ? iconW + gap : 0.0f) + (badge > 0 ? badge + gap : 0.0f);
+            std::string killer = entry.killer, victim = entry.victim;
+            const float nameSpace = std::max(0.0f, vpW - UI(48) - fixed);
+            if (textWidth(killer) + textWidth(victim) > nameSpace) {
+                const float killerSpace = std::max(nameSpace * .5f, nameSpace - textWidth(victim));
+                killer = FitHudText(imGuiUI, killer, killerSpace, 15);
+                victim = FitHudText(imGuiUI, victim, std::max(0.0f, nameSpace - textWidth(killer)), 15);
+            }
+            const float width = fixed + textWidth(killer) + textWidth(victim);
+            const float x = right - width;
+            fg->AddRectFilled(ImVec2(x, y), ImVec2(right, y + height),
+                              IM_COL32(14, 19, 24, alpha * 3 / 4), UI(5));
+            if (entry.personal)
+                fg->AddRect(ImVec2(x, y), ImVec2(right, y + height),
+                            IM_COL32(177, 199, 213, alpha * 2 / 3), UI(5));
+
+            float cursor = x + padding;
+            const float textY = y + (height - fontSize) * .5f;
+            const auto drawText = [&](const std::string& text, SDL_Color color) {
+                fg->AddText(font, fontSize, ImVec2(cursor, textY),
+                            IM_COL32(color.r, color.g, color.b, alpha), text.c_str());
+                cursor += textWidth(text) + gap;
             };
-            name(entry.killer, entry.killerTeam, x + UI(12));
-            weaponImage(entry.icon, x + UI(132), y + UI(5), UI(76), UI(24), alpha);
-            name(entry.victim, entry.victimTeam, x + UI(222));
-            nextKillY = targetY + UI(40);
+            drawText(killer, GetTeamVisualStyle(entry.killerTeam).accent);
+            if (iconW > 0) {
+                const float iconY = y + (height - iconH) * .5f;
+                fg->AddImage((ImTextureID)icon, ImVec2(cursor, iconY),
+                             ImVec2(cursor + iconW, iconY + iconH), ImVec2(0, 0), ImVec2(1, 1),
+                             IM_COL32(255, 255, 255, alpha));
+                cursor += iconW + gap;
+            }
+            drawText(entry.weaponName, SDL_Color{218, 226, 232, 255});
+            if (badge > 0) {
+                const ImVec2 center(cursor + badge * .5f, y + height * .5f);
+                const ImU32 gold = IM_COL32(255, 198, 99, alpha);
+                fg->AddCircle(center, UI(4.5f), gold, 16, UI(1.2f));
+                fg->AddLine(ImVec2(center.x - UI(7), center.y), ImVec2(center.x + UI(7), center.y), gold, UI(1.1f));
+                fg->AddLine(ImVec2(center.x, center.y - UI(7)), ImVec2(center.x, center.y + UI(7)), gold, UI(1.1f));
+                cursor += badge + gap;
+            }
+            drawText(victim, GetTeamVisualStyle(entry.victimTeam).accent);
         }
     }
 

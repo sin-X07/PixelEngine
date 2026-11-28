@@ -108,6 +108,7 @@ public:
         float plantProgress = 0.0f;
         bool holdingC4 = false;
         float flashTimer = 0.0f;
+        float fireExposure = 0.0f;
         float flashPeak = 0.0f;
         float footstepStride = 0.0f;
         float footstepLastX = 0.0f;
@@ -556,8 +557,8 @@ public:
         int cellExtent = 0;
         std::uint64_t terrainRevision = 0;
         float radius = Tuning::FireRadius;
-        float life = 7.0f;
-        float maxLife = 7.0f;
+        float life = Tuning::FireLife;
+        float maxLife = Tuning::FireLife;
         float age = 0.0f;
         float seed = 0.0f;
     };
@@ -587,6 +588,7 @@ public:
         Team killerTeam = Team::None, victimTeam = Team::None;
         WeaponId weapon = WeaponId::None;
         bool personal = false;
+        bool headshot = false;
     };
 
     struct ScoreRow {
@@ -1049,7 +1051,6 @@ protected:
     std::vector<SmokeCloud> smokes_;
     std::vector<FireZone>   fires_;
     std::vector<Decoy> decoys_;
-    float fireTickTimer_ = 0.0f;
 
     struct BlastFx {
         float x = 0.0f, y = 0.0f;
@@ -1306,6 +1307,8 @@ protected:
     bool PlanGrenadeThrow(const Player& bot, float tx, float ty, float& outAngle) const;
     float ExpectedBlastDamage(float x, float y, const Player& target) const;
     void RebuildFireCells(FireZone& fire) const;
+    bool SmokeExtinguishesFire(const SmokeCloud& smoke, const FireZone& fire) const;
+    void ExtinguishFiresInSmoke();
     bool FireContains(const FireZone& fire, float x, float y) const;
     Player* DamageOwner(ActorId id) { return FindActor(id); }
     void ExplodeGrenade(const Grenade& g);
@@ -1345,5 +1348,6 @@ protected:
     void DetonateBomb();
     void OnCombatantKilled(Player& victim,
                            Player* killer = nullptr, WeaponId weapon = WeaponId::None,
-                           std::uint64_t equipmentId = 0, std::optional<Vec2> sourcePosition = std::nullopt);
+                           std::uint64_t equipmentId = 0, std::optional<Vec2> sourcePosition = std::nullopt,
+                           bool headshot = false);
 };

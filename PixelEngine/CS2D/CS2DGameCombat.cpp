@@ -473,7 +473,7 @@ void CS2DSimulation::UpdateBullets(float dt) {
             }
 
             if (killed) {
-                OnCombatantKilled(target, bulletOwner, bullet.weapon, bullet.equipmentId, bullet.sourcePosition);
+                OnCombatantKilled(target, bulletOwner, bullet.weapon, bullet.equipmentId, bullet.sourcePosition, headshot);
             }
             {
                 SimEvent hit{};
@@ -695,6 +695,12 @@ void CS2DSimulation::UpdateGrenades(float dt) {
 
         if (g.type == WeaponId::GrenadeDecoy && g.fuse <= 0 && std::hypot(g.vx, g.vy) > 16)
             g.fuse = .05f;
+        // A slow grenade in this 2D simulation has reached the ground.
+        if (g.type == WeaponId::GrenadeSmoke && spinSpeed <= Tuning::NadeMinBounceSpeed &&
+            std::any_of(fires_.begin(), fires_.end(), [&](const FireZone& fire) {
+                return FireContains(fire, g.x, g.y);
+            }))
+            g.fuse = 0.0f;
         if (g.fuse <= 0.0f) {
             ExplodeGrenade(g);
             g.active = false;
@@ -723,20 +729,31 @@ void CS2DSimulation::UpdateGrenades(float dt) {
         std::remove_if(fires_.begin(), fires_.end(), [](const FireZone &f) { return f.life <= 0.0f; }),
         fires_.end());
 
-    fireTickTimer_ -= dt;
-    if (fireTickTimer_ <= 0.0f) {
-        fireTickTimer_ = Tuning::FireTickInterval;
-        for (auto &p : actors_) {
-            if (!p.IsActive() || !p.alive)
-                continue;
-            for (const auto &f : fires_) {
-                if (FireContains(f, p.x, p.y)) {
-                    counters_.fireDamage += std::min(p.health, Tuning::FireTickDamage);
-                    ++counters_.fireTicks;
-                    if (ApplyDamage(p, Tuning::FireTickDamage, 1.0f))
-                        OnCombatantKilled(p, DamageOwner(f.ownerId), f.weapon, f.equipmentId, Vec2{f.x, f.y});
-                    break;
-                }
+    ExtinguishFiresInSmoke();
+
+    const auto exposureTicks = [](float seconds) {
+        return static_cast<int>((seconds + .00001f) / Tuning::FireTickInterval);
+    };
+    for (auto& actor : actors_) {
+        if (!actor.IsActive() || !actor.alive) continue;
+        const auto source = std::find_if(fires_.begin(), fires_.end(), [&](const FireZone& fire) {
+            return FireContains(fire, actor.x, actor.y);
+        });
+        if (source == fires_.end()) {
+            actor.fireExposure = 0.0f;
+            continue;
+        }
+        const int before = exposureTicks(actor.fireExposure);
+        actor.fireExposure += dt;
+        const int after = exposureTicks(actor.fireExposure);
+        for (int tick = before; tick < after; ++tick) {
+            const int damage = std::min(Tuning::FireMaxTickDamage, Tuning::FireMinTickDamage + tick);
+            counters_.fireDamage += std::min(actor.health, damage);
+            ++counters_.fireTicks;
+            if (ApplyDamage(actor, damage, 1.0f)) {
+                OnCombatantKilled(actor, DamageOwner(source->ownerId), source->weapon,
+                                  source->equipmentId, Vec2{source->x, source->y});
+                break;
             }
         }
     }
@@ -810,7 +827,7 @@ void CS2DSimulation::RebuildFireCells(FireZone &fire) const {
     if (!world_ || fire.terrainRevision == world_->Revision())
         return;
     fire.terrainRevision = world_->Revision();
-    constexpr float step = 4;
+    constexpr float step = Tuning::FireCellSize;
     const int extent = static_cast<int>(std::ceil(fire.radius / step)), width = extent * 2 + 1;
     fire.cellExtent = extent;
     fire.cellCoverage.assign(width * width, 0);
@@ -819,7 +836,7 @@ void CS2DSimulation::RebuildFireCells(FireZone &fire) const {
     fire.cells.clear();
     auto legal = [&](int x, int y) {
         const float px = fire.x + x * step, py = fire.y + y * step;
-        return x * x + y * y <= extent * extent &&
+        return (x * x + y * y) * step * step <= fire.radius * fire.radius &&
                !world_->CheckRectCollision(px - step * .5f, py - step * .5f, step, step);
     };
     Vec2i seed{};
@@ -857,7 +874,10 @@ void CS2DSimulation::RebuildFireCells(FireZone &fire) const {
 }
 
 bool CS2DSimulation::FireContains(const FireZone &fire, float x, float y) const {
+    if (fire.life <= 0.0f) return false;
     const float radius = Tuning::FireEffectiveRadius(fire.radius, fire.age, fire.life);
+    if (std::abs(x - fire.x) > radius + Tuning::FireCellSize ||
+        std::abs(y - fire.y) > radius + Tuning::FireCellSize) return false;
     if (!fire.cellCoverage.empty()) {
         const int gx = static_cast<int>(std::floor((x-fire.x)/4)), gy = static_cast<int>(std::floor((y-fire.y)/4));
         const int extent = fire.cellExtent, width = extent*2+1;
@@ -876,6 +896,28 @@ bool CS2DSimulation::FireContains(const FireZone &fire, float x, float y) const 
             std::abs(cell.y - y) <= 2)
             return true;
     return false;
+}
+
+bool CS2DSimulation::SmokeExtinguishesFire(const SmokeCloud& smoke, const FireZone& fire) const {
+    const float radius = Tuning::FireEffectiveRadius(fire.radius, fire.age, fire.life);
+    const float reach = smoke.radius + radius + Tuning::FireCellSize;
+    if (std::abs(smoke.x - fire.x) > reach || std::abs(smoke.y - fire.y) > reach) return false;
+    if (FireContains(fire, smoke.x, smoke.y)) return true;
+    const auto volume = smoke.Optics();
+    return std::any_of(fire.cells.begin(), fire.cells.end(), [&](Vec2 cell) {
+        const float dx = cell.x - fire.x, dy = cell.y - fire.y;
+        return dx * dx + dy * dy <= radius * radius &&
+               volume.DensityAt(cell.x, cell.y) >= Tuning::SmokeExtinguishDensity;
+    });
+}
+
+void CS2DSimulation::ExtinguishFiresInSmoke() {
+    if (smokes_.empty()) return;
+    fires_.erase(std::remove_if(fires_.begin(), fires_.end(), [&](const FireZone& fire) {
+        return std::any_of(smokes_.begin(), smokes_.end(), [&](const SmokeCloud& smoke) {
+            return SmokeExtinguishesFire(smoke, fire);
+        });
+    }), fires_.end());
 }
 
 void CS2DSimulation::ExplodeGrenade(const Grenade& g) {
@@ -951,6 +993,7 @@ void CS2DSimulation::ExplodeGrenade(const Grenade& g) {
             s.seed = std::fmod(g.x * 0.013f + g.y * 0.017f, 1.0f);
             s.life = 12.0f;
             smokes_.push_back(s);
+            ExtinguishFiresInSmoke();
             {
                 SimEvent ev{};
                 ev.type = SimEventType::GrenadeEvent;
@@ -969,16 +1012,19 @@ void CS2DSimulation::ExplodeGrenade(const Grenade& g) {
             FireZone f;
             f.x = g.x;
             f.y = g.y;
-            f.radius = Tuning::FireRadius;
-            f.life = Tuning::FireLife;
-            f.maxLife = Tuning::FireLife;
+            const bool incendiary = g.type == WeaponId::GrenadeIncendiary;
+            f.radius = incendiary ? Tuning::IncendiaryRadius : Tuning::FireRadius;
+            f.life = f.maxLife = incendiary ? Tuning::IncendiaryLife : Tuning::FireLife;
             f.age = 0.0f;
             f.seed = std::fmod(g.x * 0.011f + g.y * 0.019f, 1.0f);
             f.ownerId = g.ownerId;
             f.weapon = g.type;
             f.equipmentId = g.equipmentId;
             RebuildFireCells(f);
-            fires_.push_back(f);
+            if (f.cells.empty() || std::any_of(smokes_.begin(), smokes_.end(), [&](const SmokeCloud& smoke) {
+                    return SmokeExtinguishesFire(smoke, f);
+                })) break;
+            fires_.push_back(std::move(f));
             {
                 SimEvent ev{};
                 ev.type = SimEventType::GrenadeEvent;
@@ -1030,7 +1076,7 @@ bool CS2DSimulation::SegmentBlockedBySmoke(float x1, float y1, float x2, float y
 // 死亡处理
 // ============================================================================
 
-void CS2DSimulation::OnCombatantKilled(Player &victim, Player *killer, WeaponId weapon, std::uint64_t equipmentId, std::optional<Vec2> sourcePosition) {
+void CS2DSimulation::OnCombatantKilled(Player &victim, Player *killer, WeaponId weapon, std::uint64_t equipmentId, std::optional<Vec2> sourcePosition, bool headshot) {
     const ActorId victimId = ActorIdOf(victim);
     const ActorId killerId = killer ? ActorIdOf(*killer) : kInvalidActorId;
     if (victimId != kInvalidActorId) {
@@ -1073,6 +1119,7 @@ void CS2DSimulation::OnCombatantKilled(Player &victim, Player *killer, WeaponId 
     event.killerTeam = killer ? killer->team : Team::None;
     event.victimTeam = victim.team;
     event.weapon = weapon;
+    event.headshot = headshot;
     event.personal = (killerId == localActorId_ || victimId == localActorId_);
     event.text = event.killer + " 击杀 " + event.victim;
     killFeed_.insert(killFeed_.begin(), event);
@@ -1102,6 +1149,7 @@ void CS2DSimulation::OnCombatantKilled(Player &victim, Player *killer, WeaponId 
         kf.actorId = killerId;
         kf.targetId = victimId;
         kf.weapon = event.weapon;
+        kf.flagD = event.headshot;
         kf.team = event.killerTeam;
         kf.victimTeam = event.victimTeam;
         kf.x = event.sourcePosition.x;
