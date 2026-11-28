@@ -7,6 +7,7 @@
 
 namespace {
 // 存档按渠道隔离：dev/beta 用 cs2d_save_dev.ini（beta 为 _beta），避免开发档覆盖玩家档
+constexpr int kRadarSizeVersion = 2;
 const std::string kSaveFile =
     std::string("cs2d_save") + std::string(BuildInfo::SaveSuffix()) + ".ini";
 }
@@ -95,10 +96,14 @@ void SaveManager::Load() {
     settings_.radarRotateWithPlayer = ini.GetBool ("radar", "rotate_with_player", false);
     settings_.radarBlendBg          = ini.GetBool ("radar", "blend_bg", false);
     settings_.radarBgAlpha          = ini.GetInt  ("radar", "bg_alpha", 160);
-    settings_.radarHudSize          = ini.GetInt  ("radar", "hud_size", 120);
+    settings_.radarHudSize = ini.GetInt("radar", "hud_size", Tuning::DefaultRadarHudSize);
+    const int radarSizeVersion = ini.GetInt("radar", "hud_size_version", 0);
+    if ((radarSizeVersion == 0 && settings_.radarHudSize == 120) ||
+        (radarSizeVersion < kRadarSizeVersion && settings_.radarHudSize == 160))
+        settings_.radarHudSize = Tuning::DefaultRadarHudSize;
     settings_.radarMapZoom          = ini.GetFloat("radar", "map_zoom", 1.0f);
     if (settings_.radarMapZoom < .5f || settings_.radarMapZoom > 8) settings_.radarMapZoom = 1;
-    settings_.radarHudSize = std::clamp(settings_.radarHudSize,60,400);
+    settings_.radarHudSize = std::clamp(settings_.radarHudSize, Tuning::MinRadarHudSize, Tuning::MaxRadarHudSize);
 
     // ---- 主菜单 3D 自定义 ----
     const int menuPoseVersion = ini.GetInt("menu", "pose_version", 0);
@@ -202,6 +207,7 @@ void SaveManager::Save() {
     ini.SetBool ("radar", "blend_bg",           settings_.radarBlendBg);
     ini.SetInt  ("radar", "bg_alpha",           settings_.radarBgAlpha);
     ini.SetInt  ("radar", "hud_size",           settings_.radarHudSize);
+    ini.SetInt  ("radar", "hud_size_version",   kRadarSizeVersion);
     ini.SetFloat("radar", "map_zoom",           settings_.radarMapZoom);
 
     // ---- 主菜单 3D 自定义 ----

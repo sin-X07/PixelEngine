@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include "CS2DTypes.hpp"
+#include "ActorCollision.hpp"
 #include <vector>
 #include <string>
 #include <unordered_map>
@@ -106,6 +107,26 @@ public:
 
     // 检查世界坐标矩形是否与任何固体瓦片碰撞
     bool CheckRectCollision(float x, float y, float w, float h) const;
+
+    template <typename Visitor>
+    void VisitPlayerObstacles(const ActorCollision::Bounds& area, Visitor&& visit) const {
+        if (exactMovement_ && !exactRects_.empty()) {
+            for (const auto& rect : exactRects_) {
+                if (area.Overlaps({rect.x, rect.y, rect.x + rect.w, rect.y + rect.h}))
+                    visit(rect.x, rect.y, rect.w, rect.h);
+            }
+            return;
+        }
+
+        const int left = std::max(0, static_cast<int>(std::floor(area.left / tileWidth_)));
+        const int right = std::min(mapWidth_ - 1, static_cast<int>(std::floor(area.right / tileWidth_)));
+        const int top = std::max(0, static_cast<int>(std::floor(area.top / tileHeight_)));
+        const int bottom = std::min(mapHeight_ - 1, static_cast<int>(std::floor(area.bottom / tileHeight_)));
+        for (int row = top; row <= bottom; ++row)
+            for (int col = left; col <= right; ++col)
+                if (IsBlockingPlayer(row, col))
+                    visit(col * tileWidth_, row * tileHeight_, tileWidth_, tileHeight_);
+    }
 
 private:
     std::uint64_t revision_ = 0;

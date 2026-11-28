@@ -2575,16 +2575,29 @@ struct CS2DGameTestAccess {
         bot.spriteKey = 1;
         bot.aimAngle = 0;
         bot.animState = CS2DGame::AnimState::Idle;
-        auto hit = [&](int hp, int armor) {
+        auto hit = [&](int hp, int armor, bool aimedAtHead = false, bool helmet = false) {
             bot.alive = true;
             bot.health = hp;
             bot.armor = armor;
-            bot.helmet = false;
+            bot.helmet = helmet;
+            bot.hurtTimer = 0.0f;
             game.view_.hitMarkerTimer_ = 0;
             game.bullets_.clear();
-            const auto& samples = BodyGeometry::Get(bot.spriteKey, game.ActorPoseSlot(bot)).samples;
-            const auto point = BodyGeometry::Transform(samples[samples.size()/2], bot.x, bot.y, bot.size,
-                bot.EffectiveAim(), static_cast<int>(bot.animState), bot.animTimer);
+            const auto& pose = BodyGeometry::Get(bot.AppearanceKey(), game.ActorPoseSlot(bot));
+            const auto& samples = pose.samples;
+            const auto worldPoint = [&](Vec2 sample) {
+                return BodyGeometry::Transform(sample, bot.x, bot.y, bot.size,
+                    bot.EffectiveAim(), static_cast<int>(bot.animState), bot.animTimer);
+            };
+            const auto center = worldPoint({0, 0});
+            const auto shoulder = std::find_if(samples.begin(), samples.end(), [&](Vec2 sample) {
+                const auto point = worldPoint(sample);
+                return !BodyGeometry::HeadIntersection(pose, {point.x - bot.size, point.y},
+                    {point.x + bot.size, point.y}, center, bot.size, bot.EffectiveAim());
+            });
+            check(shoulder != samples.end(), "PIX35 head and body aim points are distinct");
+            if (shoulder == samples.end()) return;
+            const auto point = worldPoint(aimedAtHead ? pose.headCenter : *shoulder);
             game.FireBullet(point.x, point.y, 0, WeaponDB::Get(WeaponId::M4A4), 0, Team::CT);
             game.UpdateBullets(.001f, nullptr);
         };
@@ -2594,19 +2607,26 @@ struct CS2DGameTestAccess {
         hit(100, 1);
         check(game.GetHitMarkerKind() == CS2DGame::HitMarkerKind::Armor && bot.armor == 0,
               "PIX35 armor marker samples armor before depletion");
+        hit(200, 100, true);
+        check(bot.health == 68 && bot.armor == 100,
+              "A point-blank M4A4 headshot deals 132 damage and bypasses a vest without a helmet");
+        hit(200, 100, true, true);
+        check(bot.health == 108 && bot.armor == 80,
+              "A helmet applies the M4A4 headshot penetration and loses armor");
         hit(1, 100);
         check(game.GetHitMarkerKind() == CS2DGame::HitMarkerKind::Kill && game.GetHitMarkerTimer() == .3f,
               "PIX35 lethal hit selects extended red marker");
         check(!game.killFeed_.empty() && game.killFeed_.front().weapon == WeaponId::M4A4 && game.killFeed_.front().life == 4,
               "PIX35 existing weapon kill feed retains four-second lifetime");
 
-        player.health = 100;
+        player.health = 200;
         player.armor = 0;
         game.bullets_.clear();
         game.FireBullet(player.x, player.y, 0, WeaponDB::Get(WeaponId::Glock18), 1, Team::T);
         game.UpdateBullets(.001f, nullptr);
         check(game.GetDamageFlashTimer() == .3f && std::any_of(game.view_.damageDirections_.begin(),game.view_.damageDirections_.end(),
               [](const auto& d) { return d.remaining == .5f; }), "PIX35 damage vignette and existing direction arc trigger together");
+        player.health = 100;
 
         game.mode_ = MatchMode::TeamElimination;
         game.round_.Reset(RoundConfig{});
@@ -2624,7 +2644,7 @@ struct CS2DGameTestAccess {
         game.Update(.05f, false, player.x + 100, player.y, false,false,false,false,true,true,false,nullptr);
         check(player.reloading && player.stealth && game.GetRoundPhase() == RoundPhase::Live,
               "PIX35 decided Live permits reload and stealth through normal Update entry");
-        game.SwitchWeaponSlot(0);
+        game.SwitchWeaponSlot(1);
         player.reloading = false;
         player.shootCooldown = 0;
         player.ammo = 5;
@@ -3314,8 +3334,13 @@ struct CS2DGameTestAccess {
         ai.scoped = true;
         game.FollowPathTo(bot, ai, 600, 100, 1.0f/60);
         const float scoped = std::hypot(bot.vx, bot.vy);
-        check(normal > 1 && std::abs(scoped/normal - Tuning::ScopeMoveMul) < 0.01f,
-              "scoped BOT path movement uses the same 0.6 multiplier");
+        check(std::abs(normal - Tuning::BotMoveSpeed) < .1f && std::abs(scoped - normal) < .1f,
+              "BOT path movement shares walking speed with and without a scope");
+        bot.x = bot.y = 100;
+        bot.stealth = true;
+        game.FollowPathTo(bot, ai, 600, 100, 1.0f/60);
+        check(std::abs(std::hypot(bot.vx, bot.vy) - Tuning::BotStealthSpeed) < .1f,
+              "BOT path movement uses the shared stealth speed");
     }
 
     static void TestSharedBotVisibility() {
@@ -3375,26 +3400,26 @@ struct CS2DGameTestAccess {
         std::printf("\n===== PIX-36 弹速分档 =====\n");
         struct Sample { WeaponId id; float speed; const char* label; };
         const Sample samples[] = {
-            { WeaponId::AWP,          5600.0f, "sniper AWP 5600" },
-            { WeaponId::SSG08,        4800.0f, "sniper SSG08 4800" },
-            { WeaponId::SCAR20,       4800.0f, "sniper SCAR-20 4800" },
-            { WeaponId::G3SG1,        4800.0f, "sniper G3SG1 4800" },
-            { WeaponId::M4A4,         3400.0f, "rifle M4A4 3400" },
-            { WeaponId::SG553,        3300.0f, "rifle SG553 3300" },
-            { WeaponId::AK47,         3200.0f, "rifle AK-47 3200" },
-            { WeaponId::GalilAR,      3100.0f, "rifle Galil AR 3100" },
-            { WeaponId::M249,         3300.0f, "MG M249 3300" },
-            { WeaponId::Negev,        3100.0f, "MG Negev 3100" },
-            { WeaponId::MP5SD,        2500.0f, "SMG MP5-SD 2500" },
-            { WeaponId::MP9,          2400.0f, "SMG MP9 2400" },
-            { WeaponId::UMP45,        2300.0f, "SMG UMP-45 2300" },
-            { WeaponId::Deagle,       2500.0f, "pistol Desert Eagle 2500" },
-            { WeaponId::FiveSeven,    2200.0f, "pistol Five-SeveN 2200" },
-            { WeaponId::USP_S,        2100.0f, "pistol USP-S 2100" },
-            { WeaponId::Glock18,      2000.0f, "pistol Glock-18 2000" },
-            { WeaponId::Nova,         1600.0f, "shotgun Nova 1600" },
-            { WeaponId::MAG7,         1600.0f, "shotgun MAG-7 1600" },
-            { WeaponId::Zeus,         4000.0f, "Zeus unchanged at 4000" },
+            { WeaponId::AWP,          20400.0f, "sniper AWP 20400" },
+            { WeaponId::SSG08,        20000.0f, "sniper SSG08 20000" },
+            { WeaponId::SCAR20,       20000.0f, "sniper SCAR-20 20000" },
+            { WeaponId::G3SG1,        20000.0f, "sniper G3SG1 20000" },
+            { WeaponId::M4A4,         19300.0f, "rifle M4A4 19300" },
+            { WeaponId::SG553,        19250.0f, "rifle SG553 19250" },
+            { WeaponId::AK47,         19200.0f, "rifle AK-47 19200" },
+            { WeaponId::GalilAR,      19150.0f, "rifle Galil AR 19150" },
+            { WeaponId::M249,         19250.0f, "MG M249 19250" },
+            { WeaponId::Negev,        19150.0f, "MG Negev 19150" },
+            { WeaponId::MP5SD,        18850.0f, "SMG MP5-SD 18850" },
+            { WeaponId::MP9,          18800.0f, "SMG MP9 18800" },
+            { WeaponId::UMP45,        18750.0f, "SMG UMP-45 18750" },
+            { WeaponId::Deagle,       18850.0f, "pistol Desert Eagle 18850" },
+            { WeaponId::FiveSeven,    18700.0f, "pistol Five-SeveN 18700" },
+            { WeaponId::USP_S,        18650.0f, "pistol USP-S 18650" },
+            { WeaponId::Glock18,      18600.0f, "pistol Glock-18 18600" },
+            { WeaponId::Nova,         18400.0f, "shotgun Nova 18400" },
+            { WeaponId::MAG7,         18400.0f, "shotgun MAG-7 18400" },
+            { WeaponId::Zeus,         19600.0f, "Zeus 19600" },
             { WeaponId::GrenadeHE,     840.0f, "grenade physics unchanged at 840" },
         };
         for (const auto& s : samples) {
@@ -3409,22 +3434,21 @@ struct CS2DGameTestAccess {
               "PIX-36 Deagle outruns Glock-18");
         check(WeaponDB::Get(WeaponId::GalilAR).bulletSpeed > WeaponDB::Get(WeaponId::Deagle).bulletSpeed,
               "PIX-36 rifles still outrun pistols");
-        // 全表核对：所有 34 把枪的弹速都大于旧值上限（旧表最高 2200，Zeus/投掷物除外）
+        // 全表核对普通枪械和宙斯均在相同的高速区间。
         int checkedWeapons = 0;
         for (int id = static_cast<int>(WeaponId::Glock18);
              id <= static_cast<int>(WeaponId::Negev); ++id) {
             const auto& def = WeaponDB::Get(static_cast<WeaponId>(id));
-            if (def.cls == WeaponClass::Grenade || def.cls == WeaponClass::ZeusGun ||
-                def.cls == WeaponClass::Bomb || def.cls == WeaponClass::Melee)
+            if (def.cls == WeaponClass::Grenade || def.cls == WeaponClass::Bomb || def.cls == WeaponClass::Melee)
                 continue;
             ++checkedWeapons;
-            check(def.bulletSpeed >= 1600.0f,
-                  "PIX-36 every firearm got a faster bullet than the old 1200-2200 band");
+            check(def.bulletSpeed >= 18400.0f && def.bulletSpeed <= 20400.0f,
+                  "All firearms use the compressed flight-speed band");
         }
-        check(checkedWeapons == 33, "PIX-36 bullet speed table covers all 33 firearms");
+        check(checkedWeapons == 34, "Bullet speed table covers all 34 projectile weapons");
     }
 
-    // 高速命中回归：AWP 5600 px/s 打远距离目标，必须登记命中（无跨帧穿透漏检）
+    // 高速命中回归，验证子弹跨过多个瓦片仍能命中目标。
     static void TestPix36HighSpeedHit() {
         std::printf("\n===== PIX-36 高速命中 =====\n");
         CS2DGame game;
@@ -3462,7 +3486,7 @@ struct CS2DGameTestAccess {
         game.bullets_.clear();
         game.FireBullet(player.x, player.y, std::atan2(dirY, dirX),
                         WeaponDB::Get(WeaponId::AWP), 0, player.team);
-        // 按 60fps 推进：AWP 每帧约 93 px，扫掠检测必须在到达目标前登记命中
+        // 在 60Hz 下确认高速射弹仍保留飞行时间。
         int framesToHit = -1;
         for (int frame = 0; frame < 60; ++frame) {
             game.UpdateBullets(1.0f / 60.0f, nullptr);
@@ -3470,17 +3494,17 @@ struct CS2DGameTestAccess {
             if (game.bullets_.empty()) break;
         }
         check(Bot(game, 0).health < 100000,
-              "PIX-36 AWP 5600 px/s hits a distant target without tunneling");
-        check(framesToHit > 0 && framesToHit <= 30,
-              "PIX-36 AWP reaches a 1600 px target within the expected sub-second flight time");
+              "AWP at 20400 px/s hits a distant target without tunneling");
+        check(framesToHit == 5,
+              "AWP reaches a 1600 px target in five 60 Hz simulation steps");
         // 弹道视觉段必须仍然存在（狙击开火不能变成「无弹道瞬移」）
         check(!game.GetBulletVisuals().empty(), "PIX-36 fast bullets still emit a tracer segment");
 
-        // 各档位速度对比：同一帧内 AWP 走过的距离远大于手枪
+        // AWP 的单帧位移仍略长于手枪。
         const float awpStep = WeaponDB::Get(WeaponId::AWP).bulletSpeed / 60.0f;
         const float pistolStep = WeaponDB::Get(WeaponId::Glock18).bulletSpeed / 60.0f;
-        check(awpStep > pistolStep * 2.0f,
-              "PIX-36 AWP step distance is more than twice the pistol per frame");
+        check(awpStep > pistolStep && awpStep < pistolStep * 1.12f,
+              "AWP gains under 12 percent on Glock each step");
         // 实机模拟验证：单帧位移与表值一致（防表值填对但发射用了别的字段）
         CS2DGame stepGame;
         stepGame.SetMatchMode(MatchMode::DeathMatch);
@@ -3639,8 +3663,8 @@ struct CS2DGameTestAccess {
     // 脚步：按实际位移触发，玩家与 BOT 同一套
     static void TestPix36Footsteps() {
         std::printf("\n===== PIX-36 脚步 =====\n");
-        check(std::fabs(Tuning::FootstepStride - 28.0f) < 0.001f,
-              "PIX-36 stride is 28 px (one body diameter)");
+        check(Tuning::FootstepStride / Tuning::BotMoveSpeed >= .35f,
+              "Full-speed movement leaves at least 350 ms between footsteps");
         CS2DGame game;
         game.SetMatchMode(MatchMode::DeathMatch);
         if (!game.LoadMap(MapPath(), nullptr, true)) return;
@@ -3653,12 +3677,12 @@ struct CS2DGameTestAccess {
         player.weaponSlot = 2;              // 匕首：120 px/s，最快档
         game.view_.scopeLevel_ = 0;
 
-        // ---- 步数：以已知速度直线行走已知距离，断言步数 ≈ 距离/28（±1 步） ----
+        // 步数按实际走过的距离与步幅计算。
         // 用固定长度的合成位移驱动累计器（与真实移动解耦，只验证「位移→步数」映射）
         game.ResetFootstepStride();
         player.x = 300.0f; player.y = 300.0f;
         player.vx = 120.0f; player.vy = 0.0f;
-        const float stepDistance = Tuning::FootstepStride * 0.5f;   // 每帧半身位
+        const float stepDistance = Tuning::FootstepStride * 0.5f;
         const int frames = 40;                                       // 20 个步幅 = 20 步
         int observed = 0;
         float walked = 0.0f;
@@ -3668,19 +3692,19 @@ struct CS2DGameTestAccess {
             observed += game.AccumulateFootstep(player, nullptr, false);
         }
         const float expectedSteps = walked / Tuning::FootstepStride;
-        check(std::fabs(walked - 560.0f) < 0.001f, "PIX-36 walked exactly 560 px (20 strides)");
+        check(std::fabs(walked - 20.0f * Tuning::FootstepStride) < 0.001f,
+              "Footstep fixture walks twenty strides");
         check(std::abs(static_cast<float>(observed) - expectedSteps) <= 1.0f,
               "PIX-36 step count matches distance / stride (+-1 step)");
         check(static_cast<int>(game.PlayerFootstepCount()) == observed,
               "PIX-36 the player step statistic matches the triggered steps");
 
-        // 单帧最多 2 步：一次瞬移 5 个步幅只允许触发 2 步（防卡顿后连响）
+        // 单帧跨过多个步幅时只保留一次脚步声。
         game.ResetFootstepStride();
         game.AccumulateFootstep(player, nullptr, false);
         player.x += Tuning::FootstepStride * 5.0f;
         const int burst = game.AccumulateFootstep(player, nullptr, false);
-        check(burst <= Tuning::FootstepMaxPerFrame,
-              "PIX-36 a single frame never emits more than the per-frame step cap");
+        check(burst == 1, "A long frame produces a single footstep");
 
         // ---- 卡墙：有输入无位移 → 不触发步声 ----
         game.ResetFootstepStride();
@@ -3726,7 +3750,7 @@ struct CS2DGameTestAccess {
         check(runDistance > 20.0f && scopeDistance < runDistance * 0.85f,
               "PIX-36 scoped movement covers less ground so the step cadence slows down");
 
-        // ---- BOT 同一套：各自累计器，步频 ≈ 移速 / 28 ----
+        // BOT 也按同一个步幅累计脚步。
         ClearBots(game);
         CS2DGame::Player bot;
         bot.team = Team::T;
@@ -3746,7 +3770,6 @@ struct CS2DGameTestAccess {
             botWalked += 120.0f / 60.0f;
             botSteps += game.AccumulateFootstep(botActor, nullptr, true);
         }
-        // 2 秒 × 120 px/s = 240 px → 240/28 ≈ 8.57 → 8..9 步
         const float expectedBotSteps = botWalked / Tuning::FootstepStride;
         check(std::abs(static_cast<float>(botSteps) - expectedBotSteps) <= 1.0f,
               "PIX-36 a BOT's step cadence follows its own speed / stride");
@@ -4050,28 +4073,44 @@ struct CS2DGameTestAccess {
         game.clockSec_ += 4.0f;
         ct.plan.slots[0] = hold;
         game.CoachApplyPlan(Team::CT);
-        const float start = game.RoleSpeedMul(sniper, BotRole::Awper);
-        game.clockSec_ += 1.5f;
-        const float half = game.RoleSpeedMul(sniper, BotRole::Awper);
-        game.clockSec_ += 1.5f;
-        const float end = game.RoleSpeedMul(sniper, BotRole::Awper);
-        const auto closeEnough = [](float a, float b) { return std::abs(a - b) < 0.001f; };
-        std::printf("PIX-37 Lurk to Awper multiplier %.3f -> %.3f -> %.3f\n", start, half, end);
-        check(closeEnough(start, Tuning::SpeedMulLurk) && closeEnough(end, Tuning::SpeedMulAwper) &&
-              closeEnough(half, (start + end) * 0.5f), "PIX-37 T26/T27 Awper speed settles linearly in three seconds");
         game.UpdateBOTs(1.0f / 60.0f, nullptr);
-        const float actualSpeed = std::hypot(bot.vx, bot.vy);
-        const float expectedSpeed = Tuning::BotMoveSpeed * bot.CurrentWeapon().moveSpeedMul * end;
-        std::printf("PIX-37 Jungle Awper velocity %.2f (expected %.2f)\n", actualSpeed, expectedSpeed);
         check(ai.goalArea == hold.area && ai.planHoldX == awperAnchor->first &&
-              ai.planHoldY == awperAnchor->second && std::abs(actualSpeed - expectedSpeed) < 0.1f,
-              "PIX-37 T26 BOT movement uses the Awper cap en route to Jungle");
-        game.SetRoleWithTransition(sniper, BotRole::Entry);
-        game.clockSec_ += 0.75f;
-        const float before = game.RoleSpeedMul(sniper, BotRole::Entry);
-        game.SetRoleWithTransition(sniper, BotRole::Lurk);
-        check(closeEnough(before, game.RoleSpeedMul(sniper, BotRole::Lurk)),
-              "PIX-37 T27 mid-transition reassignment preserves current speed");
+              ai.planHoldY == awperAnchor->second,
+              "PIX-37 T26 BOT keeps the Awper assignment en route to Jungle");
+        const float expectedSpeed = Tuning::BotSpeed(bot.stealth);
+        check(std::abs(std::hypot(bot.vx, bot.vy) - expectedSpeed) < 0.1f,
+              "BOT pathing uses the shared walk or stealth speed");
+
+    }
+
+    static void TestSaveGunSpacing() {
+        CS2DGame game;
+        game.SetMatchMode(MatchMode::BombDefusal);
+        const auto map = PathUtils::ResolveAppPath("assets/cs2d/maps/mirage.tmj");
+        if (!game.LoadMap(map, nullptr, true)) {
+            check(false, "Mirage save fixture loads");
+            return;
+        }
+        float bx = 0, by = 0;
+        if (!game.GetBombSiteCenter(0, bx, by)) return;
+        game.bombX_ = bx;
+        game.bombY_ = by;
+        std::vector<Vec2> destinations;
+        for (size_t slot = 0; slot < game.actors_.size(); ++slot) {
+            const auto& actor = game.actors_[slot];
+            if (!actor.IsBot() || actor.team != Team::CT) continue;
+            float x = 0, y = 0;
+            const bool found = game.SaveGunRetreatPoint(slot, x, y);
+            check(found, "Each CT BOT gets a walkable save destination");
+            if (!found) continue;
+            check(std::hypot(x - bx, y - by) >= Tuning::SaveGunMinBombDist - .01f,
+                  "Save destination is outside the bomb danger area");
+            check(std::all_of(destinations.begin(), destinations.end(), [&](Vec2 other) {
+                return std::hypot(x - other.x, y - other.y) >= 71.9f;
+            }), "Save destinations stay separated");
+            destinations.push_back({x, y});
+        }
+        check(destinations.size() >= 4, "Save spacing fixture exercises at least four CT BOTs");
     }
 
     static void TestPix37RotateSchema() {
@@ -4548,8 +4587,6 @@ struct CS2DGameTestAccess {
     // 6) 烟雾：视觉范围盖住判定范围，且人物进出烟雾渐隐/渐显
     static void TestPix37SmokeCoverageAndFade() {
         std::printf("\n===== PIX-37 烟雾范围与人物渐隐 =====\n");
-        check(Tuning::SmokeVisualRadiusMul > 1.0f,
-              "PIX-37 smoke renders wider than its gameplay radius");
 
         CS2DGame game;
         game.SetMatchMode(MatchMode::BombDefusal);
@@ -4564,28 +4601,24 @@ struct CS2DGameTestAccess {
         s.maxLife = 12.0f;
         game.smokes_.push_back(s);
 
-        const float gameplayR = Tuning::SmokeEffectiveRadius(s.radius, s.age, s.expandTime, s.life);
-        const float visualR = gameplayR * Tuning::SmokeVisualRadiusMul;
-        // 判定半径处一定是 1（完全遮挡）
-        check(game.SmokeOpacityAt(400.0f, 400.0f) > 0.95f,
-              "PIX-37 the smoke centre is fully opaque to actors");
-        // 视觉半径（> 判定半径）内仍有可见遮蔽，视觉与判定不再错位
-        std::printf("[PIX-37] smoke gameplayR=%.1f visualR=%.1f\n", gameplayR, visualR);
-        check(visualR > gameplayR, "PIX-37 visual radius exceeds the gameplay radius");
-        // 判定半径 ↔ 视觉半径之间这一圈：必须仍有遮蔽（旧实现的空洞就在这里）
-        check(game.SmokeOpacityAt(400.0f + gameplayR * 0.99f, 400.0f) > 0.0f,
-              "PIX-37 opacity is still non-zero just inside the gameplay radius");
-        check(game.SmokeOpacityAt(400.0f + gameplayR, 400.0f) >= 0.0f,
-              "PIX-37 opacity is defined across the gameplay radius boundary");
-        // 视觉半径之外完全不受影响
-        check(game.SmokeOpacityAt(400.0f + visualR + 10.0f, 400.0f) == 0.0f,
-              "PIX-37 outside the visual radius the smoke has no effect");
-        // 径向衰减：中心比边缘更浓
-        check(game.SmokeOpacityAt(400.0f, 400.0f) >
-              game.SmokeOpacityAt(400.0f + gameplayR * 0.9f, 400.0f),
-              "PIX-37 smoke opacity falls off toward the edge");
+        const float radius = Tuning::SmokeEffectiveRadius(s.radius, s.age, s.expandTime, s.life);
+        const float innerRim = game.SmokeOpacityAt(400.0f + radius * .75f, 400.0f);
+        const float outerRim = game.SmokeOpacityAt(400.0f + radius * .90f, 400.0f);
+        check(game.SmokeOpacityAt(400, 400) == 1.0f &&
+              innerRim < 1.0f && innerRim > outerRim && outerRim > 0.0f &&
+              game.SmokeOpacityAt(400.0f + radius, 400.0f) == 0.0f,
+              "Smoke density decreases smoothly from a fully opaque core to the shared edge");
 
-        // 消散时整体变淡（人物同步渐显）
+        const float clearRay = game.SmokeTransmission(170, 400 + radius, 620, 400 + radius);
+        const float rimRay = game.SmokeTransmission(170, 400 + radius * .9f, 620, 400 + radius * .9f);
+        check(game.SmokeTransmission(170, 400, 620, 400) == 0.0f &&
+              game.SmokeTransmission(400, 400, 620, 400) == 0.0f &&
+              game.SmokeTransmission(400, 400, 400, 400) == 0.0f,
+              "The dense core blocks both observers behind it and observers standing inside");
+        check(clearRay == 1.0f && rimRay > 0.0f && rimRay < clearRay &&
+              std::abs(rimRay - (1.0f - outerRim)) < .001f,
+              "Grazing rays use the same gradient as the cloud density");
+
         const float dense = game.SmokeOpacityAt(400.0f, 400.0f);
         game.smokes_[0].life = 0.35f;   // 进入 fadeOut 窗口
         const float fading = game.SmokeOpacityAt(400.0f, 400.0f);
@@ -4735,22 +4768,21 @@ struct CS2DGameTestAccess {
         mate.spriteKey = 1;
         AddBot(game, mate);
 
-        // 无烟：alpha 满
-        const auto clear = game.MakeActorDrawParams(Bot(game, 0), &game.actors_[0]);
-        check(clear.alpha == 255, "PIX-38 without smoke the actor is fully opaque");
+        const auto actorTransmission = [&] {
+            const auto& actor = Bot(game, 0);
+            return 1.0f - game.SmokeOpacityAt(actor.x, actor.y);
+        };
+        check(actorTransmission() == 1.0f, "Without smoke the actor is fully opaque");
 
-        // 中心浓烟：alpha 显著下降，但不需要靠可见性过滤
+        // 浓烟芯完全遮挡角色，边缘按浓度渐隐。
         CS2DGame::SmokeCloud s;
         s.x = 400.0f; s.y = 400.0f;
         s.radius = Tuning::SmokeRadius;
         s.age = 3.0f; s.expandTime = 1.6f;
         s.life = 12.0f; s.maxLife = 12.0f;
         game.smokes_.push_back(s);
-        const auto inSmoke = game.MakeActorDrawParams(Bot(game, 0), &game.actors_[0]);
-        check(inSmoke.alpha < clear.alpha,
-              "PIX-38 a smoked actor gets a reduced alpha instead of disappearing");
-        check(inSmoke.alpha > 0,
-              "PIX-38 the smoked actor keeps a faint silhouette (never fully transparent)");
+        const float inSmoke = actorTransmission();
+        check(inSmoke == 0.0f, "An actor in the dense smoke core becomes fully hidden");
 
         // 同一位置：可见性判定不再把角色整块剔掉（烟雾只走 alpha）
         // 直接验证几何：烟雾遮挡为真，但 SmokeOpacityAt 给出的是连续值
@@ -4760,23 +4792,19 @@ struct CS2DGameTestAccess {
         check(opacity > 0.5f, "PIX-38 the smoke opacity at the centre is strong");
 
         // 边缘比中心可见度更高（渐隐随稀疏程度变化）
-        const float edgeAlpha =
-            [&] {
-                Bot(game, 0).x = 400.0f + Tuning::SmokeEffectiveRadius(s.radius, s.age, s.expandTime, s.life) * 0.95f;
-                return game.MakeActorDrawParams(Bot(game, 0), &game.actors_[0]).alpha;
-            }();
-        check(edgeAlpha > inSmoke.alpha,
+        Bot(game, 0).x = 400.0f + Tuning::SmokeEffectiveRadius(s.radius, s.age, s.expandTime, s.life) * 0.95f;
+        const float edgeAlpha = actorTransmission();
+        check(edgeAlpha > inSmoke && edgeAlpha < 1.0f,
               "PIX-38 the smoke edge keeps the actor more visible than the centre");
 
         // 烟散：alpha 回升（渐显）
         Bot(game, 0).x = 400.0f;
         game.smokes_[0].life = 0.03f;
-        const auto dispersing = game.MakeActorDrawParams(Bot(game, 0), &game.actors_[0]);
-        check(dispersing.alpha > inSmoke.alpha,
+        check(actorTransmission() > inSmoke,
               "PIX-38 the actor becomes visible again as the smoke dissipates");
 
         game.smokes_.clear();
-        check(game.MakeActorDrawParams(Bot(game, 0), &game.actors_[0]).alpha == 255,
+        check(actorTransmission() == 1.0f,
               "PIX-38 clearing the smoke restores full opacity");
     }
 
@@ -4839,7 +4867,152 @@ struct CS2DGameTestAccess {
     //    实现放在 SpriteAssetReview（它是 CS2DRenderer 的友元，能读到 perimeter 成员）。
     static void TestPix38RadarPerimeterStub() {}
 
-    // 6) 结算页机位跨度：相邻 shot 必须落在地图的不同区域
+    static void TestSmokeSightRender() {
+        constexpr int width = 640, height = 480;
+        SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
+        SDL_Renderer* output = surface ? SDL_CreateSoftwareRenderer(surface) : nullptr;
+        check(output != nullptr, "Smoke sight software renderer initializes");
+        if (!output) {
+            SDL_FreeSurface(surface);
+            return;
+        }
+        {
+            CS2DWorld world;
+            CS2DMapData map;
+            map.mapWidth = map.mapHeight = 120;
+            map.tileWidth = map.tileHeight = 8;
+            world.Build(map);
+            CS2DRenderer renderer;
+            renderer.Initialize(output, "assets/cs2d/maps", width, height);
+            renderer.SetWorld(&world);
+            renderer.SetFogOpacityPct(0);
+            renderer.SetPreviewCamera(350, 350, 1.0f, false);
+            const std::vector<SmokeField::Volume> smoke{
+                SmokeField::MakeVolume(350, 350, 70, 2, 1.6f, 10)};
+            const auto draw = [&](const VisibilityQuery::Observer& observer, Uint8 ground) {
+                SDL_SetRenderDrawColor(output, ground, ground, ground, 255);
+                SDL_RenderClear(output);
+                renderer.DrawVisionFogUnion(&observer, 1, smoke);
+                SDL_RenderPresent(output);
+            };
+            const auto red = [&](int x, int y) {
+                const int px = x - static_cast<int>(renderer.GetCameraX());
+                const int py = y - static_cast<int>(renderer.GetCameraY());
+                return static_cast<const Uint8*>(surface->pixels)[py * surface->pitch + 4 * px];
+            };
+            draw({150, 350, 0}, 218);
+            const int shadow = red(550, 350);
+            const int cloud = red(350, 350);
+            draw({150, 410, 0}, 218);
+            const int rimShadow = red(550, 410);
+            draw({150, 430, 0}, 218);
+            const int clear = red(550, 430);
+            check(shadow == 200 && shadow + 2 < rimShadow && rimShadow + 2 < clear && clear == 218,
+                  "The regular fog color fully covers the smoke core and fades across the rim");
+
+            draw({350, 350, 0}, 218);
+            const int ahead = red(550, 350), behind = red(150, 350);
+            draw({350, 350, 0}, 89);
+            check(ahead == shadow && behind == shadow && red(550, 350) == ahead &&
+                  red(150, 350) == behind && red(350, 350) == cloud,
+                  "The smoke core hides ground in all directions even at zero regular fog");
+
+            VisibilityQuery query;
+            query.SetWorld(&world);
+            query.SetVisionRadius(600);
+            const VisibilityQuery::Observer observers[]{{150, 350, 0}, {590, 350, Tuning::Pi}};
+            const auto one = query.ComputeSmokeSight(observers, 1, smoke, 550, 350);
+            const auto both = query.ComputeSmokeSight(observers, 2, smoke, 550, 350);
+            check(one.geometry > 0 && one.throughSmoke == 0 && both.throughSmoke > 0,
+                  "Spectators keep an unobstructed teammate's view when another view crosses smoke");
+        }
+        SDL_DestroyRenderer(output);
+        SDL_FreeSurface(surface);
+    }
+
+    static void TestTeammateFog() {
+        constexpr int width = 512, height = 384;
+        SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
+        SDL_Renderer* output = surface ? SDL_CreateSoftwareRenderer(surface) : nullptr;
+        check(output != nullptr, "Teammate fog software renderer initializes");
+        if (!output) {
+            SDL_FreeSurface(surface);
+            return;
+        }
+        {
+            CS2DRenderer renderer;
+            renderer.Initialize(output, "assets/cs2d/maps", width, height);
+            CS2DGame game;
+            game.SetMatchMode(MatchMode::BombDefusal);
+            CS2DMapData map;
+            map.mapWidth = map.mapHeight = 100;
+            map.tileWidth = map.tileHeight = 8;
+            game.GetWorld().Build(map);
+            renderer.SetWorld(&game.GetWorld());
+            game.Visibility().SetWorld(&game.GetWorld());
+            game.renderer_ = &renderer;
+            game.GetActors().resize(2);
+            auto& local = game.LocalActor();
+            local.team = Team::CT;
+            local.alive = true;
+            local.x = local.y = 300;
+            auto& ally = game.GetActors()[1];
+            ally.id = 1;
+            ally.controller = ControllerKind::Bot;
+            ally.team = Team::CT;
+            ally.alive = true;
+            ally.x = 370;
+            ally.y = 300;
+            ally.spriteKey = 0;
+            renderer.UpdateCamera(local.x, local.y, width, height, 2.0f);
+            const int cx = static_cast<int>((ally.x - renderer.GetCameraX()) * renderer.GetZoom());
+            const int cy = static_cast<int>((ally.y - renderer.GetCameraY()) * renderer.GetZoom());
+            const auto centerBrightness = [&](bool lookingAtAlly, int fogPct) {
+                renderer.SetFogOpacityPct(fogPct);
+                game.SetAimTarget(lookingAtAlly ? 470.0f : 130.0f, local.y);
+                SDL_SetRenderDrawColor(output, 0, 0, 0, 255);
+                SDL_RenderClear(output);
+                game.DrawWorldPass();
+                SDL_RenderPresent(output);
+                int darkest = 255 * 3;
+                for (int y = cy - 2; y <= cy + 2; ++y) {
+                    const auto* row = static_cast<const Uint8*>(surface->pixels) + y * surface->pitch;
+                    for (int x = cx - 2; x <= cx + 2; ++x)
+                        darkest = std::min(darkest, row[4*x] + row[4*x+1] + row[4*x+2]);
+                }
+                return darkest;
+            };
+            const int visible = centerBrightness(true, 100);
+            const int fogged = centerBrightness(false, 100);
+            const int fogOff = centerBrightness(false, 0);
+            ally.controller = ControllerKind::Empty;
+            const int background = centerBrightness(false, 100);
+            check(fogged > visible + 35 && fogged < background - 5,
+                  "An ally outside the vision cone looks fogged and stays visible");
+            check(fogOff == visible, "Turning off fog draws the ally at full opacity");
+
+            CS2DGame::SmokeCloud cloud;
+            cloud.x = 335; cloud.y = 300; cloud.radius = 22; cloud.age = 3;
+            game.smokes_.push_back(cloud);
+            ally.controller = ControllerKind::Bot;
+            const int hiddenAlly = centerBrightness(true, 0);
+            ally.controller = ControllerKind::Empty;
+            const int shadow = centerBrightness(true, 0);
+            check(hiddenAlly == shadow,
+                  "An ally behind dense smoke leaves no silhouette even with the regular fog off");
+
+            game.smokes_.front().y = 319;
+            const int rimBackground = centerBrightness(true, 0);
+            ally.controller = ControllerKind::Bot;
+            const int rimAlly = centerBrightness(true, 0);
+            check(std::abs(rimAlly - rimBackground) > 3,
+                  "An ally gradually returns through the thinner smoke rim");
+        }
+        SDL_DestroyRenderer(output);
+        SDL_FreeSurface(surface);
+    }
+
+    // 结算页相邻机位必须落在地图的不同区域。
     static void TestPix38ShowcaseSpread() {
         std::printf("\n===== PIX-38 结算机位跨度 =====\n");
         const float mapW = 1920.0f, mapH = 1080.0f;
@@ -4868,6 +5041,15 @@ struct CS2DGameTestAccess {
                        v.center.y >= loY - 0.5f && v.center.y <= hiY + 0.5f && v.zoom > 0;
         }
         check(allLegal, "PIX-38 every showcase camera stays inside the legal map range");
+        float maxDrift = 0;
+        for (int shot = 0; shot < static_cast<int>(views.size()); ++shot) {
+            const auto oneSecond = ShowcaseCamera::Sample(1.0f, shot, mapW, mapH, viewW, viewH, noPoints);
+            const float dx = (oneSecond.center.x - views[shot].center.x) / mapW;
+            const float dy = (oneSecond.center.y - views[shot].center.y) / mapH;
+            maxDrift = std::max(maxDrift, std::hypot(dx, dy));
+        }
+        check(maxDrift < .025f && ShowcaseCamera::kShotSeconds >= 10,
+              "The results background drifts gently and holds each shot for at least ten seconds");
 
         // 相邻机位的位移必须占地图的相当比例（旧实现只有 ~0.2 的局部晃动）
         float minAdjacent = 1e9f;
@@ -4983,12 +5165,14 @@ struct SpriteAssetReview {
             renderer.Initialize(software, "assets/cs2d/maps", 320, 240);
             CS2DGame game;
             game.SetMatchMode(MatchMode::BombDefusal);
-            if (game.LoadMap(MapPath(), &renderer, true)) {
+            const auto map = PathUtils::ResolveAppPath("assets/cs2d/maps/mirage.tmj");
+            if (game.LoadMap(map, &renderer, true)) {
                 const bool hasPerimeter = renderer.perimeterTex_ != nullptr;
                 std::printf("[PIX-38] perimeter=%s rect=%.0fx%.0f map=%.0fx%.0f\n",
                             hasPerimeter ? "yes" : "no",
                             renderer.perimeterWorldRect_.w, renderer.perimeterWorldRect_.h,
                             game.GetWorld().GetMapPixelW(), game.GetWorld().GetMapPixelH());
+                check(hasPerimeter && renderer.perimeterGroundTex_, "Mirage loads its perimeter and ground tile");
                 if (hasPerimeter) {
                     check(renderer.perimeterWorldRect_.w > game.GetWorld().GetMapPixelW() &&
                           renderer.perimeterWorldRect_.h > game.GetWorld().GetMapPixelH(),
@@ -4997,6 +5181,20 @@ struct SpriteAssetReview {
                 renderer.BuildRadarTexture();
                 check(renderer.radarMapTex_ != nullptr,
                       "PIX-38 the radar base texture bakes with the perimeter pass");
+                const auto& world = game.GetWorld();
+                SDL_SetRenderDrawColor(software, 255, 0, 255, 255);
+                SDL_RenderClear(software);
+                renderer.DrawRadarHUD(0, world.GetMapPixelH() / 2, 0, {},
+                    world.GetMapPixelW(), world.GetMapPixelH(), true, false, false, 255,
+                    180, .5f, true, 320, 240);
+                SDL_RenderPresent(software);
+                const auto* row = static_cast<const Uint8*>(surface->pixels) + 120 * surface->pitch;
+                const auto* outerGround = row + 95 * 4;
+                check(outerGround[0] != 255 || outerGround[1] != 0 || outerGround[2] != 255,
+                      "Mirage radar shows outside-map ground within the circle near a map edge");
+                const auto* corner = static_cast<const Uint8*>(surface->pixels) + 31 * surface->pitch + 71 * 4;
+                check(corner[0] == 255 && corner[1] == 0 && corner[2] == 255,
+                      "Mirage radar keeps its transparent corners");
             }
         }
         if (software) SDL_DestroyRenderer(software);
@@ -5017,11 +5215,10 @@ struct SpriteAssetReview {
             CS2DWorld world;
             world.Build(data);
             renderer.SetWorld(&world);
-            for (const auto* sheet : {&renderer.ctSheet_, &renderer.tSheet_, &renderer.tAltSheet_,
-                                     &renderer.ctOutlineSheet_, &renderer.tOutlineSheet_, &renderer.tAltOutlineSheet_}) {
+            for (const auto* sheet : {&renderer.playerSheet_, &renderer.outlineSheet_}) {
                 int width = 0, height = 0;
                 check(sheet->tex && SDL_QueryTexture(sheet->tex, nullptr, nullptr, &width, &height) == 0 &&
-                      width == 1024 && height == 1536 && sheet->frameW == 512 && sheet->frameH == 512,
+                      width == 3072 && height == 1024 && sheet->frameW == 512 && sheet->frameH == 512,
                       "HD character and outline sheets use matching 512-pixel cells");
             }
             for (int index = 1; index < WeaponDB::kWeaponCount; ++index) {
@@ -5059,14 +5256,25 @@ struct SpriteAssetReview {
                   "dropped AWP uses the horizontal main-view icon");
             save("ground-main-view");
             clear();
-            for (int team = 0; team < 3; ++team) {
-                for (int slot = 0; slot < 4; ++slot) {
+            for (int team = 0; team < 2; ++team) {
+                for (int col = 0; col < CharacterFrames::Columns; ++col) {
                     SpriteDrawParams actor;
-                    actor.x = (150 + slot * 300)/12.0f;
-                    actor.y = (120 + team * 240)/12.0f;
+                    actor.x = (108 + col * 212)/12.0f;
+                    actor.y = (172 + team * 340)/12.0f;
+                    actor.aimAngle = -Tuning::Pi / 2;
+                    actor.friendly = team == 0;
                     actor.spriteKey = team;
-                    actor.weaponSlot = slot;
-                    actor.weaponId = static_cast<int>(WeaponId::None);
+                    actor.weaponSlot = std::min(col, 2);
+                    const std::array<WeaponId, 3> weapons{WeaponId::M4A4, WeaponId::USP_S, WeaponId::Knife};
+                    if (col < 3) actor.weaponId = static_cast<int>(weapons[col]);
+                    actor.hurt = col == CharacterFrames::Hurt;
+                    if (col == CharacterFrames::Falling) {
+                        actor.animState = 3;
+                        actor.deathTimer = .05f;
+                    } else if (col == CharacterFrames::Dead) {
+                        actor.animState = 3;
+                        actor.deathTimer = CharacterFrames::FallSeconds;
+                    }
                     renderer.DrawCharacter(actor);
                 }
             }
@@ -5109,9 +5317,8 @@ struct SpriteAssetReview {
                       "grenade and melee use the same character pose");
             }
             for (int team = 0; team < 3; ++team) {
-                auto& sheet = team == 0 ? renderer.ctSheet_ : (team == 1 ? renderer.tSheet_ : renderer.tAltSheet_);
-                auto& outline = team == 0 ? renderer.ctOutlineSheet_ :
-                    (team == 1 ? renderer.tOutlineSheet_ : renderer.tAltOutlineSheet_);
+                auto& sheet = renderer.playerSheet_;
+                auto& outline = renderer.outlineSheet_;
                 SDL_Texture* outlineTexture = outline.tex;
                 outline.tex = nullptr;
                 for (float aim : {0.0f, Tuning::Pi/2, Tuning::Pi, -Tuning::Pi/2}) {
@@ -5126,7 +5333,7 @@ struct SpriteAssetReview {
                     const auto* pixels = static_cast<const Uint8*>(surface->pixels);
                     const std::vector<Uint8> actual(pixels, pixels + surface->pitch * surface->h);
                     clear();
-                    SDL_Rect source{0, 512, 512, 512};
+                    SDL_Rect source{2 * 512, CharacterFrames::Row(team) * 512, 512, 512};
                     const float size = actor.size * renderer.GetZoom();
                     SDL_FRect target{(actor.x-renderer.GetCameraX())*renderer.GetZoom()-size/2,
                                      (actor.y-renderer.GetCameraY())*renderer.GetZoom()-size/2, size, size};
@@ -5226,11 +5433,21 @@ static void TestPix34Input() {
     SDL_Event focus{};
     focus.type = SDL_WINDOWEVENT;
     focus.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    SDL_StartTextInput();
+    input.SetGameplayTextInputSuppressed(true);
+    check(!SDL_IsTextInputActive(), "Gameplay suspends text composition");
     SDL_PushEvent(&focus);
     input.captureKey = true;
     input.ProcessEvents(nullptr);
     check(!input.IsDown(GameAction::QuickSwitch) && !input.captureKey,
           "round2 focus loss clears held actions and capture state");
+    check(SDL_IsTextInputActive(), "Alt-Tab restores the previous text input state");
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+    SDL_PushEvent(&focus);
+    input.ProcessEvents(nullptr);
+    check(!SDL_IsTextInputActive(), "Returning to a match suspends text composition again");
+    input.SetGameplayTextInputSuppressed(false);
+    check(SDL_IsTextInputActive(), "Leaving the match restores the previous text input state");
     input.gameplayContext = false;
     input.bindings.keys[static_cast<int>(GameAction::Pause)] = InputBinding::Mouse(SDL_BUTTON_X2);
     mouse.button.button = SDL_BUTTON_X2;
@@ -5265,6 +5482,7 @@ static void TestPix34Input() {
     legacy.SetInt("bindings", "0", SDL_SCANCODE_Q);
     legacy.SetInt("bindings", "1", SDL_SCANCODE_F1);
     legacy.SetBool("bindings", "left_handed", true);
+    legacy.SetInt("radar", "hud_size", 120);
     legacy.Save(savePath.string());
     SaveManager migrated;
     migrated.Load();
@@ -5277,11 +5495,33 @@ static void TestPix34Input() {
     check(legacyBindings[GameAction::Fire] == InputBinding::Mouse(SDL_BUTTON_RIGHT) &&
           legacyBindings[GameAction::Scope] == InputBinding::Mouse(SDL_BUTTON_LEFT),
           "round2 legacy handedness migrates into independent mouse bindings");
+    check(migrated.GetSettings().radarHudSize == Tuning::DefaultRadarHudSize,
+          "A legacy radar at the old default upgrades to the larger size");
+    migrated.MutableSettings().radarHudSize = 200;
     migrated.Save();
     SaveManager migratedAgain;
     migratedAgain.Load();
     check(migratedAgain.GetSettings().bindings.keys == legacyBindings.keys,
           "round2 migrated named bindings remain stable after another restart");
+    check(migratedAgain.GetSettings().radarHudSize == Tuning::MinRadarHudSize,
+          "An explicitly saved small radar stays small after migration");
+    legacy.SetInt("radar", "hud_size", 210);
+    legacy.Save(savePath.string());
+    SaveManager customLegacy;
+    customLegacy.Load();
+    check(customLegacy.GetSettings().radarHudSize == 210,
+          "A legacy radar with a custom size retains that size");
+    legacy.SetInt("radar", "hud_size", 160);
+    legacy.SetInt("radar", "hud_size_version", 1);
+    legacy.Save(savePath.string());
+    customLegacy.Load();
+    check(customLegacy.GetSettings().radarHudSize == Tuning::DefaultRadarHudSize,
+          "The previous release's default radar migrates to 300");
+    legacy.SetInt("radar", "hud_size", 900);
+    legacy.Save(savePath.string());
+    customLegacy.Load();
+    check(customLegacy.GetSettings().radarHudSize == Tuning::MaxRadarHudSize,
+          "A stored radar size above 500 is clamped");
     PathUtils::SetBaseDir(previous);
 }
 
@@ -5961,8 +6201,16 @@ struct EngineTestAccess {
             actions.setFogOpacity(20);actions.setScopeSensitivity(.5f);
             actions.resetSettingsSection(GameUI::SettingsSection::VisionScope);
             check(settings.fogOpacityPct==100 && settings.scopeSensitivity==1,"experience vision reset applies default values");
-            actions.setRadarHudSize(300);actions.resetSettingsSection(GameUI::SettingsSection::Radar);
-            check(settings.radarHudSize==120 && engine.cs2dOverlay.radar.hudSize==120,"experience radar reset updates the active overlay");
+            actions.setRadarHudSize(100);
+            check(engine.cs2dOverlay.radar.hudSize == Tuning::MinRadarHudSize,
+                  "Radar action clamps to 200");
+            actions.setRadarHudSize(800);
+            check(engine.cs2dOverlay.radar.hudSize == Tuning::MaxRadarHudSize,
+                  "Radar action clamps to 500");
+            actions.resetSettingsSection(GameUI::SettingsSection::Radar);
+            check(settings.radarHudSize==Tuning::DefaultRadarHudSize &&
+                  engine.cs2dOverlay.radar.hudSize==Tuning::DefaultRadarHudSize,
+                  "experience radar reset updates the active overlay");
             engine.audioManager->SetMusicVolume(7);engine.audioManager->SetMuted(true);
             actions.resetSettingsSection(GameUI::SettingsSection::Audio);
             check(engine.audioManager->GetMusicVolume()==40 && !engine.audioManager->IsMuted(),"experience audio reset applies default volume and unmute");
@@ -6435,6 +6683,23 @@ int main(int argc,char** argv) {
         EngineTestAccess::CaptureSceneryMenu(2, "build-evidence/menu-pair/mirage/game");
         return g_fail ? 1 : 0;
     }
+    if (argc > 1 && std::string(argv[1]) == "--gameplay-polish") {
+        CS2DGameTestAccess::TestPix35();
+        CS2DGameTestAccess::TestSaveGunSpacing();
+        CS2DGameTestAccess::TestPix37SmokeCoverageAndFade();
+        CS2DGameTestAccess::TestPix38SmokeActorAlpha();
+        CS2DGameTestAccess::TestPix36BulletSpeeds();
+        CS2DGameTestAccess::TestPix36HighSpeedHit();
+        CS2DGameTestAccess::TestSmokeSightRender();
+        CS2DGameTestAccess::TestTeammateFog();
+        CS2DGameTestAccess::TestPix38ShowcaseSpread();
+        CS2DGameTestAccess::TestPix36Footsteps();
+        TestPix34Input();
+        SpriteAssetReview::TestPix38RadarPerimeter();
+        SpriteAssetReview::Run();
+        std::printf("Gameplay polish: %d passed, %d failed\n", g_pass, g_fail);
+        return g_fail ? 1 : 0;
+    }
     if (argc > 1 && std::string(argv[1]) == "--pix37-coach") {
         CS2DGameTestAccess::TestPix37CoachWiring();
         CS2DGameTestAccess::TestPix37RotateSchema();
@@ -6536,10 +6801,12 @@ int main(int argc,char** argv) {
     }
     CS2DGameTestAccess::TestPerformanceInterpolation();
     CS2DGameTestAccess::TestPix35();
+    CS2DGameTestAccess::TestSaveGunSpacing();
     CS2DGameTestAccess::TestPix36BulletSpeeds();
     CS2DGameTestAccess::TestPix36HighSpeedHit();
     CS2DGameTestAccess::TestPix36SpectateUnion();
     CS2DGameTestAccess::TestPix36Footsteps();
+    CS2DGameTestAccess::TestTeammateFog();
     CS2DGameTestAccess::TestPix36DefuseIsolation();
     CS2DGameTestAccess::TestPix36ScopeLevelsAndLensPlayer();
     CS2DGameTestAccess::TestPix37DefuseRangeAndLos();
@@ -6549,6 +6816,7 @@ int main(int argc,char** argv) {
         CS2DGameTestAccess::TestPix37VisualEvidence();
     CS2DGameTestAccess::TestPix37NoWalkBob();
     CS2DGameTestAccess::TestPix37SmokeCoverageAndFade();
+    CS2DGameTestAccess::TestSmokeSightRender();
     CS2DGameTestAccess::TestPix38OutlineNoBob();
     CS2DGameTestAccess::TestPix38SmokeActorAlpha();
     CS2DGameTestAccess::TestPix38FireTileSmaller();

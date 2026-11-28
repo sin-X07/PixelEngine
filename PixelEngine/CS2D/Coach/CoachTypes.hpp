@@ -31,7 +31,7 @@ enum class Tempo { Slow = 0, Normal, Fast };
 // Eco=不花；Half=半起留钱；Force=强起掏空；Full=满起；AntiEco=我满/富且敌穷时的购买叠加
 enum class BuyPlan { Eco = 0, Half, Force, Full, AntiEco };
 
-// 队员定位（影响移速倍率、补枪资格、远追许可）
+// 队员定位（影响补枪资格与远追许可）
 enum class CoachRole { Entry = 0, Support, Lurk, Anchor, Awper };
 
 // 到位后的站姿（决定"到了之后怎么守"，而不是只决定去哪）

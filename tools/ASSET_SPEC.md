@@ -217,8 +217,8 @@
 | `bomb_plant.wav` | C4 下包 |
 | `bomb_defuse.wav` | C4 拆包 |
 | `bomb_beep.wav` | C4 滴答 |
-| `round_win.wav` | 回合胜利 |
 | `sfx_hit.wav` | 命中 |
+| `sfx_headshot.wav` | 爆头命中 |
 | `sfx_kill.mp3` | 击杀 |
 | `sfx_armor_hit.wav` | 护甲受击 |
 | `sfx_footstep.mp3` | 脚步 |

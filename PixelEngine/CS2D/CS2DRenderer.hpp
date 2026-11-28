@@ -1,4 +1,5 @@
 #pragma once
+#include "CharacterFrames.hpp"
 #include <functional>
 #include "AimLineStyle.hpp"
 #include "Tuning.hpp"
@@ -23,7 +24,7 @@ struct SpriteDrawParams {
     float meleeSwing = 0;
     float x       = 0.0f;
     float y       = 0.0f;
-    float size    = Tuning::PlayerSize; // 角色视觉盒与碰撞盒共享尺寸。
+    float size    = Tuning::PlayerSize; // 角色视觉盒与射击命中轮廓共享尺寸。
     float aimAngle = 0.0f;
     int   spriteKey  = 0;   // 0=CT头盔, 1=T无头盔, 2=T备选
     int   weaponId   = 0;   // WeaponId（决定手持武器贴图）
@@ -31,6 +32,7 @@ struct SpriteDrawParams {
     int   animState  = 0;   // 0=Idle, 1=Walk, 2=Shoot, 3=Dead
     float animTimer  = 0.0f;
     float deathTimer = 0.0f;
+    bool  hurt = false;
     Uint8 alpha      = 255;
     // 契约 v1 第 5 节：阵营/标识只复用「已通过可见性剔除」的 sprite
     Team  team        = Team::None;
@@ -41,10 +43,10 @@ struct SpriteDrawParams {
 // 序列帧精灵图元数据：3 行 × 2 列，其中 3 格对应长枪、近战与短枪姿态
 struct SpriteSheetDef {
     SDL_Texture* tex  = nullptr;
-    int frameW   = 32;
-    int frameH   = 32;
-    int cols     = 2;
-    int rows     = 3;
+    int frameW   = CharacterFrames::Width;
+    int frameH   = CharacterFrames::Width;
+    int cols     = CharacterFrames::Columns;
+    int rows     = CharacterFrames::Rows;
 };
 
 class CS2DRenderer {
@@ -120,7 +122,7 @@ public:
         Shape shape = Shape::Circle;
     };
     // C4 携带者后背的贴图（取代旧的黄色菱形标记）。angle 用于让背包随人物朝向转动。
-    void DrawBackpackC4(float worldX, float worldY, float size, float aimAngle, float timeSec);
+    void DrawBackpackC4(float worldX, float worldY, float size, float aimAngle, float timeSec, Uint8 alpha = 255);
 
     void SetConeAngleDeg(float angle) { vis_.SetConeAngleDeg(angle); }
     void DrawAimLine(float playerX, float playerY, float angle,
@@ -146,11 +148,9 @@ public:
     void DrawVisionFog(float playerX, float playerY, float aimAngle);
     // 视野遮罩（多观察者并集：观战自由视角 = 存活队友视锥并集）。
     // 与单观察者版本共用同一套像素循环，逐像素取并集最大值，软边/雾色完全一致。
-    void DrawVisionFogUnion(const VisibilityQuery::Observer* observers, std::size_t count);
+    void DrawVisionFogUnion(const VisibilityQuery::Observer* observers, std::size_t count,
+                            const std::vector<SmokeField::Volume>& smoke = {});
 
-    // 烟雾云 / 闪光致盲整屏覆盖
-    void DrawSmokeCloud(float worldX, float worldY, float worldRadius,
-                        float age, float expandTime, float life, float maxLife, float seed);
     // 燃烧弹火区：地面火焰贴图（火焰全部走地图贴图逻辑，不再叠矢量火焰）
     void DrawFireCells(const std::vector<Vec2>& cells,float x,float y,float radius,float age,float life,float seed);
     void DrawFlashOverlay(Uint8 alpha);
@@ -269,15 +269,8 @@ private:
     void DrawTileFallback(int gid, const SDL_Rect& dst) const;
 
     // ========= 精灵系统 =========
-    // 三张角色序列帧贴图（2列×3行；切片帧按武器槽固定，不再循环播放）
-    // 敌我轮廓素材（PIX-16 修复）：与角色精灵同尺寸同帧，白色描边，
-    // 运行时用 SDL_SetTextureColorMod 着成「友军蓝 / 敌军红 / 自己白」
-    SpriteSheetDef ctOutlineSheet_   {};
-    SpriteSheetDef tOutlineSheet_    {};
-    SpriteSheetDef tAltOutlineSheet_ {};
-    SpriteSheetDef ctSheet_   {};   // soldier_with_helmet    64×96 → 32×32/frame
-    SpriteSheetDef tSheet_    {};   // soldier_no_helmet      64×96 → 32×32/frame
-    SpriteSheetDef tAltSheet_ {};   // soldier_by_risingXD   64×94 → 32×31/frame
+    SpriteSheetDef playerSheet_{};
+    SpriteSheetDef outlineSheet_{};
 
     // 武器贴图 / 图标（索引 = WeaponId）
     std::vector<SDL_Texture*> weaponSprites_;
@@ -295,12 +288,11 @@ private:
     SDL_Texture* radarMapTex_ = nullptr;
     std::array<SDL_Texture*, 2> radarFrameTex_{};
     std::array<int, 2> radarFrameSize_{};
-    float radarImgX_ = 0.0f, radarImgY_ = 0.0f; // 图像在底图内的偏移（letterbox）
-    float radarImgW_ = 0.0f, radarImgH_ = 0.0f;
+    SDL_FRect radarWorldRect_{};
     void BuildRadarTexture();
 
     void DrawWeaponForCharacter(float cx, float cy, float size, float aimAngle,
-                                int weaponSlot, int weaponId, bool muzzleFlash, float meleeSwing = 0);
+                                int weaponSlot, int weaponId, bool muzzleFlash, float meleeSwing, Uint8 alpha, float forwardGrip, float rightGrip);
     void DrawMuzzleFlash(float cx, float cy, float size, float aimAngle, int weaponSlot);
 
     // ========= 视野遮罩 =========

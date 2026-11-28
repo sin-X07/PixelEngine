@@ -147,6 +147,11 @@ private:
 
     ActorId NextTeammateBot(const CS2DSimulation& sim, ActorId from, int dir) const;
 
+    struct PendingBolt {
+        WeaponId weapon = WeaponId::None;
+        float remaining = 0.0f;
+    };
+    std::array<PendingBolt, kMaxActors> pendingBolts_{};
     IAudioSink* audioSink_ = nullptr;
     std::array<int, kMaxActors> plantingChannels_{};
     std::array<int, kMaxActors> defuseChannels_{};

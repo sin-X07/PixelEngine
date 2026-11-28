@@ -11,6 +11,8 @@ void MixPlayer(TickHasher& h, const CS2DGame::Player& p) {
     h.MixFloat(p.vx);
     h.MixFloat(p.vy);
     h.MixFloat(p.aimAngle);
+    h.MixFloat(p.collisionAngle);
+    h.MixFloat(p.hurtTimer);
     h.MixFloat(p.aimKick);
     h.MixFloat(p.aimDistance);
     h.MixFloat(p.recoilRecoveryTimer);

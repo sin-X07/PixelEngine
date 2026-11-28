@@ -110,10 +110,16 @@ void CS2DSimulation::RespawnAllForRound(bool carryWeapons) {
     nextBulletVisualId_ = 1;
 
     EnsureBotAi();
+    std::vector<bool> survivedRound;
+    survivedRound.reserve(actors_.size());
+    for (auto& actor : actors_) {
+        survivedRound.push_back(carryWeapons && actor.alive);
+        if (actor.IsActive()) actor.alive = false;
+    }
     for (size_t i = 0; i < actors_.size(); ++i) {
         auto& actor = actors_[i];
         if (!actor.IsActive()) continue;
-        const bool survived = carryWeapons && actor.alive;
+        const bool survived = survivedRound[i];
 
         const WeaponId w0 = actor.weapons[0];
         const WeaponId w1 = actor.weapons[1];
@@ -132,18 +138,20 @@ void CS2DSimulation::RespawnAllForRound(bool carryWeapons) {
         std::copy(std::begin(actor.grenades), std::end(actor.grenades), grenades.begin());
 
         if (actor.IsHuman()) {
+            if (!TryPlaceAtSpawn(actor, actor.team, false)) continue;
+            ResetFootstepStride(actor);
             actor.health = actor.maxHealth;
             actor.alive = true;
             actor.reloading = false;
             actor.reloadTimer = 0.0f;
             actor.deathTimer = 0.0f;
+            actor.hurtTimer = 0.0f;
             actor.vx = actor.vy = 0.0f;
             actor.holdingC4 = false;
             actor.plantProgress = 0.0f;
             actor.flashTimer = 0.0f;
             actor.flashPeak = 0.0f;
             actor.defuseProgress = 0.0f;
-            PickSpawnForTeam(actor.team, actor.x, actor.y);
 
             if (survived) {
                 actor.weapons[0] = w0;

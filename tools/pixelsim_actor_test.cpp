@@ -2,6 +2,7 @@
 #include "Core/ActorTypes.hpp"
 #include "Core/PresentationContract.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -334,7 +335,9 @@ void TestMultiHumanC4PlantDefuseIsolation() {
 }
 
 void TestSpectateHumanTeammateAndControllerSwitch() {
-    CS2DGame game;
+    struct SpectateFixture : CS2DGame {
+        using CS2DSimulation::FireBullet;
+    } game;
     Check(LoadBombDefusal(game, 21), "spectate-switch: LoadMapHeadless succeeds");
 
     Check(game.SetActorController(1, ControllerKind::Human, 301, "BuddyHuman"),
@@ -368,19 +371,10 @@ void TestSpectateHumanTeammateAndControllerSwitch() {
     buddy->y = ay;
     shooter->x = sx;
     shooter->y = sy;
-    shooter->SetSlotWeapon(0, WeaponId::AWP);
-    game.SwitchWeaponSlotFor(2, 0);
-    shooter->ammo = 5;
-    shooter->shootCooldown = 0.0f;
-    shooter->prevMouseDown = false;
-
-    for (int tick = 0; tick < 30 && local->alive; ++tick) {
-        ActorInput fire{};
-        fire.fire = true;
-        fire.aimWorldX = local->x;
-        fire.aimWorldY = local->y;
-        game.UpdateMultiActor(1.0f / 60.0f, {{0, ActorInput{}}, {1, ActorInput{}}, {2, fire}}, nullptr);
-    }
+    game.FireBullet(shooter->x, shooter->y, Tuning::Pi, WeaponDB::Get(WeaponId::AWP),
+                    shooter->id, shooter->team);
+    for (int tick = 0; tick < 30 && local->alive; ++tick)
+        game.UpdateMultiActor(1.0f / 60.0f, {}, nullptr);
     Check(!local->alive && game.IsDeathFreeze(),
           "spectate-switch: local Human enters death freeze when killed");
 
@@ -408,6 +402,182 @@ void TestSpectateHumanTeammateAndControllerSwitch() {
     Check(game.GetLocalActorId() == 0, "spectate-switch: invalid SetLocalActorId is ignored");
 }
 
+struct CollisionFixture : CS2DSimulation {
+    using CS2DSimulation::MoveWithCollision;
+    using CS2DSimulation::RespawnAllForRound;
+    using CS2DSimulation::SpawnPlayer;
+
+    bool SetOpenMap(int tiles, int tileSize) {
+        CS2DMapData map;
+        map.mapWidth = map.mapHeight = tiles;
+        map.tileWidth = map.tileHeight = tileSize;
+        return GetWorld().Build(map);
+    }
+};
+
+bool ActorsAreSeparated(const CS2DSimulation& sim) {
+    const auto& actors = sim.GetActors();
+    for (size_t i = 0; i < actors.size(); ++i) {
+        const auto& a = actors[i];
+        if (!a.IsActive() || !a.alive) continue;
+        for (size_t j = i + 1; j < actors.size(); ++j) {
+            const auto& b = actors[j];
+            if (!b.IsActive() || !b.alive) continue;
+            if (ActorCollision::Overlaps(ActorCollision::Actor(a.x, a.y, a.size, a.collisionAngle),
+                                         ActorCollision::Actor(b.x, b.y, b.size, b.collisionAngle)))
+                return false;
+        }
+    }
+    return true;
+}
+
+void TestSolidCharacters() {
+    CollisionFixture sim;
+    Check(sim.LoadMapHeadless(FindMapPath()), "solid actors: load a map");
+    Check(sim.SetOpenMap(30, 16), "solid actors: build an open fixture");
+    for (ActorId id = 2; id < kMaxActors; ++id)
+        sim.SetActorController(id, ControllerKind::Empty);
+
+    auto& a = *sim.FindActor(0);
+    auto& b = *sim.FindActor(1);
+    b.size = 20;
+    const auto approach = [&](ControllerKind mover, ControllerKind blocker, Team otherTeam) {
+        a.controller = mover;
+        b.controller = blocker;
+        a.team = Team::CT;
+        b.team = otherTeam;
+        a.alive = b.alive = true;
+        a.x = 100;
+        b.x = 160;
+        a.y = b.y = 100;
+        a.aimAngle = a.collisionAngle = b.aimAngle = b.collisionAngle = 0;
+        a.vx = 120;
+        a.vy = 0;
+        sim.MoveWithCollision(a, 1.0f);
+        const auto moverHull = ActorCollision::Actor(a.x, a.y, a.size, a.collisionAngle);
+        const auto blockerHull = ActorCollision::Actor(b.x, b.y, b.size, b.collisionAngle);
+        return ActorsAreSeparated(sim) &&
+            std::abs(blockerHull.bounds.left - moverHull.bounds.right) < .001f && a.vx == 0;
+    };
+    Check(approach(ControllerKind::Human, ControllerKind::Human, Team::CT),
+          "solid actors: human teammates stop at contact even during a long step");
+    Check(approach(ControllerKind::Human, ControllerKind::Bot, Team::T),
+          "solid actors: a human cannot walk through an enemy bot");
+    Check(approach(ControllerKind::Bot, ControllerKind::Bot, Team::CT),
+          "solid actors: bots stop at contact regardless of team");
+
+    a.vx = 120;
+    a.vy = 60;
+    sim.MoveWithCollision(a, .25f);
+    Check(a.y > b.y && ActorsAreSeparated(sim),
+          "solid actors: a blocked character can slide around the other character");
+
+    b.alive = false;
+    a.x = 100;
+    a.y = b.y;
+    a.vx = 120;
+    a.vy = 0;
+    sim.MoveWithCollision(a, 1.0f);
+    Check(a.x > b.x, "solid actors: a corpse does not block movement");
+
+    b.controller = ControllerKind::Empty;
+    b.alive = true;
+    a.x = 100;
+    a.vx = 120;
+    sim.MoveWithCollision(a, 1.0f);
+    Check(a.x > b.x, "solid actors: an inactive slot does not block movement");
+}
+
+void TestNarrowTerrainPassage() {
+    // Two four-unit tiles form an eight-unit opening, with walkable space on both sides.
+    for (const char* mode : {"cover", "center"}) {
+        CollisionFixture sim;
+        CS2DMapData map;
+        map.mapWidth = 24;
+        map.mapHeight = 20;
+        map.tileWidth = map.tileHeight = 4;
+        map.collisionMode = mode;
+        ObjectLayerDef walls;
+        walls.name = "Collisions";
+        walls.objects.push_back({"", "", 32, 0, 32, 36});
+        walls.objects.push_back({"", "", 32, 44, 32, 36});
+        map.objectLayers.push_back(walls);
+        if (!sim.GetWorld().Build(map)) {
+            Check(false, "narrow passage: build a corridor with an eight-unit opening");
+            continue;
+        }
+
+        auto& actor = sim.LocalActor();
+        constexpr float startX = 18, endX = 78, pathY = 40;
+        const float bodyRadius = actor.size * .5f;
+        Check(sim.GetWorld().CheckRectCollision(46 - bodyRadius, pathY - bodyRadius,
+                                                actor.size, actor.size),
+              "narrow passage: the original body-sized terrain box cannot fit");
+
+        actor.x = startX;
+        actor.y = pathY;
+        actor.aimAngle = actor.collisionAngle = 0;
+        actor.vx = endX - startX;
+        actor.vy = 0;
+        sim.MoveWithCollision(actor, 1.0f);
+        Check(actor.x == endX, "narrow passage: a character can cross the entire corridor");
+        actor.vx = 0;
+        actor.vy = -20;
+        actor.x = 46;
+        sim.MoveWithCollision(actor, 1.0f);
+        const auto hull = ActorCollision::Actor(actor.x, actor.y, actor.size, actor.collisionAngle);
+        Check(std::abs(hull.bounds.top - 36.0f) < .001f && actor.vy == 0,
+              "narrow passage: the same torso hull stops at the wall");
+
+        PathFinder navigation;
+        navigation.Build(sim.GetWorld(), Tuning::PathAgentRadius);
+        std::vector<PathFinder::Point> path;
+        Check(navigation.IsWalkableWorld(46, pathY) &&
+              navigation.HasLineOfSight(startX, pathY, endX, pathY) &&
+              navigation.FindPath(startX, pathY, endX, pathY, path),
+              "narrow passage: BOT navigation allows the same corridor");
+    }
+}
+
+void TestSolidSpawns() {
+    CollisionFixture sim;
+    if (!sim.LoadMapHeadless(FindMapPath())) {
+        Check(false, "solid spawns: load Dust II");
+        return;
+    }
+    Check(ActorsAreSeparated(sim), "solid spawns: initial humans and bots do not overlap");
+    Check(sim.SetOpenMap(20, 16), "solid spawns: build a map without spawn markers");
+    sim.RespawnAllForRound(true);
+    Check(ActorsAreSeparated(sim) &&
+          std::count_if(sim.GetActors().begin(), sim.GetActors().end(), [](const auto& actor) {
+              return actor.IsActive() && actor.alive;
+          }) == kMaxActors, "solid spawns: a shared fallback places all ten characters separately");
+
+    auto& a = *sim.FindActor(0);
+    auto& b = *sim.FindActor(1);
+    sim.SetActorController(1, ControllerKind::Empty);
+    b.x = a.x;
+    b.y = a.y;
+    Check(sim.SetActorController(1, ControllerKind::Human) && ActorsAreSeparated(sim),
+          "solid spawns: reactivating a slot relocates it away from an occupied position");
+
+    for (ActorId id = 2; id < kMaxActors; ++id)
+        sim.SetActorController(id, ControllerKind::Empty);
+    Check(sim.SetOpenMap(1, 8), "solid spawns: build a one-character arena");
+    a.collisionAngle = b.collisionAngle = 0;
+    b.x = 6;
+    b.y = 4;
+    a.alive = false;
+    sim.SpawnPlayer(a);
+    Check(!a.alive, "solid spawns: a full arena leaves the respawning character dead");
+    b.alive = false;
+    sim.SpawnPlayer(a);
+    const auto aHull = ActorCollision::Actor(a.x, a.y, a.size, a.collisionAngle);
+    Check(a.alive && aHull.bounds.left >= -.001f && aHull.bounds.right <= 8.001f &&
+          aHull.bounds.top >= -.001f && aHull.bounds.bottom <= 8.001f,
+          "solid spawns: the character can respawn once the space is available");
+}
+
 } // namespace
 
 int main() {
@@ -415,6 +585,9 @@ int main() {
     TestMultiHumanMoveBuyRefundAndCombat();
     TestMultiHumanC4PlantDefuseIsolation();
     TestSpectateHumanTeammateAndControllerSwitch();
+    TestSolidCharacters();
+    TestNarrowTerrainPassage();
+    TestSolidSpawns();
 
     std::printf("\n===== pixelsim_actor_test: %d passed, %d failed =====\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;

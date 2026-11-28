@@ -27,10 +27,6 @@ constexpr float ScopeMoveMul = 0.6f;
 // 全地图共享的固定世界属性，按高清地图的全局空间基准校准。
 constexpr float PlayerSize = 14.0f;
 constexpr float SmokeRadius = 140.0f;
-// 烟雾视觉半径相对判定半径的倍率：判定用的有效半径不变，
-// 但渲染要盖住「看起来有烟」的全部区域，否则会出现
-// 「人物明明在烟里却完全没被遮」的判定/视觉错位。
-constexpr float SmokeVisualRadiusMul = 1.32f;
 constexpr float PlayerAcceleration = 1200.0f;
 constexpr float PlayerStopSpeed = 2.0f;
 constexpr float BulletHitPadding = 4.0f;
@@ -73,6 +69,9 @@ constexpr float RecoilRifle = 0.6f, RecoilSniper = 2.5f, RecoilSmg = 0.35f;
 constexpr float RecoverRifle = 6.0f, RecoverSniper = 4.0f, RecoverSmg = 8.0f;
 constexpr float BloomSniper = 10.0f, BloomSmg = 24.0f;
 constexpr float DegreesToRadians = 3.14159265f / 180.0f;
+constexpr int MinRadarHudSize = 200;
+constexpr int MaxRadarHudSize = 500;
+constexpr int DefaultRadarHudSize = 300;
 constexpr float RadarFadeStart = 4.0f, RadarFadeEnd = 6.0f;
 constexpr float NadeThrowSpeedMin = 360.0f, NadeThrowSpeedMax = 920.0f;
 constexpr float NadeFriction = 2.0f;
@@ -92,12 +91,7 @@ constexpr float BuyWindowSeconds = 15.0f;   // 开局可购买时间（秒，自
 constexpr float PlayerBaseSpeed    = 120.0f;  // 玩家基础移速（再乘武器倍率）
 constexpr float PlayerStealthSpeed = 50.0f;  // 玩家潜行移速
 constexpr float BotMoveSpeed      = 120.0f;   // BOT 基础移动速度
-constexpr float SpeedMulEntry     = 1.00f;   // 突破手
-constexpr float SpeedMulSupport   = 0.80f;   // 支援
-constexpr float SpeedMulAnchor    = 0.55f;   // 断后
-constexpr float SpeedMulLurk      = 0.70f;   // 绕后/断后（静步慢走，T26）
-constexpr float SpeedMulAwper     = 0.60f;   // 架狙（慢速，T26）
-constexpr float SpeedMulMin       = 0.30f;   // 速度倍率下限（防止不移动）
+constexpr float BotHeadAimChance[] = {.05f, .15f, .30f, .48f};
 
 // ---------------- 局部避障 ----------------
 constexpr float SepRadius        = 52.0f;    // 排斥半径
@@ -113,7 +107,8 @@ constexpr float RepathLatchRetry = 0.3f;     // P1-5：寻路方向锁存跳过�
 constexpr float ShortGoalDist    = 200.0f;   // P1-5/P2-3：短距离目标阈值（直线直达 + 放宽重算）
 constexpr float HoldSpreadRadius = 56.0f;    // P1-5：同区域多槽位驻守点环形散开半径（环上相邻两点约 43px > 40px）
 constexpr float WaypointReach    = 16.0f;     // 到达路点判定
-constexpr float PathAgentRadius  = 8.0f;     // 烘焙可行走网格的角色半径
+// Path-grid sampling is coarse. MoveWithCollision validates the oriented hull during traversal.
+constexpr float PathAgentRadius  = 2.0f;
 
 // ---------------- 受击撤退 ----------------
 constexpr float RetreatHealth    = 30.0f;    // 中弹后血量低于此值触发撤退
@@ -137,7 +132,6 @@ constexpr float BombEvacSeconds  = 8.0f;     // 引信撤离阈值（秒）：�
 // P3-savegun: CT save-gun trigger + retreat tuning (PIX-40 legacy item 3).
 constexpr int   SaveGunMaxAliveCT  = 2;     // trigger: CT alive <= this
 constexpr int   SaveGunMinAliveT   = 3;     // trigger: T alive >= this
-constexpr float SaveGunRetreatRing = 130.0f; // retreat spread around CT spawn centroid
 constexpr float SaveGunMinBombDist = 420.0f; // retreat point must be this far from the bomb
 constexpr float DefuseCoverRing  = 180.0f;   // CT 拆包时其余人的掩护环半径
 constexpr float DefuseCoverDist  = 110.0f;   // P0-3：掩护手架枪点距炸弹的距离（220px 拆包近点统计内，接替拆包只需一步）
@@ -224,18 +218,19 @@ constexpr float DefuseHearSpreadMul = 0.72f;  // 听到拆包 → 散布降到 7
 
 // ---------------- 脚步 ----------------
 // 脚步按「实际位移」触发，玩家与 BOT 共用同一套：每走满一个步幅放一声。
-// 步幅 = 2 × PlayerSize（一个身位直径走一步）。对应步频：
-//   匕首 120 px/s → 0.23 s/步；步枪约 96 px/s → 0.29 s/步；开镜 AWP 约 62 px/s → 0.45 s/步。
-// 用位移而不是速度，卡墙（有输入无位移）不会出声，移速变化时步频自然跟随。
-constexpr float FootstepStride     = 28.0f;  // 每步的世界距离（px）
-constexpr float FootstepStillSpeed = 10.0f;  // 低于此速度视为静止（不累计）
-constexpr int   FootstepMaxPerFrame = 2;     // 单帧最多触发步数（防卡顿后连响）
+// 全速跑动约每 0.37s 一步。卡墙时无位移，潜行时不累计。
+constexpr float FootstepStride = 44.0f;
 
 // ---------------- 脚步声细节 ----------------
 // 普通跑动会暴露位置；静步（玩家 Shift / BOT 的 lurk 慢走）不出声。
 // 脚步声只让「听见的那只 BOT」自己知道，不进入团队情报网。
 constexpr float FootstepMemory     = 2.5f;   // 听到后记住最后位置的时间
 constexpr float BotStealthSpeed    = 50.0f;  // BOT 静步速度（与玩家潜行一致）
+
+constexpr float BotSpeed(bool stealth) {
+    return stealth ? BotStealthSpeed : BotMoveSpeed;
+}
+
 
 // ---------------- C4 掉落：回收 / 蹲守 ----------------
 // T 全队本性知道 C4 掉落位置（该信息对己方始终可见）。
@@ -305,7 +300,6 @@ constexpr float SearchWindowSec     = 40.0f;   // 回合开始后可搜点的时
 // 角色动态重算
 constexpr float RoleRefreshInterval = 2.0f;    // 重算间隔
 constexpr float RoleSwitchCooldown  = 8.0f;    // 同一 BOT 两次换角色的最短间隔
-constexpr float RoleTransitionSec   = 3.0f;    // 速度倍率过渡时间
 
 // 教练指令变更预算
 constexpr float IntentMinHold       = 10.0f;   // 意图最短保持

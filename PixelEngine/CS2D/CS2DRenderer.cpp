@@ -131,9 +131,8 @@ void CS2DRenderer::Clean() {
     }
     tilesetTextures_.clear();
 
-    if (ctSheet_.tex)   { SDL_DestroyTexture(ctSheet_.tex);   ctSheet_.tex   = nullptr; }
-    if (tSheet_.tex)    { SDL_DestroyTexture(tSheet_.tex);    tSheet_.tex    = nullptr; }
-    if (tAltSheet_.tex) { SDL_DestroyTexture(tAltSheet_.tex); tAltSheet_.tex = nullptr; }
+    if (playerSheet_.tex)  { SDL_DestroyTexture(playerSheet_.tex);  playerSheet_.tex = nullptr; }
+    if (outlineSheet_.tex) { SDL_DestroyTexture(outlineSheet_.tex); outlineSheet_.tex = nullptr; }
 
     for (auto*& t : weaponSprites_) { if (t) { SDL_DestroyTexture(t); t = nullptr; } }
     for (auto*& t : weaponIcons_)   { if (t) { SDL_DestroyTexture(t); t = nullptr; } }
@@ -220,23 +219,8 @@ void CS2DRenderer::SetWorld(const CS2DWorld* world) {
         }
     }
 
-    // ---- 加载角色精灵（2列×3行；切片帧按武器槽固定，不循环播放） ----
-    ctSheet_.tex     = LoadTexture(mapDir_ + "/../sprites/ct_player.png");
-    ctSheet_.frameW  = 512; ctSheet_.frameH = 512; ctSheet_.cols = 2; ctSheet_.rows = 3;
-
-    tSheet_.tex      = LoadTexture(mapDir_ + "/../sprites/t_player.png");
-    tSheet_.frameW   = 512; tSheet_.frameH  = 512; tSheet_.cols  = 2; tSheet_.rows  = 3;
-
-    tAltSheet_.tex   = LoadTexture(mapDir_ + "/../sprites/t_player_alt.png");
-    tAltSheet_.frameW = 512; tAltSheet_.frameH = 512; tAltSheet_.cols = 2; tAltSheet_.rows = 3;
-
-    // 敌我轮廓素材（tools/gen_outline_sprites.py 生成；缺失则退回几何环）
-    ctOutlineSheet_.tex     = LoadTexture(mapDir_ + "/../sprites/ct_player_outline.png");
-    ctOutlineSheet_.frameW  = 512; ctOutlineSheet_.frameH = 512; ctOutlineSheet_.cols = 2; ctOutlineSheet_.rows = 3;
-    tOutlineSheet_.tex      = LoadTexture(mapDir_ + "/../sprites/t_player_outline.png");
-    tOutlineSheet_.frameW   = 512; tOutlineSheet_.frameH = 512; tOutlineSheet_.cols = 2; tOutlineSheet_.rows = 3;
-    tAltOutlineSheet_.tex   = LoadTexture(mapDir_ + "/../sprites/t_player_alt_outline.png");
-    tAltOutlineSheet_.frameW = 512; tAltOutlineSheet_.frameH = 512; tAltOutlineSheet_.cols = 2; tAltOutlineSheet_.rows = 3;
+    playerSheet_.tex = LoadTexture(mapDir_ + "/../sprites/player_sheet.png");
+    outlineSheet_.tex = LoadTexture(mapDir_ + "/../sprites/player_sheet_outline.png");
 
     // ---- 武器贴图 / 图标（来自 WeaponDB，索引 = WeaponId）----
     const int wcount = static_cast<int>(WeaponId::Count);
@@ -262,9 +246,8 @@ void CS2DRenderer::SetWorld(const CS2DWorld* world) {
     for (int i = 1; i < wcount; ++i) {
         if (weaponSprites_[i]) ++wOk; else ++wFail;
     }
-    std::cout << "[CS2DRenderer] 角色精灵: CT=" << (ctSheet_.tex ? "OK" : "FAIL")
-              << " T=" << (tSheet_.tex ? "OK" : "FAIL")
-              << " T_alt=" << (tAltSheet_.tex ? "OK" : "FAIL")
+    std::cout << "[CS2DRenderer] 角色合表: " << (playerSheet_.tex ? "OK" : "FAIL")
+              << " | 描边 " << (outlineSheet_.tex ? "OK" : "FAIL")
               << " | 武器贴图 " << wOk << "/" << (wOk + wFail)
               << " | Bullet=" << (bulletTex_ ? "OK" : "FAIL") << std::endl;
 
@@ -772,45 +755,13 @@ void CS2DRenderer::MaskedCopy(SDL_Texture *texture, const SDL_Rect *source, cons
 }
 
 void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
-    // 选序列帧 sheet
-    const SpriteSheetDef *sheet = nullptr;
-    if (p.spriteKey == 0)
-        sheet = &ctSheet_;
-    else if (p.spriteKey == 1)
-        sheet = &tSheet_;
-    else
-        sheet = &tAltSheet_;
-
-    if (!sheet || !sheet->tex)
-        return;
-
-    // ---- 按武器槽固定切片（死亡用主武器帧 + 倾斜淡出） ----
-    int frameCol = 0, frameRow = 0; // 默认：第1行第1列（主武器）
-    if (p.animState != 3) {         // 非死亡状态才按槽位切帧
-        switch (p.weaponSlot) {
-        case 4:
-        case 1:
-            frameCol = 1;
-            frameRow = 1;
-            break; // 副武器：第2行第2列
-        case 2:
-        case 3:
-            frameCol = 0;
-            frameRow = 1;
-            break; // 近战：  第2行第1列
-        default:
-            frameCol = 0;
-            frameRow = 0;
-            break; // 主武器：第1行第1列
-        }
-    }
-
-    // ---- srcRect：从整张图中"取景框"切出固定帧 ----
-    SDL_Rect src;
-    src.x = frameCol * sheet->frameW;
-    src.y = frameRow * sheet->frameH;
-    src.w = sheet->frameW;
-    src.h = sheet->frameH;
+    if (p.alpha == 0) return;
+    const auto* sheet = &playerSheet_;
+    if (!sheet->tex) return;
+    const bool dead = p.animState == 3;
+    const int column = CharacterFrames::Column(p.weaponSlot, p.hurt, dead, p.deathTimer);
+    const int row = CharacterFrames::Row(p.spriteKey);
+    const SDL_Rect src{column * sheet->frameW, row * sheet->frameH, sheet->frameW, sheet->frameH};
 
     // ---- 屏幕坐标：视觉盒严格等于命中盒 p.size ----
     const float cx = (p.x - cameraX_) * zoom_;
@@ -818,14 +769,11 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
     const float sz = p.size * zoom_;
     Uint8 alpha = p.alpha;
 
-    // 死亡动画：倾斜 + 淡出
-    float tiltDeg = 0.0f;
-    if (p.animState == 3) {
-        tiltDeg = -90.0f;
-        const float fadeFactor = std::max(0.0f, 1.0f - p.deathTimer / 2.0f);
-        alpha = static_cast<Uint8>(alpha * fadeFactor);
-        if (alpha < 5)
-            return;
+    if (dead) {
+        const float life = CharacterFrames::CorpseSeconds - CharacterFrames::FallSeconds;
+        const float fade = std::clamp((CharacterFrames::CorpseSeconds - p.deathTimer) / life, 0.0f, 1.0f);
+        alpha = static_cast<Uint8>(alpha * fade);
+        if (alpha < 5) return;
     }
 
     // 行走不再做上下 bobbing：角色与瞄准线共用同一个世界锚点，
@@ -834,7 +782,7 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
 
     // 射击后坐力（世界单位）
     float xOff = 0.0f;
-    if (p.animState == 2) {
+    if (p.animState == 2 && !p.hurt) {
         xOff = -std::max(0.0f, 1.0f - p.animTimer * 6.0f) * 1.6f * zoom_;
     }
 
@@ -846,22 +794,14 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
 
     SDL_SetTextureAlphaMod(sheet->tex, alpha);
     SDL_FPoint center = {sz * 0.5f, sz * 0.5f};
-    // 最新三套人物的全部姿势均朝上，统一旋转到实际瞄准方向。
-    constexpr float poseAngleOffset = 90.0f;
-    const float charAngle =
-        p.aimAngle * 180.0f / 3.14159265f + tiltDeg + (p.animState == 3 ? 0.0f : poseAngleOffset);
+    const float poseAngleOffset = column == CharacterFrames::Falling ? 0.0f : 90.0f;
+    const float charAngle = p.aimAngle / Tuning::DegreesToRadians + poseAngleOffset;
 
     // ---- 敌我轮廓素材（紧贴角色剪影）----
     // 友军蓝 / 敌军红 / 自己白；白色描边素材 + ColorMod，所以一份素材服务三色。
     // 先画轮廓再画角色，轮廓被本体盖住内侧，只剩贴边的一圈。
     {
-        const SpriteSheetDef *outline = nullptr;
-        if (p.spriteKey == 0)
-            outline = &ctOutlineSheet_;
-        else if (p.spriteKey == 1)
-            outline = &tOutlineSheet_;
-        else
-            outline = &tAltOutlineSheet_;
+        const auto* outline = &outlineSheet_;
 
         Uint8 rr = 236, gg = 88, bb = 78; // 敌军：红
         if (p.localPlayer) {
@@ -875,7 +815,7 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
             bb = 245;
         } // 友军：蓝
 
-        if (outline && outline->tex && p.animState != 3) {
+        if (outline->tex && !dead) {
 #if SDL_VERSION_ATLEAST(2, 0, 12)
             // 最近邻采样：1px 描边不会被双线性插值糊成 2px
             SDL_SetTextureScaleMode(outline->tex, SDL_ScaleModeNearest);
@@ -894,7 +834,7 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
                         for (int ox = -1; ox <= 1; ++ox) {
                             const float px = x + ox * step, py = y + oy * step;
                             if (BodyGeometry::Contains(p.spriteKey, p.weaponSlot, p.x, p.y, p.size,
-                                                       p.aimAngle, p.animState, p.animTimer, px, py) &&
+                                                       p.aimAngle, p.animState, p.animTimer, px, py, p.hurt) &&
                                 characterVisibility(px, py))
                                 return true;
                         }
@@ -911,10 +851,19 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
     MaskedCopy(sheet->tex, &src, dst, charAngle);
     SDL_SetTextureAlphaMod(sheet->tex, 255);
 
-    // 武器
-    if (p.animState != 3) {
+    if (!dead) {
+        const bool melee = WeaponDB::Get(static_cast<WeaponId>(p.weaponId)).cls == WeaponClass::Melee;
+        float forward = melee ? Tuning::MeleeGripForwardMul : .35f;
+        float right = melee ? Tuning::MeleeGripRightMul : 0.0f;
+        if (column == 1) {
+            forward = .42f;
+            right = row == 1 ? .10f : 0.0f;
+        } else if (column == CharacterFrames::Hurt) {
+            forward = row == 1 ? .24f : .045f;
+            right = .45f;
+        }
         DrawWeaponForCharacter(cx + xOff, cy + yOff, p.size, p.aimAngle, p.weaponSlot, p.weaponId,
-                               p.animState == 2, p.meleeSwing);
+                               p.animState == 2 && !p.hurt, p.meleeSwing, alpha, forward, right);
     }
 }
 // 枪口火焰：cx/cy 为武器中心的屏幕坐标
@@ -1028,7 +977,8 @@ void CS2DRenderer::DrawMuzzleFlash(float cx, float cy, float size, float aimAngl
 }
 
 void CS2DRenderer::DrawWeaponForCharacter(float cx, float cy, float size, float aimAngle,
-                                          int weaponSlot, int weaponId, bool muzzleFlash, float meleeSwing) {
+                                          int weaponSlot, int weaponId, bool muzzleFlash, float meleeSwing, Uint8 alpha,
+                                          float forwardGrip, float rightGrip) {
     if (weaponId <= 0 || weaponId >= static_cast<int>(weaponSprites_.size())) return;
     SDL_Texture* tex = weaponSprites_[weaponId];
     if (!tex) return;
@@ -1040,11 +990,9 @@ void CS2DRenderer::DrawWeaponForCharacter(float cx, float cy, float size, float 
                           : (weaponSlot == 3) ? 4.4f   // 投掷物手持：缩小
                           : Tuning::PrimaryDrawSize;
 
-    // 武器绘制在精灵前方偏移
-    const float offset = size * 0.35f * zoom_;
     const bool melee = def.cls == WeaponClass::Melee;
-    const float rightOffset = melee ? size*Tuning::MeleeGripRightMul*zoom_ : 0;
-    const float forwardOffset = melee ? size*Tuning::MeleeGripForwardMul*zoom_ : offset;
+    const float forwardOffset = size * forwardGrip * zoom_;
+    const float rightOffset = size * rightGrip * zoom_;
     const float weaponAngle = aimAngle + (melee ? std::sin(std::clamp(meleeSwing,0.0f,1.0f)*3.14159265f)*.6f : 0);
     const float extension = melee ? weaponSz*Tuning::MeleeGripToCenterMul*zoom_ : 0;
     const float wx = cx + std::cos(aimAngle)*forwardOffset - std::sin(aimAngle)*rightOffset + std::cos(weaponAngle)*extension;
@@ -1057,12 +1005,16 @@ void CS2DRenderer::DrawWeaponForCharacter(float cx, float cy, float size, float 
     const float drawW = textureW * scale;
     const float drawH = textureH * scale;
     SDL_FRect wdst{wx - drawW * 0.5f, wy - drawH * 0.5f, drawW, drawH};
-    SDL_FPoint wcenter{drawW * 0.5f, drawH * 0.5f};
+    SDL_SetTextureAlphaMod(tex, alpha);
     MaskedCopy(tex,nullptr,wdst,weaponAngle * 180.0f / 3.14159265f + degOffset);
+    SDL_SetTextureAlphaMod(tex, 255);
 
     // 开枪瞬间的枪口火焰（近战/投掷物不画）
     if (muzzleFlash && def.cls != WeaponClass::Melee && def.cls != WeaponClass::Grenade) {
-        DrawMuzzleFlash(cx, cy, size, aimAngle, weaponSlot);   // wx/wy 已是屏幕坐标
+        const float muzzleOffset = (forwardGrip - .35f) * size * zoom_;
+        DrawMuzzleFlash(cx + std::cos(aimAngle) * muzzleOffset - std::sin(aimAngle) * rightOffset,
+                        cy + std::sin(aimAngle) * muzzleOffset + std::cos(aimAngle) * rightOffset,
+                        size, aimAngle, weaponSlot);
     }
 }
 
@@ -1075,8 +1027,7 @@ void CS2DRenderer::BuildRadarTexture() {
 
     if (radarMapTex_) { SDL_DestroyTexture(radarMapTex_); radarMapTex_ = nullptr; }
 
-    // 底图取 512x512，按地图宽高比内接（letterbox）
-    const int tex = 512;
+    constexpr int tex = 1536;
 
     SDL_Texture* target = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA8888,
                                             SDL_TEXTUREACCESS_TARGET, tex, tex);
@@ -1089,39 +1040,40 @@ void CS2DRenderer::BuildRadarTexture() {
 
     const float mapW = world_->GetMapPixelW();
     const float mapH = world_->GetMapPixelH();
-    float iw = static_cast<float>(tex), ih = static_cast<float>(tex);
-    if (mapW > 0.0f && mapH > 0.0f) {
-        const float sFit = std::min(static_cast<float>(tex) / mapW,
-                                    static_cast<float>(tex) / mapH);
-        iw = mapW * sFit;
-        ih = mapH * sFit;
-    }
-    radarImgX_ = (tex - iw) * 0.5f;
-    radarImgY_ = (tex - ih) * 0.5f;
-    radarImgW_ = iw;
-    radarImgH_ = ih;
-
-    if (backgroundTex_) {
-        // 雷达底图要和选阵营界面一样带上「地图边缘延伸」。
-        // perimeterTex_ 是同一套 perimeter 场景图，比地图本体大一圈；
-        // 但它不能超出 512 纹理，所以按「地图本体在该纹理里的缩放」等比缩放，
-        // 并以地图本体的左上角为锚点向外铺——延伸部分自然落在 letterbox 之外的留白上。
-        if (perimeterTex_) {
-            const float mapScale = iw / std::max(1.0f, mapW);   // 世界px → 雷达px
-            SDL_Rect dst = {
-                static_cast<int>(std::lround(radarImgX_ + perimeterWorldRect_.x * mapScale)),
-                static_cast<int>(std::lround(radarImgY_ + perimeterWorldRect_.y * mapScale)),
-                static_cast<int>(std::lround(perimeterWorldRect_.w * mapScale)),
-                static_cast<int>(std::lround(perimeterWorldRect_.h * mapScale)) };
-            SDL_SetTextureBlendMode(perimeterTex_, SDL_BLENDMODE_BLEND);
-            SDL_SetTextureAlphaMod(perimeterTex_, 165);
-            SDL_RenderCopy(renderer_, perimeterTex_, nullptr, &dst);
-            SDL_SetTextureAlphaMod(perimeterTex_, 255);
+    // At minimum zoom a rotated radar can see past the edge by sqrt(2) map widths.
+    const float longestSide = std::max(mapW, mapH);
+    const float extent = 4.0f * longestSide;
+    radarWorldRect_ = {(mapW - extent) * .5f, (mapH - extent) * .5f, extent, extent};
+    const float mapScale = tex / std::max(1.0f, extent);
+    const auto worldRect = [&](float x, float y, float w, float h) {
+        const int left = static_cast<int>(std::lround((x - radarWorldRect_.x) * mapScale));
+        const int top = static_cast<int>(std::lround((y - radarWorldRect_.y) * mapScale));
+        const int right = static_cast<int>(std::lround((x + w - radarWorldRect_.x) * mapScale));
+        const int bottom = static_cast<int>(std::lround((y + h - radarWorldRect_.y) * mapScale));
+        return SDL_Rect{left, top, right - left, bottom - top};
+    };
+    if (perimeterGroundTex_ && perimeterTileW_ > 0 && perimeterTileH_ > 0) {
+        const int x0 = static_cast<int>(std::floor(radarWorldRect_.x / perimeterTileW_));
+        const int y0 = static_cast<int>(std::floor(radarWorldRect_.y / perimeterTileH_));
+        const int x1 = static_cast<int>(std::ceil((radarWorldRect_.x + extent) / perimeterTileW_));
+        const int y1 = static_cast<int>(std::ceil((radarWorldRect_.y + extent) / perimeterTileH_));
+        for (int y = y0; y < y1; ++y) {
+            for (int x = x0; x < x1; ++x) {
+                const auto dst = worldRect(x * perimeterTileW_, y * perimeterTileH_,
+                                           perimeterTileW_, perimeterTileH_);
+                SDL_RenderCopy(renderer_, perimeterGroundTex_, nullptr, &dst);
+            }
         }
-        // 地图本体压在延伸之上（本体不透明，延伸只在外圈可见）
-        SDL_SetTextureBlendMode(backgroundTex_, SDL_BLENDMODE_BLEND);
-        SDL_Rect dst = { static_cast<int>(radarImgX_), static_cast<int>(radarImgY_),
-                         static_cast<int>(iw), static_cast<int>(ih) };
+    }
+    if (perimeterTex_) {
+        const auto dst = worldRect(perimeterWorldRect_.x, perimeterWorldRect_.y,
+                                   perimeterWorldRect_.w, perimeterWorldRect_.h);
+        SDL_SetTextureAlphaMod(perimeterTex_, 165);
+        SDL_RenderCopy(renderer_, perimeterTex_, nullptr, &dst);
+        SDL_SetTextureAlphaMod(perimeterTex_, 255);
+    }
+    if (backgroundTex_) {
+        const auto dst = worldRect(0, 0, mapW, mapH);
         SDL_RenderCopy(renderer_, backgroundTex_, nullptr, &dst);
     } else {
         // 无背景图：用碰撞网格烘一层地形（只做一次，不再每帧采样）
@@ -1129,8 +1081,8 @@ void CS2DRenderer::BuildRadarTexture() {
         const int gw = world_->GetMapWidth();
         const int gh = world_->GetMapHeight();
         if (!grid.empty() && gw > 0 && gh > 0) {
-            const float pxPerCellX = iw / static_cast<float>(gw);
-            const float pxPerCellY = ih / static_cast<float>(gh);
+            const float cellW = mapW / static_cast<float>(gw);
+            const float cellH = mapH / static_cast<float>(gh);
             for (int gy = 0; gy < gh; ++gy) {
                 for (int gx = 0; gx < gw; ++gx) {
                     const auto cell = grid[gy * gw + gx];
@@ -1139,11 +1091,7 @@ void CS2DRenderer::BuildRadarTexture() {
                     else if (cell == CS2DWorld::CellType::Penetrable) { cr = 56; cg = 62; cb = 56; }
                     else if (cell == CS2DWorld::CellType::Damage)     { cr = 96; cg = 38; cb = 26; }
                     SDL_SetRenderDrawColor(renderer_, cr, cg, cb, 255);
-                    SDL_Rect r;
-                    r.x = static_cast<int>(radarImgX_ + gx * pxPerCellX);
-                    r.y = static_cast<int>(radarImgY_ + gy * pxPerCellY);
-                    r.w = std::max(1, static_cast<int>(std::ceil(pxPerCellX)));
-                    r.h = std::max(1, static_cast<int>(std::ceil(pxPerCellY)));
+                    const auto r = worldRect(gx * cellW, gy * cellH, cellW, cellH);
                     SDL_RenderFillRect(renderer_, &r);
                 }
             }
@@ -1159,7 +1107,6 @@ void CS2DRenderer::BuildRadarTexture() {
     radarMapTex_ = target;
 
     std::cout << "[CS2DRenderer] 雷达底图已烘焙 " << tex << "x" << tex
-              << " 图像区 " << static_cast<int>(iw) << "x" << static_cast<int>(ih)
               << (backgroundTex_ ? "（来自地图背景）" : "（来自碰撞网格）") << std::endl;
 }
 
@@ -1687,68 +1634,6 @@ void CS2DRenderer::CreateSmokeTexture() {
     SDL_SetTextureScaleMode(smokeTex_, SDL_ScaleModeLinear);
 }
 
-void CS2DRenderer::DrawSmokeCloud(float worldX, float worldY, float worldRadius,
-                                  float age, float expandTime, float life,
-                                  float maxLife, float seed) {
-    if (!renderer_ || !smokeTex_) return;
-
-    const float cx = (worldX - cameraX_) * zoom_;
-    const float cy = (worldY - cameraY_) * zoom_;
-    const float p = std::clamp(age / std::max(0.08f, expandTime), 0.0f, 1.0f);
-    const float ease = 1.0f - (1.0f - p) * (1.0f - p);          // 先快后慢地扩散
-    // 视觉半径盖住判定半径之外的一圈：判定仍用原始有效半径，
-    // 这样「看得到的烟」一定覆盖「判定被挡住的区域」，不会出现判定/视觉错位。
-    const float r = Tuning::SmokeEffectiveRadius(worldRadius,age,expandTime,life) *
-                    Tuning::SmokeVisualRadiusMul * zoom_;
-    if (r < 1.5f) return;
-
-    // 出现时快速淡入，最后 2 秒淡出
-    const float fadeIn  = std::clamp(age / 0.28f, 0.0f, 1.0f);
-    const float fadeOut = std::clamp(life / std::min(2.0f, std::max(0.1f, maxLife)), 0.0f, 1.0f);
-    const float k = fadeIn * fadeOut;
-    if (k <= 0.01f) return;
-
-    auto drawPuff = [&](float ox, float oy, float scale, float rot, float alphaMul) {
-        const float size = r * 2.0f * std::min(scale,std::max(.01f,.98f-std::hypot(ox,oy)/r));
-        SDL_FRect dst = { cx + ox - size * 0.5f, cy + oy - size * 0.5f, size, size };
-        const Uint8 a = static_cast<Uint8>(std::clamp(alphaMul * k * 255.0f, 0.0f, 255.0f));
-        if (a < 3) return;
-        SDL_SetTextureAlphaMod(smokeTex_, a);
-        const SDL_FPoint center = { size * 0.5f, size * 0.5f };
-        SDL_RenderCopyExF(renderer_, smokeTex_, nullptr, &dst, rot, &center, SDL_FLIP_NONE);
-    };
-
-    // 底层：中心最大的一团
-    drawPuff(0.0f, 0.0f, 0.95f, seed * 360.0f, 0.85f);
-
-    // 体积层：围绕中心缓慢漂移的几团，制造层次和轮廓
-    constexpr int kPuffs = 12;
-    for (int i = 0; i < kPuffs; ++i) {
-        const float ang = seed * 6.2831853f + static_cast<float>(i) * 2.39996f;
-        const float wob = 0.18f + 0.22f * std::fmod(static_cast<float>(i) * 0.61f + seed * 3.0f, 1.0f);
-        const float ox = std::cos(ang) * r * wob;
-        const float oy = std::sin(ang) * r * wob * 0.82f;
-        const float scale = 0.40f + 0.22f * std::fmod(static_cast<float>(i) * 0.37f + seed, 1.0f);
-        const float rot = (seed + static_cast<float>(i) * 0.23f) * 360.0f;
-        drawPuff(ox, oy, scale, rot, 0.52f);
-    }
-
-    // 爆炸初期：从中心向外散开的一圈烟（很快消失）
-    if (age < 0.6f) {
-        const float bp = age / 0.6f;
-        const float ba = 1.0f - bp;
-        for (int i = 0; i < 7; ++i) {
-            const float ang = seed * 6.2831853f + static_cast<float>(i) * 0.8976f;
-            const float dist = r * (0.10f + 0.85f * bp);
-            const float ox = std::cos(ang) * dist;
-            const float oy = std::sin(ang) * dist * 0.85f;
-            drawPuff(ox, oy, 0.25f + 0.45f * bp, ang * 57.2958f, 0.5f * ba);
-        }
-    }
-
-    SDL_SetTextureAlphaMod(smokeTex_, 255);
-}
-
 void CS2DRenderer::EnsureFireTiles() {
     static const char* kFireTilePaths[3] = {
         "assets/cs2d/sprites/fire_tile_1.png",
@@ -1831,7 +1716,7 @@ void CS2DRenderer::DrawFlashOverlay(Uint8 alpha) {
 }
 
 void CS2DRenderer::DrawBackpackC4(float worldX, float worldY, float size, float aimAngle,
-                                  float timeSec) {
+                                  float timeSec, Uint8 alpha) {
     if (!renderer_ || (visibilityFilter_ && !visibilityFilter_(worldX, worldY))) return;
     const int c4Id = static_cast<int>(WeaponId::C4);
     SDL_Texture* tex = nullptr;
@@ -1862,7 +1747,9 @@ void CS2DRenderer::DrawBackpackC4(float worldX, float worldY, float size, float 
     // 会把背包切出一堆方块缺口（背包比角色剪影宽）。整块贴图随可见性即可。
     const float deg = aimAngle * 180.0f / 3.14159265f + 90.0f;
     const SDL_FPoint pivot{dw * 0.5f, dh * 0.5f};
+    SDL_SetTextureAlphaMod(tex, alpha);
     SDL_RenderCopyExF(renderer_, tex, nullptr, &dst, deg, &pivot, SDL_FLIP_NONE);
+    SDL_SetTextureAlphaMod(tex, 255);
 }
 
 // 命中反馈：准星处画一个 X（四条短斜线）
@@ -1916,32 +1803,49 @@ void CS2DRenderer::DrawVisionFog(float playerX, float playerY, float aimAngle) {
     DrawVisionFogUnion(&observer, 1);
 }
 
-void CS2DRenderer::DrawVisionFogUnion(const VisibilityQuery::Observer* observers, std::size_t count) {
+void CS2DRenderer::DrawVisionFogUnion(const VisibilityQuery::Observer* observers, std::size_t count,
+                                      const std::vector<SmokeField::Volume>& smoke) {
     const Uint64 fogStart = SDL_GetPerformanceCounter();
     lastFogMs_ = 0.0f;
     if (!visionTex_ || visionPixels_.empty() || !world_ || !observers || count == 0) return;
 
-    // 契约 v1.2：雾 alpha 再乘用户设置的透明度百分比（只影响视觉，不影响可见性判定）
-    const int baseAlpha = VISION_FOG_ALPHA;
-    const float pctScale = static_cast<float>(std::clamp(fogOpacityPct_, 0, 100)) / 100.0f;
-    const Uint8 maxFogAlpha = static_cast<Uint8>(
-        std::lround(static_cast<float>(baseAlpha) * pctScale));
-
+    const float fogOpacity = EffectiveFogAlpha() / 255.0f;
     for (int y = 0; y < maskH_; ++y) {
         for (int x = 0; x < maskW_; ++x) {
             const float worldX = cameraX_ + (x + 0.5f) * VISION_MASK_SCALE / zoom_;
             const float worldY = cameraY_ + (y + 0.5f) * VISION_MASK_SCALE / zoom_;
-
-            // 与敌人剔除共用同一套几何，避免遮罩与可见性漂移。
-            // 多观察者（观战自由视角）取并集最大值：任一队友看得见即点亮。
-            const float vis = vis_.ComputeVisibilityUnion(observers, count, worldX, worldY);
-            const Uint8 alpha = static_cast<Uint8>(std::lround((1.0f - vis) * maxFogAlpha));
-
             const size_t idx = (static_cast<size_t>(y) * maskW_ + x) * 4;
-            visionPixels_[idx]     = VISION_FOG_R;
-            visionPixels_[idx + 1] = VISION_FOG_G;
-            visionPixels_[idx + 2] = VISION_FOG_B;
-            visionPixels_[idx + 3] = alpha;
+            if (smoke.empty()) {
+                const float visible = vis_.ComputeVisibilityUnion(observers, count, worldX, worldY);
+                visionPixels_[idx]     = VISION_FOG_R;
+                visionPixels_[idx + 1] = VISION_FOG_G;
+                visionPixels_[idx + 2] = VISION_FOG_B;
+                visionPixels_[idx + 3] = static_cast<Uint8>(std::lround(255.0f * (1.0f - visible) * fogOpacity));
+                continue;
+            }
+            const auto sight = vis_.ComputeSmokeSight(observers, count, smoke, worldX, worldY);
+            float cloudClear = 1.0f;
+            for (const auto& cloud : smoke)
+                cloudClear *= 1.0f - cloud.DensityAt(worldX, worldY);
+
+            // The ray already includes the density at its destination. Allocate
+            // that part to cloud color and use the remaining occlusion as shadow.
+            const float transmission = std::min(sight.Transmission(), cloudClear);
+            const float fogWeight = (1.0f - sight.geometry) * fogOpacity * transmission;
+            const float obscuredWeight = cloudClear - transmission;
+            const float cloudWeight = 1.0f - cloudClear;
+            const float opacity = fogWeight + obscuredWeight + cloudWeight;
+            const float cloudGray = cloudWeight > 0.0f
+                ? 184.0f + 20.0f * SmokeNoise(worldX * .065f, worldY * .065f) : 0.0f;
+            const auto channel = [&](float fog, float cloud) -> Uint8 {
+                if (opacity <= 0.0f) return 0;
+                return static_cast<Uint8>(std::lround((fog * (fogWeight + obscuredWeight) +
+                                                       cloud * cloudWeight) / opacity));
+            };
+            visionPixels_[idx]     = channel(VISION_FOG_R, cloudGray);
+            visionPixels_[idx + 1] = channel(VISION_FOG_G, cloudGray);
+            visionPixels_[idx + 2] = channel(VISION_FOG_B, cloudGray + 5.0f);
+            visionPixels_[idx + 3] = static_cast<Uint8>(std::lround(255.0f * opacity));
         }
     }
 
@@ -2020,16 +1924,14 @@ void CS2DRenderer::DrawRadarHUD(float playerX, float playerY, float playerAngle,
         const float dx = (wx-centerX)*scale, dy = (wy-centerY)*scale;
         return SDL_FPoint{half + dx*cs-dy*sn, half + dx*sn+dy*cs};
     };
-    // Draw the whole map with one affine transform, including map-edge blank space.
     SDL_Texture* mapTexture = previewMap ? previewMap : radarMapTex_;
     if (mapTexture) {
-        int tw = 0, th = 0;
-        SDL_QueryTexture(mapTexture, nullptr, nullptr, &tw, &th);
         const SDL_Color color{255,255,255,static_cast<Uint8>(blendBg ? std::clamp(bgAlpha,0,255) : 255)};
-        const float u0 = previewMap ? 0 : radarImgX_/tw, v0 = previewMap ? 0 : radarImgY_/th;
-        const float u1 = previewMap ? 1 : (radarImgX_+radarImgW_)/tw, v1 = previewMap ? 1 : (radarImgY_+radarImgH_)/th;
-        const SDL_Vertex vertices[] = {{point(0,0),color,{u0,v0}}, {point(mapW,0),color,{u1,v0}},
-            {point(mapW,mapH),color,{u1,v1}}, {point(0,mapH),color,{u0,v1}}};
+        const SDL_FRect bounds = previewMap ? SDL_FRect{0, 0, mapW, mapH} : radarWorldRect_;
+        const float right = bounds.x + bounds.w, bottom = bounds.y + bounds.h;
+        const SDL_Vertex vertices[] = {{point(bounds.x,bounds.y),color,{0,0}},
+            {point(right,bounds.y),color,{1,0}}, {point(right,bottom),color,{1,1}},
+            {point(bounds.x,bottom),color,{0,1}}};
         const int indices[] = {0,1,2,0,2,3};
         SDL_BlendMode textureBlend;
         Uint8 tr,tg,tb,ta;

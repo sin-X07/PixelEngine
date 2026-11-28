@@ -11,11 +11,13 @@
 // ============================================================================
 
 #include "../Tuning.hpp"
+#include "SmokeField.hpp"
 #include "../../Core/PresentationContract.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <vector>
 
 class CS2DWorld;
 
@@ -65,6 +67,18 @@ public:
     // 顺序无关、与单观察者版本逐像素一致（观察者只有一名时结果完全相同）。
     float ComputeVisibilityUnion(const Observer* observers, std::size_t count,
                                  float targetX, float targetY) const;
+    struct Sight {
+        float geometry = 0.0f;
+        float throughSmoke = 0.0f;
+        float smokeTransmission = 0.0f;
+
+        float Transmission() const {
+            return geometry > 0.0f ? throughSmoke / geometry : smokeTransmission;
+        }
+    };
+    Sight ComputeSmokeSight(const Observer* observers, std::size_t count,
+                            const std::vector<SmokeField::Volume>& smoke,
+                            float targetX, float targetY) const;
     bool IsVisibleToAnyObserver(const Observer* observers, std::size_t count,
                                 float targetX, float targetY) const {
         return ComputeVisibilityUnion(observers, count, targetX, targetY) > 0.0f;

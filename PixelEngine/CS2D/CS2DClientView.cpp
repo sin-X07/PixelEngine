@@ -10,6 +10,7 @@ CS2DClientView::CS2DClientView() {
 
 void CS2DClientView::OnNewMatchReset(const CS2DSimulation& sim, IAudioSink* audio) {
     StopObjectiveAudio(audio);
+    pendingBolts_ = {};
     damageDirections_ = {};
     damageFlashTimer_ = hitMarkerTimer_ = 0.0f;
     dryFireHintTimer_ = 0.0f;
@@ -96,6 +97,24 @@ void CS2DClientView::BeginTick(float dt, CS2DSimulation& sim, const ActorInput* 
 
 void CS2DClientView::EndTick(float dt, const CS2DSimulation& sim, bool canMove) {
     UpdateSpectatorState(sim);
+    for (size_t i = 0; i < pendingBolts_.size(); ++i) {
+        auto& bolt = pendingBolts_[i];
+        if (bolt.weapon == WeaponId::None) continue;
+        const auto id = static_cast<ActorId>(i);
+        const auto* actor = sim.FindActor(id);
+        if (!actor || !actor->alive || actor->reloading || actor->CurrentWeapon().id != bolt.weapon) {
+            bolt = {};
+        } else if ((bolt.remaining -= dt) <= 0) {
+            if (audioSink_) {
+                if (id == sim.GetLocalActorId())
+                    audioSink_->PlaySound(SoundEffect::SNIPER_BOLT, .8f);
+                else
+                    audioSink_->PlaySoundAt(SoundEffect::SNIPER_BOLT, actor->x, actor->y,
+                                            ListenerX(sim), ListenerY(sim));
+            }
+            bolt = {};
+        }
+    }
 
     if (!canMove || !sim.LocalActor().alive) {
         const float recover = 1.0f - std::exp(-12.0f * dt);
@@ -169,10 +188,13 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                         if (!ev.flagD && isLocalActor) audio->PlayWeaponFire(ev.weapon);
                         else audio->PlayWeaponFireAt(ev.weapon, ev.x, ev.y, lx, ly);
                     }
+                    if (WeaponDB::IsBoltAction(ev.weapon) && !ev.flagD && ev.actorId < pendingBolts_.size())
+                        pendingBolts_[ev.actorId] = {ev.weapon, .22f};
                 }
                 break;
             }
             case SimEventType::WeaponSwitched: {
+                if (ev.actorId < pendingBolts_.size()) pendingBolts_[ev.actorId] = {};
                 if (audio && ev.weapon != WeaponId::None) {
                     if (isLocalActor) audio->PlayWeaponSwitch(ev.weapon);
                     else audio->PlayWeaponSwitchAt(ev.weapon, ev.x, ev.y, lx, ly);
@@ -210,7 +232,12 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                     }
                 }
 
-                if (killed) {
+                if (ev.flagD && sink) {
+                    const auto sound = killed && ev.intParam != 0
+                        ? SoundEffect::HEADSHOT_HELMET : SoundEffect::HEADSHOT;
+                    if (attackerIsLocal || victimIsLocal) sink->PlaySound(sound);
+                    else sink->PlaySoundAt(sound, ev.x, ev.y, lx, ly);
+                } else if (killed) {
                     if (audio) {
                         if (!victimIsLocal) {
                             audio->PlaySoundAt(SoundEffect::KILL, ev.x, ev.y, lx, ly);
@@ -395,6 +422,7 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
             case SimEventType::RoundEvent: {
                 switch (ev.roundKind) {
                     case RoundEventKind::RoundStart:
+                        pendingBolts_ = {};
                         announcement_ = "第 " + std::to_string(ev.intParam) + " 回合";
                         announcementTimer_ = 2.2f;
                         ResetScope(sim, Presentation::ScopeResetReason::RoundRestart);
@@ -405,9 +433,6 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                     case RoundEventKind::RoundWin: {
                         const Team viewerTeam = sim.LocalActor().team;
                         if (ev.team != Team::None) {
-                            if (audio && ev.team == viewerTeam) {
-                                audio->PlaySound(SoundEffect::ROUND_WIN);
-                            }
                             announcement_ = (ev.team == viewerTeam) ? "回合胜利" : "回合失败";
                             announcementTimer_ = 2.4f;
                         }

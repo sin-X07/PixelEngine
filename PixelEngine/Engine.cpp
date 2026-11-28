@@ -58,10 +58,12 @@ Engine::~Engine() {
 // ============================================================================
 
 // 加载地图预览图（只做一次）
-static void LoadMapPreviews(SDL_Renderer* renderer, void** outTex, int count) {
+void Engine::EnsureMapPreviews() {
+    if (mapPreviewsAttempted_ || !renderer) return;
+    mapPreviewsAttempted_ = true;
     int loaded = 0;
+    constexpr int count = kMapCatalogCount;
     for (int i = 0; i < count; ++i) {
-        if (outTex[i]) { ++loaded; continue; }
         const std::string path = PathUtils::ResolveAppPath(kMapCatalog[i].preview);
         SDL_Texture* tex = IMG_LoadTexture(renderer, path.c_str());
         if (!tex) {
@@ -72,7 +74,7 @@ static void LoadMapPreviews(SDL_Renderer* renderer, void** outTex, int count) {
         // 默认是 SDL_BLENDMODE_NONE，直接用 ImGui 的 AddImage(alpha) 时不会
         // 做 alpha 混合，只会把颜色调暗，淡出后残留黑色矩形；这里显式开启混合。
         SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
-        outTex[i] = tex;
+        mapPreviewTex_[i] = tex;
         ++loaded;
     }
     std::cout << "[MapSelect] 地图 " << count << " 张，预览图 " << loaded << " 张就绪"
@@ -92,7 +94,7 @@ GameUI::Actions Engine::BuildActions() {
             return;
         }
         if (s == MAP_SELECT) {
-            LoadMapPreviews(renderer, mapPreviewTex_, kMapCatalogCount);
+            EnsureMapPreviews();
         }
         // 从结算页返回主菜单：恢复菜单音乐并交还鼠标
         if (currentState == MATCH_END && s == MAIN_MENU) {
@@ -338,6 +340,7 @@ GameUI::Actions Engine::BuildActions() {
         saveManager->MutableSettings().radarBgAlpha = v;
     };
     a.setRadarHudSize = [this](int v) {
+        v = std::clamp(v, Tuning::MinRadarHudSize, Tuning::MaxRadarHudSize);
         cs2dOverlay.radar.hudSize = v;
         saveManager->MutableSettings().radarHudSize = v;
     };
@@ -587,7 +590,7 @@ bool Engine::Initialize(const char* title, int width, int height, bool autostart
     } else if (openHistory) {
         currentState = HISTORY;
     } else if (openMapSelectOnStart_) {
-        LoadMapPreviews(renderer, mapPreviewTex_, kMapCatalogCount);
+        EnsureMapPreviews();
         currentState = MAP_SELECT;
     } else if (autostart) {
         const int m = (startMode >= 0 && startMode <= 2) ? startMode : 1;
@@ -840,7 +843,7 @@ void Engine::Clean() {
     cleaned = true;
     isRunning = false;
 
-    inputManager->RestoreOriginalKeyboardLayout();
+    inputManager->SetGameplayTextInputSuppressed(false);
 
     if (saveManager) saveManager->Save();
 
@@ -910,6 +913,7 @@ void Engine::HandleInput() {
         inputManager->CancelCapture();
     }
     inputManager->gameplayContext = currentState == PLAYING && !buyMenuOpen_ && !sideChoicePending_ && !sidePopupOpen_ && !IsTransitionActive();
+    inputManager->SetGameplayTextInputSuppressed(currentState == PLAYING);
     inputManager->uiConsumesMouse = ImGui::IsAnyItemHovered();
     inputManager->ProcessEvents(renderer);
     int windowWidth = 0, windowHeight = 0;
@@ -1156,6 +1160,7 @@ void Engine::DrawMatchShowcase() {
     const float shotSeconds = ShowcaseCamera::kShotSeconds;
     const int shot = static_cast<int>(elapsed / shotSeconds);
     const float phase = std::fmod(elapsed, shotSeconds);
+    const bool crossfading = shot > 0 && phase < ShowcaseCamera::kCrossfadeSeconds;
     const auto current = ShowcaseCamera::Sample(phase, shot, world.GetMapPixelW(), world.GetMapPixelH(),
                                                 logicalW_, logicalH_, points);
     SDL_Texture *target = SDL_GetRenderTarget(renderer);
@@ -1175,16 +1180,16 @@ void Engine::DrawMatchShowcase() {
     };
     if (showcaseTextures_[0] && showcaseTextures_[1]) {
         renderView(0, current);
-        if (shot > 0 && phase < 1.2f)
+        if (crossfading)
             renderView(1, ShowcaseCamera::Sample(phase + shotSeconds, shot - 1, world.GetMapPixelW(),
                                                  world.GetMapPixelH(), logicalW_, logicalH_, points));
         SDL_SetRenderTarget(renderer, target);
         SDL_RenderSetViewport(renderer, &viewport);
         SDL_RenderSetClipRect(renderer, clipped ? &clip : nullptr);
-        if (shot > 0 && phase < 1.2f) {
+        if (crossfading) {
             SDL_SetTextureAlphaMod(showcaseTextures_[1], 255);
             SDL_RenderCopy(renderer, showcaseTextures_[1], nullptr, nullptr);
-            const float t = phase / 1.2f;
+            const float t = phase / ShowcaseCamera::kCrossfadeSeconds;
             SDL_SetTextureAlphaMod(showcaseTextures_[0], static_cast<Uint8>(255 * t * t * (3 - 2 * t)));
         } else
             SDL_SetTextureAlphaMod(showcaseTextures_[0], 255);
@@ -1292,7 +1297,7 @@ void Engine::BeginMenuCameraTransition(std::function<void()> action) {
 
 void Engine::OpenMapOverlay(MatchMode mode) {
     // 旧独立选图页不再进入，这里负责首次加载地图卡片预览图。
-    LoadMapPreviews(renderer, mapPreviewTex_, kMapCatalogCount);
+    EnsureMapPreviews();
     mapOverlayMode_ = mode;
     mapOverlayCount_ = 0;
     mapOverlaySelected_ = 0;
@@ -1988,7 +1993,7 @@ void Engine::RenderSettingsPreviews() {
         if (i==1 && settings.aimLine) cs2dRenderer->DrawAimLinePreview(settings.aimLineStyle,640,240);
         if (i==2) {
             const auto& world=cs2dGame->GetWorld();
-            if (world.GetMapPixelW() <= 0) LoadMapPreviews(renderer, mapPreviewTex_, kMapCatalogCount);
+            if (world.GetMapPixelW() <= 0) EnsureMapPreviews();
             const float width=std::max(800.0f,static_cast<float>(world.GetMapPixelW()));
             const float height=std::max(800.0f,static_cast<float>(world.GetMapPixelH()));
             const std::vector<CS2DRenderer::RadarDot> dots={{width*.45f,height*.4f,80,180,240,255},
@@ -2587,8 +2592,8 @@ void Engine::Render() {
         ictx.hasDefuseKit = status.team == Team::CT && status.hasDefuseKit;
         ictx.matchOver        = cs2dGame->IsMatchOver();
         ictx.matchWinnerIsCT  = (cs2dGame->GetMatchWinner() == Team::CT);
-        ictx.coachReason      = cs2dGame->GetCoachReason(status.team);
-        ictx.coachFlash       = cs2dGame->GetCoachPlanAge() < 1.5f;
+        ictx.coachReason      = cs2dGame->GetCoachHudText(status.team);
+        ictx.coachFlash       = cs2dGame->GetCoachPlanAge(status.team) < 1.5f;
 
         // 目标物
         switch (cs2dGame->GetMatchMode()) {

@@ -1176,7 +1176,6 @@ void CS2DSimulation::CoachDrainLlm() {
             st.lastOrder = o.str();
         }
 
-        coachPlanChangedAt_ = clockSec_;
         std::cout << "[Coach] " << TeamName(r.team) << " LLM("
                   << (clockSec_ - st.llmAt) << "s, ttl=" << static_cast<int>(ttl) << "s) -> "
                   << IntentLabel(plan.intent)

@@ -87,12 +87,12 @@ struct SimEvent {
     float dirY = 0.0f;
     float amount = 0.0f;
 
-    int intParam = 0;
+    int intParam = 0; // HitConfirm: victim had a helmet at impact.
 
     bool flagA = false;
     bool flagB = false;
     bool flagC = false;
-    bool flagD = false;
+    bool flagD = false; // ShotFired: decoy. HitConfirm: headshot.
 
     GrenadeEventKind grenadeKind = GrenadeEventKind::PullPin;
     BombEventKind    bombKind    = BombEventKind::Beep;

@@ -1,5 +1,7 @@
 # 音频素材授权与来源
 
+`sfx_headshot.wav` 为使用 ElevenLabs Sound Effects v3 生成的闷实入体拟音，经低通、裁剪并转为单声道。拉栓反馈复用本目录的 `switch_sniper.wav`。
+
 ## 枪声（`fire_*.wav`）
 
 除 `fire_zeus.wav`（程序合成）外，全部由 **Freesound** 素材包

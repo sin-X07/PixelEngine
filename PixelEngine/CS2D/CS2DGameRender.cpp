@@ -108,10 +108,11 @@ void CS2DGame::Render(int viewW, int viewH) {
                                               playerView.y - GetRenderAimY());
         if (lensDistance > scopeWorldRadius + local.size) {
             renderer_->SetVisibilityFilter([this,playerView](float x,float y) {
-                return visibility_.HasLineOfSight(playerView.x,playerView.y,x,y) &&
-                       !SegmentBlockedBySmoke(playerView.x,playerView.y,x,y);
+                return visibility_.HasLineOfSight(playerView.x, playerView.y, x, y);
             },true);
-            renderer_->DrawCharacter(MakeActorDrawParams(local,&local));
+            auto sp = MakeActorDrawParams(local, &local);
+            sp.alpha = static_cast<Uint8>(std::lround(255.0f * (1.0f - SmokeOpacityAt(sp.x, sp.y))));
+            renderer_->DrawCharacter(sp);
             renderer_->SetVisibilityFilter({});
         }
     }
@@ -131,18 +132,14 @@ SpriteDrawParams CS2DGame::MakeActorDrawParams(const Player& actor, const Player
     sp.y = view.y;
     sp.size = actor.size;
     sp.aimAngle = (actor.id == localActorId_) ? GetRenderAimAngle() : view.aimAngle;
-    sp.spriteKey = actor.spriteKey;
+    sp.spriteKey = actor.AppearanceKey();
+    sp.hurt = actor.hurtTimer > 0.0f;
     sp.weaponSlot = ActorPoseSlot(actor);
     sp.weaponId = static_cast<int>(sp.weaponSlot == 4 ? WeaponId::C4 : actor.CurrentWeapon().id);
     sp.meleeSwing = actor.shootAnimTimer / .12f;
     sp.animState = static_cast<int>(actor.animState);
     sp.animTimer = view.animTimer;
     sp.deathTimer = actor.deathTimer;
-    sp.alpha = 255;
-    if (const float smoke = SmokeOpacityAt(view.x, view.y); smoke > 0.001f) {
-        const float keep = 1.0f - 0.88f * smoke;
-        sp.alpha = static_cast<Uint8>(std::clamp(255.0f * keep, 0.0f, 255.0f));
-    }
     const bool deathmatch = (mode_ == MatchMode::DeathMatch);
     sp.team = deathmatch ? Team::None : actor.team;
     sp.friendly = deathmatch ? false : (actor.team == LocalActor().team);
@@ -172,40 +169,30 @@ void CS2DGame::DrawWorldPass(bool lens) {
         freeObserverCount = CollectFreeSpectateObservers(freeObservers,
                                                         VisibilityQuery::kMaxObservers);
     }
-    const bool useUnion = freeObserverCount > 0;
-    // 单一几何来源：雾、角色剔除、掉落物可见性全部走这一个判定。
-    const float singleX = useUnion ? freeObservers[0].x : observerX;
-    const float singleY = useUnion ? freeObservers[0].y : observerY;
-    const float singleAngle = useUnion ? freeObservers[0].angle : observerAngle;
-    auto visibilityAt = [&](float x, float y) {
-        return useUnion
-            ? visibility_.ComputeVisibilityUnion(freeObservers, freeObserverCount, x, y)
-            : visibility_.ComputeVisibility(singleX, singleY, singleAngle, x, y);
-    };
-    // 烟雾遮挡：按各观察者单独判断——任一观察者到目标的连线无烟即不算被烟挡。
-    auto smokeBlocked = [&](float x, float y) {
-        if (!useUnion) return SegmentBlockedBySmoke(singleX, singleY, x, y);
-        for (std::size_t i = 0; i < freeObserverCount; ++i) {
-            if (!SegmentBlockedBySmoke(freeObservers[i].x, freeObservers[i].y, x, y))
-                return false;
-        }
-        return true;
+    const VisibilityQuery::Observer singleObserver{observerX, observerY, observerAngle};
+    const auto* observers = freeObserverCount ? freeObservers : &singleObserver;
+    const std::size_t observerCount = freeObserverCount ? freeObserverCount : 1;
+    std::vector<SmokeField::Volume> smokeVolumes;
+    smokeVolumes.reserve(smokes_.size());
+    for (const auto& smoke : smokes_) {
+        const auto volume = smoke.Optics();
+        if (volume.opacity > 0.0f) smokeVolumes.push_back(volume);
+    }
+    const auto sightAt = [&](float x, float y) {
+        return visibility_.ComputeSmokeSight(observers, observerCount, smokeVolumes, x, y);
     };
     const auto worldVisible = [&](float x, float y) {
-        const bool visible = bombView ? visibility_.HasLineOfSight(observerX, observerY, x, y)
-                                      : visibilityAt(x, y) > 0;
-        return visible && !smokeBlocked(x, y);
+        if (bombView)
+            return visibility_.HasLineOfSight(observerX, observerY, x, y) &&
+                   !SegmentBlockedBySmoke(observerX, observerY, x, y);
+        return sightAt(x, y).throughSmoke > 0.0f;
     };
-    // 角色专用：烟雾**不参与**硬剔除。烟里的人要画出来，靠 SpriteDrawParams::alpha
-    // 做渐隐（见 MakeActorDrawParams → SmokeOpacityAt）。若这里也过 smokeBlocked，
-    // 角色会在进烟的瞬间整块消失，透明度过渡永远看不到。
     const auto actorVisible = [&](float x, float y) {
         return bombView ? visibility_.HasLineOfSight(observerX, observerY, x, y)
-                        : visibilityAt(x, y) > 0;
+                        : visibility_.ComputeVisibilityUnion(observers, observerCount, x, y) > 0.0f;
     };
     const auto ownBodyVisible = [&](float x, float y) {
-        return visibility_.HasLineOfSight(observerX, observerY, x, y) &&
-               !SegmentBlockedBySmoke(observerX, observerY, x, y);
+        return visibility_.HasLineOfSight(observerX, observerY, x, y);
     };
     renderer_->SetVisibilityFilter(worldVisible);
 
@@ -215,9 +202,13 @@ void CS2DGame::DrawWorldPass(bool lens) {
     }
 
     const bool scopedBody = local.alive && GetRenderScopeView().transition > .001f;
+    const auto isTeammate = [&](const Player& actor) {
+        return &actor != &local && mode_ != MatchMode::DeathMatch &&
+               local.team != Team::None && actor.team == local.team;
+    };
     for (const auto& actor : actors_) {
-        if (!actor.IsActive()) continue;
-        if (!actor.alive && actor.deathTimer > 2.0f) continue;
+        if (!actor.IsActive() || isTeammate(actor)) continue;
+        if (!actor.alive && actor.deathTimer > CharacterFrames::CorpseSeconds) continue;
 
         if (&actor == &local) {
             if (IsSpectating()) continue;
@@ -226,7 +217,7 @@ void CS2DGame::DrawWorldPass(bool lens) {
             renderer_->SetVisibilityFilter(ownBodyVisible, true);
             renderer_->DrawCharacter(sp);
             if (ActorHasC4(actor))
-                renderer_->DrawBackpackC4(sp.x, sp.y, sp.size, sp.aimAngle, clockSec_);
+                renderer_->DrawBackpackC4(sp.x, sp.y, sp.size, sp.aimAngle, clockSec_, sp.alpha);
             renderer_->SetVisibilityFilter(worldVisible, false, true);
             continue;
         }
@@ -238,7 +229,7 @@ void CS2DGame::DrawWorldPass(bool lens) {
             renderer_->SetVisibilityFilter(actorVisible);
         renderer_->DrawCharacter(sp);
         if (ActorHasC4(actor))
-            renderer_->DrawBackpackC4(sp.x, sp.y, sp.size, sp.aimAngle, clockSec_);
+            renderer_->DrawBackpackC4(sp.x, sp.y, sp.size, sp.aimAngle, clockSec_, sp.alpha);
         if (&actor == observer)
             renderer_->SetVisibilityFilter(worldVisible, false, true);
         else
@@ -303,14 +294,20 @@ void CS2DGame::DrawWorldPass(bool lens) {
     renderer_->DrawObjectiveMarkers(clockSec_);
     renderer_->DrawOverlay();
     renderer_->SetVisibilityFilter({});
-    for (const auto &smoke : smokes_)
-        renderer_->DrawSmokeCloud(smoke.x, smoke.y, smoke.radius, smoke.age, smoke.expandTime, smoke.life,
-                                  smoke.maxLife, smoke.seed);
-    if (bombView) {
-        renderer_->DrawVisionFog(observerX, observerY, observerAngle);
-    } else if (useUnion) {
-        renderer_->DrawVisionFogUnion(freeObservers, freeObserverCount);
-    } else {
-        renderer_->DrawVisionFog(observerX, observerY, observerAngle);
+    renderer_->DrawVisionFogUnion(observers, observerCount, smokeVolumes);
+
+    // Allies are recognizable through regular fog. Dense grenade smoke hides them.
+    constexpr float kAllyFogStrength = .85f;
+    const float fogStrength = kAllyFogStrength * renderer_->EffectiveFogAlpha() / 255.0f;
+    for (const auto& actor : actors_) {
+        if (!actor.IsActive() || !isTeammate(actor)) continue;
+        if (!actor.alive && actor.deathTimer > CharacterFrames::CorpseSeconds) continue;
+        SpriteDrawParams sp = MakeActorDrawParams(actor, observer);
+        const auto sight = sightAt(sp.x, sp.y);
+        const float fog = (1.0f - sight.geometry) * fogStrength;
+        sp.alpha = static_cast<Uint8>(std::lround(255.0f * sight.Transmission() * (1.0f - fog)));
+        renderer_->DrawCharacter(sp);
+        if (ActorHasC4(actor))
+            renderer_->DrawBackpackC4(sp.x, sp.y, sp.size, sp.aimAngle, clockSec_, sp.alpha);
     }
 }

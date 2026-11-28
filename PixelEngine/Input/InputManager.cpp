@@ -1,37 +1,4 @@
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include "InputManager.hpp"
-#include <iostream>
-#include <fstream>
-#include <filesystem>
-#include "../Core/PathUtils.hpp"
-#include "../Core/BuildInfo.hpp"
-#ifdef _WIN32
-#include <windows.h>
-#endif
-
-namespace {
-std::filesystem::path LayoutMarkerPath() {
-    return std::filesystem::u8path(PathUtils::ResolveWritablePath(
-        std::string("cs2d_keyboard_layout") + std::string(BuildInfo::SaveSuffix()) + ".txt"));
-}
-}
-
-InputManager::InputManager() {
-#ifdef _WIN32
-    std::ifstream marker(LayoutMarkerPath());
-    std::string original;
-    if (!(marker >> original) || original.size() != 8) return;
-    wchar_t current[KL_NAMELENGTH]{};
-    if (GetKeyboardLayoutNameW(current) && std::wstring(current) == L"00000409") {
-        const std::wstring layout(original.begin(), original.end());
-        if (!LoadKeyboardLayoutW(layout.c_str(), KLF_ACTIVATE)) return;
-    }
-    marker.close();
-    std::error_code error;
-    std::filesystem::remove(LayoutMarkerPath(), error);
-#endif
-}
 
 void InputManager::ResetPerFrameActions() {
     pressed_.fill(false);
@@ -60,6 +27,7 @@ void InputManager::ProcessEvents(SDL_Renderer* renderer) {
                 held_.fill(false); pressed_.fill(false); released_.fill(false);
                 CancelCapture();
             }
+            UpdateTextInput();
         }
         InputBinding input;
         bool down = false;
@@ -90,49 +58,19 @@ void InputManager::ProcessEvents(SDL_Renderer* renderer) {
     helpRequested = WasPressed(GameAction::Help);
 }
 
-void InputManager::SwitchToEnglishKeyboardLayout() {
-#ifdef _WIN32
-    if (englishKeyboardLayoutActivated) return;
-
-    if (!keyboardLayoutCaptured) {
-        const HKL currentLayout = GetKeyboardLayout(0);
-        if (!currentLayout) {
-            std::cerr << "无法读取当前键盘布局，继续使用现有输入布局。" << std::endl;
-            return;
-        }
-        originalKeyboardLayout = reinterpret_cast<std::uintptr_t>(currentLayout);
-        keyboardLayoutCaptured = true;
-    }
-
-    wchar_t originalName[KL_NAMELENGTH]{};
-    if (!GetKeyboardLayoutNameW(originalName)) return;
-    const std::wstring layoutName(originalName);
-    std::ofstream marker(LayoutMarkerPath(), std::ios::trunc);
-    marker << std::string(layoutName.begin(), layoutName.end());
-    marker.close();
-    if (!marker) return;
-    if (!LoadKeyboardLayoutW(L"00000409", KLF_ACTIVATE)) {
-        std::cerr << "无法激活英文（美国）键盘布局，继续使用现有输入布局。错误码: "
-                  << GetLastError() << std::endl;
-        return;
-    }
-
-    englishKeyboardLayoutActivated = true;
-#endif
+void InputManager::SetGameplayTextInputSuppressed(bool suppressed) {
+    gameplaySuppressesTextInput_ = suppressed;
+    UpdateTextInput();
 }
 
-void InputManager::RestoreOriginalKeyboardLayout() {
-#ifdef _WIN32
-    if (!keyboardLayoutCaptured || !englishKeyboardLayoutActivated) return;
-
-    const HKL originalLayout = reinterpret_cast<HKL>(originalKeyboardLayout);
-    if (!ActivateKeyboardLayout(originalLayout, 0)) {
-        std::cerr << "无法恢复原键盘布局。错误码: " << GetLastError() << std::endl;
-        return;
+void InputManager::UpdateTextInput() {
+    if (gameplaySuppressesTextInput_ && windowFocused) {
+        if (SDL_IsTextInputActive()) {
+            restoreTextInput_ = true;
+            SDL_StopTextInput();
+        }
+    } else if (restoreTextInput_) {
+        restoreTextInput_ = false;
+        SDL_StartTextInput();
     }
-
-    englishKeyboardLayoutActivated = false;
-    std::error_code error;
-    std::filesystem::remove(LayoutMarkerPath(), error);
-#endif
 }
