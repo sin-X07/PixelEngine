@@ -6,7 +6,7 @@ constexpr int Columns = 6;
 constexpr int Rows = 2;
 constexpr int LiveColumns = 3;
 constexpr int Dead = 5;
-constexpr float CorpseScale = 1.45f;
+constexpr float CorpseScale = 2.5f;
 constexpr float CorpseSeconds = 2.0f;
 
 inline int Row(int spriteKey) {

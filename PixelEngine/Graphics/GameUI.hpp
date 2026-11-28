@@ -245,7 +245,7 @@ public:
             Team killerTeam = Team::None, victimTeam = Team::None;
             float life = 4;
             bool personal = false;
-            std::string weaponName;
+            std::string causeWithoutIcon;
             bool headshot = false;
         };
         std::vector<KillView> killFeed;
@@ -275,6 +275,7 @@ public:
     
         // 观察者 / C4 提示
         bool   spectating     = false;
+        bool   showSpectatorHints = true;
         int    spectateMode   = 0;      // 0 跟随, 1 自由
         std::string spectateTarget;     // 被观战 BOT 的昵称
         std::string c4CarrierName;     // T 方队内已知携带者，其他情况为空
