@@ -233,6 +233,7 @@ GameUI::Actions Engine::BuildActions() {
     };
     a.confirmExit = [this](bool toDesktop) { exitReturnState_ = currentState; exitToDesktop = toDesktop; currentState = EXIT_CONFIRM; };
     a.quitApp = [this] {
+        StopMultiplayerSession();
         cs2dGame->StopObjectiveAudio(audioManager.get());
         SDL_SetRelativeMouseMode(SDL_FALSE);
         SDL_ShowCursor(SDL_ENABLE);
@@ -251,6 +252,22 @@ GameUI::Actions Engine::BuildActions() {
         exitReturnState_ = MAIN_MENU;
         exitToDesktop = true;
         currentState = EXIT_CONFIRM;
+    };
+
+    a.startListenMatch = [this](int mapIdx, int port, int team, const std::string& name) {
+        const Team t = (team == 0) ? Team::T : Team::CT;
+        StartListenServer(mapIdx, static_cast<std::uint16_t>(std::clamp(port, 1, 65535)), t, name);
+    };
+    a.joinNetworkMatch = [this](const std::string& host, int port, int mapIdx, int team, const std::string& name) {
+        const int idx = (mapIdx >= 0 && mapIdx < kMapCatalogCount) ? mapIdx : 1;
+        const Team t = (team == 0) ? Team::T : Team::CT;
+        JoinRemoteServer(host, static_cast<std::uint16_t>(std::clamp(port, 1, 65535)),
+                         kMapCatalog[idx].id, t, name);
+    };
+    a.disconnectNetworkMatch = [this] {
+        StopMultiplayerSession();
+        netStatusText_.clear();
+        netStatusError_ = false;
     };
 
     a.toggleMute       = [this] { audioManager->ToggleMute(); };
@@ -834,6 +851,7 @@ void Engine::Run() {
 // ============================================================================
 
 void Engine::Clean() {
+    StopMultiplayerSession();
     for (auto*& texture:showcaseTextures_) {if(texture) SDL_DestroyTexture(texture);texture=nullptr;}
     for (auto*& preview : settingsPreviewTex_) { if (preview) SDL_DestroyTexture(preview); preview = nullptr; }
 #ifdef PIXEL_DEV_REPLAY
@@ -1044,7 +1062,10 @@ void Engine::HandleInput() {
         cs2dGame->SetAimTarget(cs2dWorldMouseX, cs2dWorldMouseY, !cs2dOverlay.ScreenAnchorActive());
         cs2dMouseDown = inputManager->IsMouseLeftDown();
 
-        if (inputManager->WasPressed(GameAction::Drop)) cs2dGame->DropCurrentWeapon();
+        if (inputManager->WasPressed(GameAction::Drop)) {
+            if (netActive_ && netClient_) netClient_->SendDropWeapon();
+            else cs2dGame->DropCurrentWeapon();
+        }
         SDL_ShowCursor(SDL_DISABLE);
     }
 
@@ -1061,14 +1082,32 @@ void Engine::HandleInput() {
         if (inputManager->WasPressed(GameAction::Scope)) cs2dGame->SpectatorCycle(1);
     }
     if (!buyMenuOpen_ && inputManager->WasPressed(GameAction::Spectate)) cs2dGame->RequestSpectateToggle();
-    if (!buyMenuOpen_ && inputManager->WasPressed(GameAction::QuickSwitch)) cs2dGame->QuickSwitchWeapon();
+    if (!buyMenuOpen_ && inputManager->WasPressed(GameAction::QuickSwitch)) {
+        if (netActive_ && netClient_) netClient_->SendQuickSwitch();
+        else cs2dGame->QuickSwitchWeapon();
+    }
 
     // 武器槽：1=主武器 2=副武器 3=近战 4=投掷物
-    if (inputManager->IsDigit1Requested()) cs2dGame->SwitchWeaponSlot(0);
-    if (inputManager->IsDigit2Requested()) cs2dGame->SwitchWeaponSlot(1);
-    if (inputManager->IsDigit3Requested()) cs2dGame->SwitchWeaponSlot(2);
-    if (inputManager->IsDigit4Requested()) cs2dGame->SwitchWeaponSlot(3);
-    if (inputManager->WasPressed(GameAction::C4)) cs2dGame->ToggleHoldC4();
+    if (inputManager->IsDigit1Requested()) {
+        if (netActive_ && netClient_) netClient_->SendSwitchWeapon(0);
+        else cs2dGame->SwitchWeaponSlot(0);
+    }
+    if (inputManager->IsDigit2Requested()) {
+        if (netActive_ && netClient_) netClient_->SendSwitchWeapon(1);
+        else cs2dGame->SwitchWeaponSlot(1);
+    }
+    if (inputManager->IsDigit3Requested()) {
+        if (netActive_ && netClient_) netClient_->SendSwitchWeapon(2);
+        else cs2dGame->SwitchWeaponSlot(2);
+    }
+    if (inputManager->IsDigit4Requested()) {
+        if (netActive_ && netClient_) netClient_->SendSwitchWeapon(3);
+        else cs2dGame->SwitchWeaponSlot(3);
+    }
+    if (inputManager->WasPressed(GameAction::C4)) {
+        if (netActive_ && netClient_) netClient_->SendToggleC4();
+        else cs2dGame->ToggleHoldC4();
+    }
 
 }
 
@@ -1405,6 +1444,7 @@ void Engine::StartMatch(MatchMode mode) {
 }
 
 void Engine::StartMatchWithMap(MatchMode mode, const std::string& mapFile, Team playerTeam) {
+    StopMultiplayerSession();
     EnsureLlmInitialized();
     audioManager->StopMusic();
     currentMatchMode_ = mode;
@@ -1624,6 +1664,29 @@ void Engine::SyncAimCursor(float dt, bool commitAllowed) {
 }
 
 void Engine::Update(float dt) {
+    const double nowSec = static_cast<double>(SDL_GetTicks64()) * 0.001;
+    if (netPendingJoin_) {
+        PollMultiplayerPending(nowSec);
+    }
+    if (netActive_ && currentState != PLAYING) {
+        if (netIsHost_ && netServer_) {
+            netServer_->Tick(dt);
+        }
+        if (netClient_) {
+            netClient_->Poll(nowSec);
+            if (netClient_->State() == PixelNet::ClientConnState::Disconnected ||
+                netClient_->State() == PixelNet::ClientConnState::Rejected) {
+                netStatusText_ = netClient_->ErrorMessage();
+                netStatusError_ = true;
+                StopMultiplayerSession();
+                SDL_SetRelativeMouseMode(SDL_FALSE);
+                SDL_ShowCursor(SDL_ENABLE);
+                currentState = MAIN_MENU;
+                audioManager->PlayMusic(AudioManager::MusicTrackPath(audioManager->GetMusicTrack()));
+                return;
+            }
+        }
+    }
     cs2dGame->SetBotDifficulty(saveManager->GetSettings().botDifficulty);
     if (currentState != PLAYING) {
         fireInputGate_.Block();
@@ -1698,10 +1761,57 @@ void Engine::Update(float dt) {
         recBuyArmorTier_ = 0;
     }
 #endif
-    cs2dGame->Update(dt, fireDown, cs2dWorldMouseX, cs2dWorldMouseY,
-                     cs2dKeyW, cs2dKeyA, cs2dKeyS, cs2dKeyD,
-                     cs2dKeyShift, cs2dKeyR, interactHeld,
-                     audioManager.get());
+    if (netActive_ && netClient_) {
+        const auto& localPlayer = cs2dGame->GetPlayer();
+        InputCmd cmd;
+        cmd.Set(InputButton::MoveUp,      cs2dKeyW);
+        cmd.Set(InputButton::MoveLeft,    cs2dKeyA);
+        cmd.Set(InputButton::MoveDown,    cs2dKeyS);
+        cmd.Set(InputButton::MoveRight,   cs2dKeyD);
+        cmd.Set(InputButton::Stealth,     cs2dKeyShift);
+        cmd.Set(InputButton::Fire,        !buyMenuOpen_ && fireDown);
+        cmd.Set(InputButton::Reload,      !buyMenuOpen_ && cs2dKeyR);
+        cmd.Set(InputButton::Interact,    !buyMenuOpen_ && interactHeld);
+        cmd.Set(InputButton::ScopeToggle, false);
+        cmd.Set(InputButton::RelativeAim, !cs2dOverlay.ScreenAnchorActive());
+        cmd.hasAimWorld = true;
+        if (cmd.Has(InputButton::RelativeAim)) {
+            cmd.aimX = cs2dWorldMouseX - localPlayer.x;
+            cmd.aimY = cs2dWorldMouseY - localPlayer.y;
+        } else {
+            cmd.aimX = cs2dWorldMouseX;
+            cmd.aimY = cs2dWorldMouseY;
+        }
+
+        netClient_->SendInput(cmd, localPlayer.x, localPlayer.y);
+        if (netIsHost_ && netServer_) {
+            netServer_->Tick(dt);
+        }
+        const double nowSec = static_cast<double>(SDL_GetTicks64()) * 0.001;
+        netClient_->Poll(nowSec);
+        if (netClient_->State() == PixelNet::ClientConnState::Disconnected ||
+            netClient_->State() == PixelNet::ClientConnState::Rejected) {
+            netStatusText_ = netClient_->ErrorMessage();
+            netStatusError_ = true;
+            StopMultiplayerSession();
+            SDL_SetRelativeMouseMode(SDL_FALSE);
+            SDL_ShowCursor(SDL_ENABLE);
+            currentState = MAIN_MENU;
+            audioManager->PlayMusic(AudioManager::MusicTrackPath(audioManager->GetMusicTrack()));
+            return;
+        }
+
+        ActorInput localInput = cmd.ToActorInput();
+        localInput.aimWorldX = cs2dWorldMouseX;
+        localInput.aimWorldY = cs2dWorldMouseY;
+        localInput.aimIsRelative = false;
+        netClient_->ApplyToGame(*cs2dGame, audioManager.get(), nowSec, dt, &localInput);
+    } else {
+        cs2dGame->Update(dt, fireDown, cs2dWorldMouseX, cs2dWorldMouseY,
+                         cs2dKeyW, cs2dKeyA, cs2dKeyS, cs2dKeyD,
+                         cs2dKeyShift, cs2dKeyR, interactHeld,
+                         audioManager.get());
+    }
     SyncAimCursor();
 
 #ifdef PIXEL_DEV_REPLAY
@@ -2424,6 +2534,9 @@ void Engine::Render() {
         if (currentState == LOADOUT) {
             gameUI->DrawLoadout(ctx, BuildActions());
         } else {
+            ctx.netStatusText = netStatusText_;
+            ctx.netError = netStatusError_;
+            ctx.netConnecting = netPendingJoin_;
             gameUI->DrawMenu(ctx, BuildActions());
         }
 
@@ -2969,8 +3082,22 @@ void Engine::RenderBuyMenu() {
         item.refundQuantity=refund.quantity;
         item.refundReason=refund.reason;
     }
-    bctx.refund=[this](const Presentation::BuyRequest& request) { return cs2dGame->ExecuteRefund(request); };
+    bctx.refund=[this](const Presentation::BuyRequest& request) {
+        if (netActive_ && netClient_) {
+            netClient_->SendRefund(request);
+            return true;
+        }
+        return cs2dGame->ExecuteRefund(request);
+    };
     gameUI->DrawBuyMenu(bctx, [this](const Presentation::BuyRequest& r) {
+        if (netActive_ && netClient_) {
+            netClient_->SendBuy(r);
+            Presentation::BuyResult pendingRes;
+            pendingRes.request = r;
+            pendingRes.code = Presentation::BuyCode::Ok;
+            pendingRes.moneyAfter = cs2dGame->GetPlayerMoney();
+            return pendingRes;
+        }
         // 一帧最多一次：DrawBuyMenu 内部保证，这里只负责提交与返回真实结果
         const Presentation::BuyResult res = cs2dGame->ExecutePurchase(r, audioManager.get());
 #ifdef PIXEL_DEV_REPLAY

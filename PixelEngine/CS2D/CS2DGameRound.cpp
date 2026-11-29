@@ -100,10 +100,11 @@ void CS2DSimulation::RespawnAllForRound(bool carryWeapons) {
         actor.scopeEngagement = 0.0f;
         actor.scoped = false;
     }
-    {
+    for (const auto& actor : actors_) {
+        if (!actor.IsHuman()) continue;
         SimEvent sr;
         sr.type = SimEventType::ScopeReset;
-        sr.actorId = localActorId_;
+        sr.actorId = actor.id;
         sr.scopeReason = Presentation::ScopeResetReason::RoundRestart;
         EmitSimEvent(std::move(sr));
     }

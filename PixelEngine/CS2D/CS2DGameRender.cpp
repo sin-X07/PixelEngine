@@ -30,12 +30,19 @@ void CS2DGame::RenderMapPreview(int viewW, int viewH,
     renderer_->DrawWorld();
 }
 
+void CS2DGame::SnapCameraToLocal() {
+    if (renderer_) renderer_->ResetCamera();
+}
+
 void CS2DGame::PrepareCamera(int viewW, int viewH, float interpolation) {
     if (!renderer_ || !world_) return;
     view_.renderInterpolation_ = std::clamp(interpolation, 0.0f, 1.0f);
     if (IsDeathFreeze()) {
         view_.cameraPrepared_ = true;
         return;
+    }
+    if (view_.ConsumePendingCameraReset() || !view_.viewHistoryValid_) {
+        renderer_->ResetCamera();
     }
     const auto& local = LocalActor();
     const auto playerView = GetActorView(local);

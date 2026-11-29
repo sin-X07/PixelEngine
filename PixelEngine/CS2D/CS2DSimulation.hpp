@@ -724,6 +724,21 @@ public:
     Player&       GetPlayer()       { return LocalActor(); }
     const Player& GetPlayer() const { return LocalActor(); }
 
+    struct DroppedItem {
+        Player::EquipmentRecord equipment;
+        Player::WeaponFireState fireState;
+        bool defuseKit = false;
+        WeaponId id = WeaponId::None;
+        float x = 0.0f, y = 0.0f;
+        float life = 30.0f;
+        float pickupDelay = 0.0f;
+        float rot = 0.0f;
+        bool  isGrenade = false;
+        int   magAmmo     = 0;
+        int   reserveAmmo = 0;
+        bool  hasAmmoState = false;
+    };
+
     const std::vector<Bullet>& GetBullets() const { return bullets_; }
     const std::vector<Presentation::BulletVisualSegment>& GetBulletVisuals() const { return bulletVisuals_; }
     const std::vector<Grenade>& GetGrenades() const { return grenades_; }
@@ -733,7 +748,34 @@ public:
     float SmokeOpacityAt(float x, float y) const;
     float SmokeTransmission(float x1, float y1, float x2, float y2) const;
     const std::vector<FireZone>& GetFires() const { return fires_; }
+    const std::vector<DroppedItem>& GetDrops() const { return drops_; }
+    const std::vector<Decoy>& GetDecoys() const { return decoys_; }
     const std::vector<KillFeedEntry>& GetKillFeed() const { return killFeed_; }
+
+    // ---- 网络镜像同步辅助（仅联机客户端与服务端封装使用，单机不调用）----
+    void SetScoreToWin(int n) { teams_.SetScoreToWin(n); }
+    void SetActorTeam(ActorId id, Team team);
+    void ApplyNetworkMatchState(int scoreT, int scoreCT, RoundPhase phase, int roundNumber,
+                                Team lastWinner, float phaseRemaining, float elapsed,
+                                bool bombPlanted, bool bombDropped, bool bombIntel,
+                                ActorId bombCarrier, ActorId activeDefuser,
+                                float bombTimer, float bombX, float bombY,
+                                float defuseProgress, float defuseRemaining, float plantProgress);
+    void ReplaceNetworkDynamicObjects(std::vector<Grenade> grenades,
+                                      std::vector<SmokeCloud> smokes,
+                                      std::vector<FireZone> fires,
+                                      std::vector<DroppedItem> drops,
+                                      std::vector<Decoy> decoys);
+    void PushNetworkBulletVisual(const Presentation::BulletVisualSegment& seg);
+    void TickNetworkBulletVisuals(float dt);
+    void TickNetworkPresentation(float dt);
+    void PushNetworkBlastFx(float x, float y, bool dispersesSmoke);
+    void TriggerNetworkShootAnim(ActorId actorId, bool isMelee);
+    void ClearNetworkRoundFx();
+    void RecordNetworkPurchaseForRefund(ActorId actorId, const Presentation::BuyRequest& req, bool isRefund);
+    void PredictLocalMovement(float dt, bool moveUp, bool moveLeft, bool moveDown, bool moveRight, bool stealth);
+    void PushNetworkKillFeed(KillFeedEntry entry);
+    void SetClockSeconds(float sec) { clockSec_ = sec; }
     std::vector<ScoreRow> BuildScoreboard() const;
 
     float GetFlashAmount() const { return (LocalActor().flashTimer > 0.0f) ? 1.0f : 0.0f; }
@@ -1025,6 +1067,7 @@ public:
 protected:
     friend class CS2DClientView;
     friend class CS2DGame;
+    friend class ServerSession;
     friend struct CS2DGameTestAccess;
 
     void EmitSimEvent(SimEvent ev) { simEvents_.Push(std::move(ev)); }
@@ -1063,20 +1106,6 @@ protected:
     };
     std::vector<BlastFx> blasts_;
 
-    struct DroppedItem {
-        Player::EquipmentRecord equipment;
-        Player::WeaponFireState fireState;
-        bool defuseKit = false;
-        WeaponId id = WeaponId::None;
-        float x = 0.0f, y = 0.0f;
-        float life = 30.0f;
-        float pickupDelay = 0.0f;
-        float rot = 0.0f;
-        bool  isGrenade = false;
-        int   magAmmo     = 0;
-        int   reserveAmmo = 0;
-        bool  hasAmmoState = false;
-    };
     std::vector<DroppedItem> drops_;
 
     struct CoachState {

@@ -174,6 +174,7 @@ public:
     float GetRenderAimY() const { return view_.GetRenderAimY(*this); }
     float GetRenderAimAngle() const { return view_.GetRenderAimAngle(*this); }
     bool  AimFollowsPlayer() const { return view_.AimFollowsPlayer(); }
+    void  SnapCameraToLocal();
     bool  CameraPrepared() const { return view_.CameraPrepared(); }
     bool  CameraScopeTransitionComplete() const { return view_.CameraScopeTransitionComplete(); }
     static float ScopeCameraShiftForZoom(float zoom) {

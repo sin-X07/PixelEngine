@@ -51,6 +51,16 @@ public:
     bool IsTimeUp() const { return timeUp_; }
     void ClearTimeUp()    { timeUp_ = false; }
 
+    void ApplyNetworkState(RoundPhase phase, int roundNumber, Team lastWinner,
+                           float phaseRemaining, float elapsed) {
+        phase_ = phase;
+        roundNumber_ = (roundNumber > 0) ? roundNumber : 1;
+        lastWinner_ = lastWinner;
+        phaseTimer_ = (phaseRemaining > 0.0f) ? phaseRemaining : 0.0f;
+        elapsed_ = (elapsed > 0.0f) ? elapsed : 0.0f;
+        decided_ = (lastWinner != Team::None);
+    }
+
     const RoundConfig& Config() const { return cfg_; }
 
 private:

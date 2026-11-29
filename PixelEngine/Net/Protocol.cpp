@@ -1,0 +1,846 @@
+#include "Protocol.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace PixelNet::Protocol {
+
+namespace {
+
+constexpr float kCoordScale   = 4.0f;     // 0.25 px 精度，u16 最大表示 16383.75 px
+constexpr float kCoordInv     = 0.25f;
+constexpr float kVelScale     = 2.0f;     // 0.5 px/s 精度，i16 最大 ±16383.5 px/s
+constexpr float kVelInv       = 0.5f;
+constexpr float kAimDistMax   = 4095.0f;
+constexpr float kCentiSec     = 100.0f;
+constexpr float kDeciSec      = 10.0f;
+constexpr float kTwoPiF       = 6.28318530717958647692f;
+
+std::uint16_t PackCoordU16(float v) {
+    if (!std::isfinite(v) || v <= 0.0f) return 0;
+    const long q = std::lround(static_cast<double>(v) * kCoordScale);
+    return static_cast<std::uint16_t>(std::clamp<long>(q, 0, 65535));
+}
+
+float UnpackCoordU16(std::uint16_t q) {
+    return static_cast<float>(q) * kCoordInv;
+}
+
+std::int16_t PackVelI16(float v) {
+    if (!std::isfinite(v)) return 0;
+    const long q = std::lround(static_cast<double>(v) * kVelScale);
+    return static_cast<std::int16_t>(std::clamp<long>(q, -32768, 32767));
+}
+
+float UnpackVelI16(std::int16_t q) {
+    return static_cast<float>(q) * kVelInv;
+}
+
+std::uint16_t PackCentiSecU16(float sec) {
+    if (!std::isfinite(sec) || sec <= 0.0f) return 0;
+    const long q = std::lround(static_cast<double>(sec) * kCentiSec);
+    return static_cast<std::uint16_t>(std::clamp<long>(q, 0, 65535));
+}
+
+float UnpackCentiSecU16(std::uint16_t q) {
+    return static_cast<float>(q) / kCentiSec;
+}
+
+std::uint8_t PackDeciSecU8(float sec) {
+    if (!std::isfinite(sec) || sec <= 0.0f) return 0;
+    const long q = std::lround(static_cast<double>(sec) * kDeciSec);
+    return static_cast<std::uint8_t>(std::clamp<long>(q, 0, 255));
+}
+
+float UnpackDeciSecU8(std::uint8_t q) {
+    return static_cast<float>(q) / kDeciSec;
+}
+
+std::uint8_t PackNormU8(float v) {
+    if (!std::isfinite(v)) return 0;
+    const long q = std::lround(std::clamp(static_cast<double>(v), 0.0, 1.0) * 255.0);
+    return static_cast<std::uint8_t>(std::clamp<long>(q, 0, 255));
+}
+
+float UnpackNormU8(std::uint8_t q) {
+    return static_cast<float>(q) / 255.0f;
+}
+
+std::uint8_t PackSpinU8(float deg) {
+    if (!std::isfinite(deg)) return 0;
+    float wrapped = std::fmod(deg, 360.0f);
+    if (wrapped < 0.0f) wrapped += 360.0f;
+    return static_cast<std::uint8_t>(std::lround(wrapped / 360.0f * 255.0f) & 0xFF);
+}
+
+float UnpackSpinU8(std::uint8_t q) {
+    return static_cast<float>(q) * (360.0f / 255.0f);
+}
+
+std::int8_t PackActorIdI8(ActorId id) {
+    if (id < 0 || id > 127) return -1;
+    return static_cast<std::int8_t>(id);
+}
+
+ActorId UnpackActorIdI8(std::int8_t raw) {
+    return raw < 0 ? kInvalidActorId : static_cast<ActorId>(raw);
+}
+
+bool BeginPacketDecode(const std::vector<std::uint8_t>& packet, MsgType expected, ByteReader& r) {
+    const std::uint8_t raw = r.ReadU8();
+    return r.Ok() && raw == static_cast<std::uint8_t>(expected) && packet.size() <= kMaxPacketBytes;
+}
+
+} // namespace
+
+bool ComputeFileCrc32(const std::string& filePath, std::uint32_t& outCrc32) {
+    outCrc32 = 0u;
+    if (filePath.empty()) return false;
+    std::FILE* f = std::fopen(filePath.c_str(), "rb");
+    if (!f) return false;
+
+    std::vector<std::uint8_t> bytes;
+    std::uint8_t buf[4096]{};
+    while (true) {
+        const std::size_t n = std::fread(buf, 1, sizeof(buf), f);
+        if (n > 0) bytes.insert(bytes.end(), buf, buf + n);
+        if (n < sizeof(buf)) break;
+    }
+    const bool readErr = std::ferror(f) != 0;
+    std::fclose(f);
+    if (readErr || bytes.empty()) return false;
+
+    outCrc32 = ComputeCrc32(bytes.data(), bytes.size());
+    return true;
+}
+
+bool PeekMsgType(const std::vector<std::uint8_t>& packet, MsgType& outType) {
+    if (packet.empty() || packet.size() > kMaxPacketBytes) return false;
+    const std::uint8_t raw = packet[0];
+    if (raw < static_cast<std::uint8_t>(MsgType::ClientHello) ||
+        raw > static_cast<std::uint8_t>(MsgType::PingPong)) {
+        return false;
+    }
+    outType = static_cast<MsgType>(raw);
+    return true;
+}
+
+NetInputSample PackInputSample(const InputCmd& cmd, float actorX, float actorY) {
+    NetInputSample out;
+    out.seq = cmd.seq;
+    out.clientTick = cmd.tick;
+    out.buttons = cmd.buttons;
+    float dx = cmd.aimX;
+    float dy = cmd.aimY;
+    if (!cmd.Has(InputButton::RelativeAim)) {
+        dx -= actorX;
+        dy -= actorY;
+    }
+    const float angle = (dx != 0.0f || dy != 0.0f) ? std::atan2(dy, dx) : 0.0f;
+    const float dist = std::hypot(dx, dy);
+    out.aimAngleQ = QuantizeAngleU16(angle);
+    out.aimDistQ  = QuantizeRangeU16(dist, 0.0f, kAimDistMax);
+    return out;
+}
+
+InputCmd UnpackInputSample(const NetInputSample& sample, ActorId actorId,
+                           float actorX, float actorY) {
+    InputCmd cmd;
+    cmd.actorId = actorId;
+    cmd.seq = sample.seq;
+    cmd.tick = sample.clientTick;
+    cmd.buttons = sample.buttons;
+    const float angle = DequantizeAngleU16(sample.aimAngleQ);
+    const float dist  = DequantizeRangeU16(sample.aimDistQ, 0.0f, kAimDistMax);
+    const float dx = std::cos(angle) * dist;
+    const float dy = std::sin(angle) * dist;
+    cmd.hasAimWorld = true;
+    if (cmd.Has(InputButton::RelativeAim)) {
+        cmd.aimX = dx;
+        cmd.aimY = dy;
+    } else {
+        cmd.aimX = actorX + dx;
+        cmd.aimY = actorY + dy;
+    }
+    return cmd;
+}
+
+// ============================================================================
+// 握手协议
+// ============================================================================
+
+std::vector<std::uint8_t> EncodeClientHello(const ClientHello& msg) {
+    ByteWriter w(kMaxPacketBytes);
+    w.WriteU8(static_cast<std::uint8_t>(MsgType::ClientHello));
+    w.WriteU16(msg.protocolVersion);
+    w.WriteU32(msg.mapCrc32);
+    w.WriteString(msg.mapId, 64);
+    w.WriteString(msg.playerName, 64);
+    w.WriteU8(static_cast<std::uint8_t>(msg.preferredTeam));
+    return w.TakeBuffer();
+}
+
+bool DecodeClientHello(const std::vector<std::uint8_t>& packet, ClientHello& out) {
+    ByteReader r(packet);
+    if (!BeginPacketDecode(packet, MsgType::ClientHello, r)) return false;
+    out.protocolVersion = r.ReadU16();
+    out.mapCrc32 = r.ReadU32();
+    out.mapId = r.ReadString(64);
+    out.playerName = r.ReadString(64);
+    const std::uint8_t t = r.ReadU8();
+    if (!r.Ok() || !r.AtEnd() || t > static_cast<std::uint8_t>(Team::CT)) return false;
+    out.preferredTeam = static_cast<Team>(t);
+    return true;
+}
+
+std::vector<std::uint8_t> EncodeServerWelcome(const ServerWelcome& msg) {
+    ByteWriter w(kMaxPacketBytes);
+    w.WriteU8(static_cast<std::uint8_t>(MsgType::ServerWelcome));
+    w.WriteU16(msg.protocolVersion);
+    w.WriteI8(PackActorIdI8(msg.assignedActorId));
+    w.WriteU8(msg.matchMode);
+    w.WriteU8(msg.tickRate);
+    w.WriteU8(msg.snapshotRate);
+    w.WriteU8(msg.scoreToWin);
+    w.WriteU32(msg.serverTick);
+    w.WriteU32(msg.mapCrc32);
+    w.WriteString(msg.mapId, 64);
+    return w.TakeBuffer();
+}
+
+bool DecodeServerWelcome(const std::vector<std::uint8_t>& packet, ServerWelcome& out) {
+    ByteReader r(packet);
+    if (!BeginPacketDecode(packet, MsgType::ServerWelcome, r)) return false;
+    out.protocolVersion = r.ReadU16();
+    out.assignedActorId = UnpackActorIdI8(r.ReadI8());
+    out.matchMode = r.ReadU8();
+    out.tickRate = r.ReadU8();
+    out.snapshotRate = r.ReadU8();
+    out.scoreToWin = r.ReadU8();
+    out.serverTick = r.ReadU32();
+    out.mapCrc32 = r.ReadU32();
+    out.mapId = r.ReadString(64);
+    return r.Ok() && r.AtEnd();
+}
+
+std::vector<std::uint8_t> EncodeServerReject(const ServerReject& msg) {
+    ByteWriter w(kMaxPacketBytes);
+    w.WriteU8(static_cast<std::uint8_t>(MsgType::ServerReject));
+    w.WriteU8(static_cast<std::uint8_t>(msg.reason));
+    w.WriteU16(msg.serverProtocolVersion);
+    w.WriteU32(msg.expectedMapCrc32);
+    w.WriteString(msg.message, 256);
+    return w.TakeBuffer();
+}
+
+bool DecodeServerReject(const std::vector<std::uint8_t>& packet, ServerReject& out) {
+    ByteReader r(packet);
+    if (!BeginPacketDecode(packet, MsgType::ServerReject, r)) return false;
+    const std::uint8_t reason = r.ReadU8();
+    out.serverProtocolVersion = r.ReadU16();
+    out.expectedMapCrc32 = r.ReadU32();
+    out.message = r.ReadString(256);
+    if (!r.Ok() || !r.AtEnd() || reason > static_cast<std::uint8_t>(RejectReason::BadHandshake)) {
+        return false;
+    }
+    out.reason = static_cast<RejectReason>(reason);
+    return true;
+}
+
+// ============================================================================
+// 60Hz 上行输入包 & 可靠指令包
+// ============================================================================
+
+std::vector<std::uint8_t> EncodeInputBundle(const InputBundle& msg) {
+    const std::size_t count = std::min(msg.samples.size(), kInputRedundancyMax);
+    ByteWriter w(kMaxPacketBytes);
+    w.WriteU8(static_cast<std::uint8_t>(MsgType::InputBundle));
+    w.WriteU8(static_cast<std::uint8_t>(count));
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& s = msg.samples[i];
+        w.WriteU32(s.seq);
+        w.WriteU32(s.clientTick);
+        w.WriteU16(s.buttons);
+        w.WriteU16(s.aimAngleQ);
+        w.WriteU16(s.aimDistQ);
+    }
+    return w.TakeBuffer();
+}
+
+bool DecodeInputBundle(const std::vector<std::uint8_t>& packet, InputBundle& out) {
+    ByteReader r(packet);
+    if (!BeginPacketDecode(packet, MsgType::InputBundle, r)) return false;
+    const std::uint8_t count = r.ReadU8();
+    if (!r.Ok() || count == 0 || count > kInputRedundancyMax) return false;
+    out.samples.resize(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        auto& s = out.samples[i];
+        s.seq = r.ReadU32();
+        s.clientTick = r.ReadU32();
+        s.buttons = r.ReadU16();
+        s.aimAngleQ = r.ReadU16();
+        s.aimDistQ = r.ReadU16();
+    }
+    return r.Ok() && r.AtEnd();
+}
+
+std::vector<std::uint8_t> EncodeReliableAction(const ReliableAction& msg) {
+    ByteWriter w(kMaxPacketBytes);
+    w.WriteU8(static_cast<std::uint8_t>(MsgType::ReliableAction));
+    w.WriteU8(static_cast<std::uint8_t>(msg.kind));
+    w.WriteU8(static_cast<std::uint8_t>(msg.buyRequest.kind));
+    w.WriteU8(static_cast<std::uint8_t>(msg.buyRequest.weapon));
+    w.WriteI8(static_cast<std::int8_t>(std::clamp(msg.buyRequest.armorTier, 0, 2)));
+    w.WriteI8(msg.switchSlot);
+    w.WriteI8(msg.grenadeIndex);
+    w.WriteU8(static_cast<std::uint8_t>(msg.team));
+    w.WriteBool(msg.ready);
+    w.WriteU16(PackCoordU16(msg.pingX));
+    w.WriteU16(PackCoordU16(msg.pingY));
+    w.WriteString(msg.text, 200);
+    return w.TakeBuffer();
+}
+
+bool DecodeReliableAction(const std::vector<std::uint8_t>& packet, ReliableAction& out) {
+    ByteReader r(packet);
+    if (!BeginPacketDecode(packet, MsgType::ReliableAction, r)) return false;
+    const std::uint8_t kind = r.ReadU8();
+    const std::uint8_t buyKind = r.ReadU8();
+    const std::uint8_t buyWeapon = r.ReadU8();
+    const std::int8_t  armorTier = r.ReadI8();
+    out.switchSlot = r.ReadI8();
+    out.grenadeIndex = r.ReadI8();
+    const std::uint8_t teamRaw = r.ReadU8();
+    out.ready = r.ReadBool();
+    out.pingX = UnpackCoordU16(r.ReadU16());
+    out.pingY = UnpackCoordU16(r.ReadU16());
+    out.text = r.ReadString(200);
+
+    if (!r.Ok() || !r.AtEnd()) return false;
+    if (kind > static_cast<std::uint8_t>(ActionKind::SetScopeLevel)) return false;
+    if (buyKind > static_cast<std::uint8_t>(Presentation::BuyKind::DefuseKit)) return false;
+    if (teamRaw > static_cast<std::uint8_t>(Team::CT)) return false;
+
+    out.kind = static_cast<ActionKind>(kind);
+    out.buyRequest.kind = static_cast<Presentation::BuyKind>(buyKind);
+    out.buyRequest.weapon = (buyWeapon < static_cast<std::uint8_t>(WeaponId::Count))
+        ? static_cast<WeaponId>(buyWeapon)
+        : WeaponId::None;
+    out.buyRequest.armorTier = static_cast<int>(armorTier);
+    out.team = static_cast<Team>(teamRaw);
+    return true;
+}
+
+// ============================================================================
+// 30Hz 下行快照（<= 900B 紧致编码）
+// ============================================================================
+
+std::vector<std::uint8_t> EncodeWorldSnapshot(const WorldSnapshot& msg) {
+    ByteWriter w(kMaxWorldSnapshotBytes);
+    w.WriteU8(static_cast<std::uint8_t>(MsgType::WorldSnapshot));
+    w.WriteU32(msg.serverTick);
+    w.WriteU32(msg.lastAckInputSeq);
+    w.WriteU8(msg.roundPhase);
+    w.WriteU8(msg.roundNumber);
+    w.WriteU8(msg.scoreT);
+    w.WriteU8(msg.scoreCT);
+
+    const std::uint8_t roundFlags =
+        (static_cast<std::uint8_t>(msg.lastRoundWinner) & 0x03u) |
+        (msg.matchOver ? 0x04u : 0x00u);
+    w.WriteU8(roundFlags);
+    w.WriteU16(PackCentiSecU16(msg.roundRemaining));
+    w.WriteU16(PackCentiSecU16(msg.roundElapsed));
+
+    const std::uint8_t bombFlags =
+        (msg.bombPlanted ? 0x01u : 0x00u) |
+        (msg.bombDropped ? 0x02u : 0x00u) |
+        (msg.bombIntel   ? 0x04u : 0x00u);
+    w.WriteU8(bombFlags);
+    w.WriteI8(PackActorIdI8(msg.bombCarrierId));
+    w.WriteI8(PackActorIdI8(msg.activeDefuserId));
+    w.WriteU16(PackCentiSecU16(msg.bombTimer));
+    w.WriteU16(PackCoordU16(msg.bombX));
+    w.WriteU16(PackCoordU16(msg.bombY));
+    w.WriteU8(PackNormU8(msg.defuseProgress));
+    w.WriteU16(PackCentiSecU16(msg.defuseRemaining));
+    w.WriteU8(PackNormU8(msg.plantProgress));
+
+    const std::size_t actorCount = std::min<std::size_t>(msg.actors.size(), 16);
+    w.WriteU8(static_cast<std::uint8_t>(actorCount));
+    for (std::size_t i = 0; i < actorCount; ++i) {
+        const auto& a = msg.actors[i];
+        w.WriteI8(PackActorIdI8(a.id));
+        const std::uint16_t encScope = (a.scopeLevel > 0)
+            ? std::min<std::uint16_t>(a.scopeLevel, 2u)
+            : (a.scoped ? 1u : 0u);
+        const std::uint16_t flags =
+            (a.active       ? 0x0001u : 0u) |
+            (a.alive        ? 0x0002u : 0u) |
+            (a.isHuman      ? 0x0004u : 0u) |
+            (a.helmet       ? 0x0008u : 0u) |
+            (a.hasDefuseKit ? 0x0010u : 0u) |
+            (a.reloading    ? 0x0020u : 0u) |
+            (a.holdingC4    ? 0x0040u : 0u) |
+            ((static_cast<std::uint16_t>(a.team) & 0x03u) << 7) |
+            ((static_cast<std::uint16_t>(a.animState) & 0x03u) << 9) |
+            ((static_cast<std::uint16_t>(a.weaponSlot) & 0x07u) << 11) |
+            ((encScope & 0x03u) << 14);
+        w.WriteU16(flags);
+        w.WriteU16(PackCoordU16(a.x));
+        w.WriteU16(PackCoordU16(a.y));
+        w.WriteI16(PackVelI16(a.vx));
+        w.WriteI16(PackVelI16(a.vy));
+        w.WriteU16(QuantizeAngleU16(a.aimAngle));
+        w.WriteU16(a.health);
+        w.WriteU8(a.armor);
+        w.WriteU8(static_cast<std::uint8_t>(a.weapons[0]));
+        w.WriteU8(static_cast<std::uint8_t>(a.weapons[1]));
+        w.WriteU8(static_cast<std::uint8_t>(a.weapons[2]));
+        std::uint8_t gCount = std::min<std::uint8_t>(a.grenadeCount, 4);
+        if (gCount > 0 && a.grenades[0] == WeaponId::None && a.activeGrenade != WeaponId::None) {
+            // 兼容只填 activeGrenade 的构建方
+        }
+        const std::uint8_t gSlot = std::min<std::uint8_t>(a.grenadeSlot, 3);
+        const std::uint8_t gMeta = static_cast<std::uint8_t>((gCount & 0x0Fu) | ((gSlot & 0x0Fu) << 4));
+        w.WriteU8(gMeta);
+        for (std::uint8_t gi = 0; gi < gCount; ++gi) {
+            WeaponId gid = a.grenades[gi];
+            if (gid == WeaponId::None && gi == 0) gid = a.activeGrenade;
+            w.WriteU8(static_cast<std::uint8_t>(gid));
+        }
+        w.WriteU16(a.ammo);
+        w.WriteU16(a.reserve);
+        w.WriteU16(a.money);
+        w.WriteU8(a.kills);
+        w.WriteU8(a.deaths);
+        w.WriteU8(a.flashU8);
+        w.WriteU8(a.reloadProgressU8);
+    }
+
+    const std::size_t gCount = std::min<std::size_t>(msg.grenades.size(), 12);
+    w.WriteU8(static_cast<std::uint8_t>(gCount));
+    for (std::size_t i = 0; i < gCount; ++i) {
+        const auto& g = msg.grenades[i];
+        w.WriteU8(static_cast<std::uint8_t>(g.type));
+        w.WriteU16(PackCoordU16(g.x));
+        w.WriteU16(PackCoordU16(g.y));
+        w.WriteI16(PackVelI16(g.vx));
+        w.WriteI16(PackVelI16(g.vy));
+        w.WriteU8(PackSpinU8(g.spin));
+    }
+
+    const std::size_t sCount = std::min<std::size_t>(msg.smokes.size(), 8);
+    w.WriteU8(static_cast<std::uint8_t>(sCount));
+    for (std::size_t i = 0; i < sCount; ++i) {
+        const auto& s = msg.smokes[i];
+        w.WriteU16(PackCoordU16(s.x));
+        w.WriteU16(PackCoordU16(s.y));
+        w.WriteU8(static_cast<std::uint8_t>(std::clamp(std::lround(s.radius * 0.5f), 0l, 255l)));
+        w.WriteU8(PackDeciSecU8(s.age));
+        w.WriteU8(PackDeciSecU8(s.life));
+    }
+
+    const std::size_t fCount = std::min<std::size_t>(msg.fires.size(), 8);
+    w.WriteU8(static_cast<std::uint8_t>(fCount));
+    for (std::size_t i = 0; i < fCount; ++i) {
+        const auto& f = msg.fires[i];
+        w.WriteU16(PackCoordU16(f.x));
+        w.WriteU16(PackCoordU16(f.y));
+        w.WriteU8(static_cast<std::uint8_t>(std::clamp(std::lround(f.radius * 0.5f), 0l, 255l)));
+        w.WriteU8(PackDeciSecU8(f.age));
+        w.WriteU8(PackDeciSecU8(f.life));
+    }
+
+    const std::size_t dCount = std::min<std::size_t>(msg.drops.size(), 16);
+    w.WriteU8(static_cast<std::uint8_t>(dCount));
+    for (std::size_t i = 0; i < dCount; ++i) {
+        const auto& d = msg.drops[i];
+        const std::uint8_t dFlags = (d.defuseKit ? 0x01u : 0u) | (d.isGrenade ? 0x02u : 0u);
+        w.WriteU8(dFlags);
+        w.WriteU8(static_cast<std::uint8_t>(d.weapon));
+        w.WriteU16(PackCoordU16(d.x));
+        w.WriteU16(PackCoordU16(d.y));
+        w.WriteU8(PackSpinU8(d.rot));
+    }
+
+    const std::size_t decCount = std::min<std::size_t>(msg.decoys.size(), 8);
+    w.WriteU8(static_cast<std::uint8_t>(decCount));
+    for (std::size_t i = 0; i < decCount; ++i) {
+        w.WriteU16(PackCoordU16(msg.decoys[i].x));
+        w.WriteU16(PackCoordU16(msg.decoys[i].y));
+    }
+
+    return w.TakeBuffer();
+}
+
+bool DecodeWorldSnapshot(const std::vector<std::uint8_t>& packet, WorldSnapshot& out) {
+    ByteReader r(packet);
+    if (!BeginPacketDecode(packet, MsgType::WorldSnapshot, r)) return false;
+
+    out.serverTick = r.ReadU32();
+    out.lastAckInputSeq = r.ReadU32();
+    out.roundPhase = r.ReadU8();
+    out.roundNumber = r.ReadU8();
+    out.scoreT = r.ReadU8();
+    out.scoreCT = r.ReadU8();
+
+    const std::uint8_t roundFlags = r.ReadU8();
+    const std::uint8_t winRaw = roundFlags & 0x03u;
+    if (winRaw > static_cast<std::uint8_t>(Team::CT)) return false;
+    out.lastRoundWinner = static_cast<Team>(winRaw);
+    out.matchOver = (roundFlags & 0x04u) != 0;
+    out.roundRemaining = UnpackCentiSecU16(r.ReadU16());
+    out.roundElapsed = UnpackCentiSecU16(r.ReadU16());
+
+    const std::uint8_t bombFlags = r.ReadU8();
+    out.bombPlanted = (bombFlags & 0x01u) != 0;
+    out.bombDropped = (bombFlags & 0x02u) != 0;
+    out.bombIntel   = (bombFlags & 0x04u) != 0;
+    out.bombCarrierId = UnpackActorIdI8(r.ReadI8());
+    out.activeDefuserId = UnpackActorIdI8(r.ReadI8());
+    out.bombTimer = UnpackCentiSecU16(r.ReadU16());
+    out.bombX = UnpackCoordU16(r.ReadU16());
+    out.bombY = UnpackCoordU16(r.ReadU16());
+    out.defuseProgress  = UnpackNormU8(r.ReadU8());
+    out.defuseRemaining = UnpackCentiSecU16(r.ReadU16());
+    out.plantProgress   = UnpackNormU8(r.ReadU8());
+
+    const std::uint8_t actorCount = r.ReadU8();
+    if (!r.Ok() || actorCount > 16) return false;
+    out.actors.resize(actorCount);
+    for (std::size_t i = 0; i < actorCount; ++i) {
+        auto& a = out.actors[i];
+        a.id = UnpackActorIdI8(r.ReadI8());
+        const std::uint16_t flags = r.ReadU16();
+        a.active       = (flags & 0x0001u) != 0;
+        a.alive        = (flags & 0x0002u) != 0;
+        a.isHuman      = (flags & 0x0004u) != 0;
+        a.helmet       = (flags & 0x0008u) != 0;
+        a.hasDefuseKit = (flags & 0x0010u) != 0;
+        a.reloading    = (flags & 0x0020u) != 0;
+        a.holdingC4    = (flags & 0x0040u) != 0;
+        const std::uint8_t teamRaw = static_cast<std::uint8_t>((flags >> 7) & 0x03u);
+        if (teamRaw > static_cast<std::uint8_t>(Team::CT)) return false;
+        a.team = static_cast<Team>(teamRaw);
+        a.animState  = static_cast<std::uint8_t>((flags >> 9) & 0x03u);
+        a.weaponSlot = static_cast<std::uint8_t>((flags >> 11) & 0x07u);
+        a.scopeLevel = static_cast<std::uint8_t>((flags >> 14) & 0x03u);
+        a.scoped     = (a.scopeLevel > 0);
+        a.x = UnpackCoordU16(r.ReadU16());
+        a.y = UnpackCoordU16(r.ReadU16());
+        a.vx = UnpackVelI16(r.ReadI16());
+        a.vy = UnpackVelI16(r.ReadI16());
+        a.aimAngle = DequantizeAngleU16(r.ReadU16());
+        a.health = r.ReadU16();
+        a.armor = r.ReadU8();
+        for (int slot = 0; slot < 3; ++slot) {
+            const std::uint8_t wid = r.ReadU8();
+            a.weapons[slot] = (wid < static_cast<std::uint8_t>(WeaponId::Count))
+                ? static_cast<WeaponId>(wid) : WeaponId::None;
+        }
+        const std::uint8_t gMeta = r.ReadU8();
+        a.grenadeCount = gMeta & 0x0Fu;
+        a.grenadeSlot  = (gMeta >> 4) & 0x0Fu;
+        if (!r.Ok() || a.grenadeCount > 4) return false;
+        a.grenades.fill(WeaponId::None);
+        for (std::uint8_t gi = 0; gi < a.grenadeCount; ++gi) {
+            const std::uint8_t gid = r.ReadU8();
+            a.grenades[gi] = (gid < static_cast<std::uint8_t>(WeaponId::Count))
+                ? static_cast<WeaponId>(gid) : WeaponId::None;
+        }
+        if (a.grenadeCount > 0) {
+            if (a.grenadeSlot >= a.grenadeCount) a.grenadeSlot = 0;
+            a.activeGrenade = a.grenades[a.grenadeSlot];
+        } else {
+            a.grenadeSlot = 0;
+            a.activeGrenade = WeaponId::None;
+        }
+        a.ammo = r.ReadU16();
+        a.reserve = r.ReadU16();
+        a.money = r.ReadU16();
+        a.kills = r.ReadU8();
+        a.deaths = r.ReadU8();
+        a.flashU8 = r.ReadU8();
+        a.reloadProgressU8 = r.ReadU8();
+    }
+
+    const std::uint8_t gCount = r.ReadU8();
+    if (!r.Ok() || gCount > 12) return false;
+    out.grenades.resize(gCount);
+    for (std::size_t i = 0; i < gCount; ++i) {
+        auto& g = out.grenades[i];
+        const std::uint8_t gId = r.ReadU8();
+        g.type = (gId < static_cast<std::uint8_t>(WeaponId::Count))
+            ? static_cast<WeaponId>(gId) : WeaponId::GrenadeHE;
+        g.x = UnpackCoordU16(r.ReadU16());
+        g.y = UnpackCoordU16(r.ReadU16());
+        g.vx = UnpackVelI16(r.ReadI16());
+        g.vy = UnpackVelI16(r.ReadI16());
+        g.spin = UnpackSpinU8(r.ReadU8());
+    }
+
+    const std::uint8_t sCount = r.ReadU8();
+    if (!r.Ok() || sCount > 8) return false;
+    out.smokes.resize(sCount);
+    for (std::size_t i = 0; i < sCount; ++i) {
+        auto& s = out.smokes[i];
+        s.x = UnpackCoordU16(r.ReadU16());
+        s.y = UnpackCoordU16(r.ReadU16());
+        s.radius = static_cast<float>(r.ReadU8()) * 2.0f;
+        s.age = UnpackDeciSecU8(r.ReadU8());
+        s.life = UnpackDeciSecU8(r.ReadU8());
+    }
+
+    const std::uint8_t fCount = r.ReadU8();
+    if (!r.Ok() || fCount > 8) return false;
+    out.fires.resize(fCount);
+    for (std::size_t i = 0; i < fCount; ++i) {
+        auto& f = out.fires[i];
+        f.x = UnpackCoordU16(r.ReadU16());
+        f.y = UnpackCoordU16(r.ReadU16());
+        f.radius = static_cast<float>(r.ReadU8()) * 2.0f;
+        f.age = UnpackDeciSecU8(r.ReadU8());
+        f.life = UnpackDeciSecU8(r.ReadU8());
+    }
+
+    const std::uint8_t dCount = r.ReadU8();
+    if (!r.Ok() || dCount > 16) return false;
+    out.drops.resize(dCount);
+    for (std::size_t i = 0; i < dCount; ++i) {
+        auto& d = out.drops[i];
+        const std::uint8_t dFlags = r.ReadU8();
+        d.defuseKit = (dFlags & 0x01u) != 0;
+        d.isGrenade = (dFlags & 0x02u) != 0;
+        const std::uint8_t wid = r.ReadU8();
+        d.weapon = (wid < static_cast<std::uint8_t>(WeaponId::Count))
+            ? static_cast<WeaponId>(wid) : WeaponId::None;
+        d.x = UnpackCoordU16(r.ReadU16());
+        d.y = UnpackCoordU16(r.ReadU16());
+        d.rot = UnpackSpinU8(r.ReadU8());
+    }
+
+    const std::uint8_t decCount = r.ReadU8();
+    if (!r.Ok() || decCount > 8) return false;
+    out.decoys.resize(decCount);
+    for (std::size_t i = 0; i < decCount; ++i) {
+        out.decoys[i].x = UnpackCoordU16(r.ReadU16());
+        out.decoys[i].y = UnpackCoordU16(r.ReadU16());
+    }
+
+    return r.Ok() && r.AtEnd();
+}
+
+// ============================================================================
+// 可靠 SimEvent + 权威命中批次
+// ============================================================================
+
+std::vector<std::uint8_t> EncodeNetSimEventBatch(const NetSimEventBatch& msg) {
+    ByteWriter w(kMaxPacketBytes * 4);
+    w.WriteU8(static_cast<std::uint8_t>(MsgType::NetSimEventBatch));
+    w.WriteU32(msg.serverTick);
+
+    const std::size_t evCount = std::min<std::size_t>(msg.events.size(), 64);
+    w.WriteU8(static_cast<std::uint8_t>(evCount));
+    for (std::size_t i = 0; i < evCount; ++i) {
+        const auto& ev = msg.events[i];
+        w.WriteU8(static_cast<std::uint8_t>(ev.type));
+        w.WriteI8(PackActorIdI8(ev.actorId));
+        w.WriteI8(PackActorIdI8(ev.targetId));
+        w.WriteU8(static_cast<std::uint8_t>(ev.weapon));
+        w.WriteU8(static_cast<std::uint8_t>(ev.team));
+        w.WriteU8(static_cast<std::uint8_t>(ev.victimTeam));
+        w.WriteFloat(ev.x);
+        w.WriteFloat(ev.y);
+        w.WriteFloat(ev.dirX);
+        w.WriteFloat(ev.dirY);
+        w.WriteFloat(ev.amount);
+        w.WriteI16(static_cast<std::int16_t>(std::clamp(ev.intParam, -32768, 32767)));
+        const std::uint8_t flags =
+            (ev.flagA ? 0x01u : 0u) | (ev.flagB ? 0x02u : 0u) |
+            (ev.flagC ? 0x04u : 0u) | (ev.flagD ? 0x08u : 0u);
+        w.WriteU8(flags);
+        w.WriteU8(static_cast<std::uint8_t>(ev.grenadeKind));
+        w.WriteU8(static_cast<std::uint8_t>(ev.bombKind));
+        w.WriteU8(static_cast<std::uint8_t>(ev.roundKind));
+        w.WriteU8(static_cast<std::uint8_t>(ev.scopeReason));
+
+        const bool includeDetails = (ev.type == SimEventType::KillFeed || ev.type == SimEventType::BuyResult);
+        w.WriteBool(includeDetails);
+        if (includeDetails) {
+            w.WriteU8(static_cast<std::uint8_t>(ev.buyRequest.kind));
+            w.WriteU8(static_cast<std::uint8_t>(ev.buyRequest.weapon));
+            w.WriteI8(static_cast<std::int8_t>(ev.buyRequest.armorTier));
+            w.WriteU8(static_cast<std::uint8_t>(ev.buyResult.code));
+            w.WriteI32(ev.buyResult.moneyAfter);
+            w.WriteI32(ev.buyResult.quantityAfter);
+            w.WriteU64(ev.killEventId);
+            w.WriteU64(ev.equipmentId);
+            w.WriteString(ev.killerName, 64);
+            w.WriteString(ev.victimName, 64);
+            w.WriteString(ev.text, 128);
+        }
+    }
+
+    const std::size_t impCount = std::min<std::size_t>(msg.bulletImpacts.size(), 64);
+    w.WriteU8(static_cast<std::uint8_t>(impCount));
+    for (std::size_t i = 0; i < impCount; ++i) {
+        const auto& b = msg.bulletImpacts[i];
+        w.WriteU64(b.segmentId);
+        w.WriteU8(static_cast<std::uint8_t>(b.weapon));
+        w.WriteFloat(b.fromX);
+        w.WriteFloat(b.fromY);
+        w.WriteFloat(b.toX);
+        w.WriteFloat(b.toY);
+        w.WriteI8(PackActorIdI8(b.hitActor));
+        w.WriteBool(b.impact);
+    }
+
+    return w.TakeBuffer();
+}
+
+bool DecodeNetSimEventBatch(const std::vector<std::uint8_t>& packet, NetSimEventBatch& out) {
+    ByteReader r(packet);
+    if (packet.size() > kMaxPacketBytes * 4) return false;
+    const std::uint8_t header = r.ReadU8();
+    if (!r.Ok() || header != static_cast<std::uint8_t>(MsgType::NetSimEventBatch)) return false;
+    out.serverTick = r.ReadU32();
+
+    const std::uint8_t evCount = r.ReadU8();
+    if (!r.Ok() || evCount > 64) return false;
+    out.events.resize(evCount);
+    for (std::size_t i = 0; i < evCount; ++i) {
+        auto& ev = out.events[i];
+        const std::uint8_t t = r.ReadU8();
+        if (t > static_cast<std::uint8_t>(SimEventType::RecoilImpulse)) return false;
+        ev.type = static_cast<SimEventType>(t);
+        ev.actorId = UnpackActorIdI8(r.ReadI8());
+        ev.targetId = UnpackActorIdI8(r.ReadI8());
+        const std::uint8_t wid = r.ReadU8();
+        ev.weapon = (wid < static_cast<std::uint8_t>(WeaponId::Count))
+            ? static_cast<WeaponId>(wid) : WeaponId::None;
+        const std::uint8_t tm = r.ReadU8();
+        const std::uint8_t vtm = r.ReadU8();
+        if (tm > static_cast<std::uint8_t>(Team::CT) || vtm > static_cast<std::uint8_t>(Team::CT)) {
+            return false;
+        }
+        ev.team = static_cast<Team>(tm);
+        ev.victimTeam = static_cast<Team>(vtm);
+        ev.x = r.ReadFloat();
+        ev.y = r.ReadFloat();
+        ev.dirX = r.ReadFloat();
+        ev.dirY = r.ReadFloat();
+        ev.amount = r.ReadFloat();
+        ev.intParam = static_cast<int>(r.ReadI16());
+        const std::uint8_t flags = r.ReadU8();
+        ev.flagA = (flags & 0x01u) != 0;
+        ev.flagB = (flags & 0x02u) != 0;
+        ev.flagC = (flags & 0x04u) != 0;
+        ev.flagD = (flags & 0x08u) != 0;
+        ev.grenadeKind = static_cast<GrenadeEventKind>(r.ReadU8());
+        ev.bombKind = static_cast<BombEventKind>(r.ReadU8());
+        ev.roundKind = static_cast<RoundEventKind>(r.ReadU8());
+        ev.scopeReason = static_cast<Presentation::ScopeResetReason>(r.ReadU8());
+
+        const bool hasDetails = r.ReadBool();
+        if (hasDetails) {
+            ev.buyRequest.kind = static_cast<Presentation::BuyKind>(r.ReadU8());
+            const std::uint8_t bWid = r.ReadU8();
+            ev.buyRequest.weapon = (bWid < static_cast<std::uint8_t>(WeaponId::Count))
+                ? static_cast<WeaponId>(bWid) : WeaponId::None;
+            ev.buyRequest.armorTier = static_cast<int>(r.ReadI8());
+            ev.buyResult.request = ev.buyRequest;
+            ev.buyResult.code = static_cast<Presentation::BuyCode>(r.ReadU8());
+            ev.buyResult.moneyAfter = r.ReadI32();
+            ev.buyResult.quantityAfter = r.ReadI32();
+            ev.killEventId = r.ReadU64();
+            ev.equipmentId = r.ReadU64();
+            ev.killerName = r.ReadString(64);
+            ev.victimName = r.ReadString(64);
+            ev.text = r.ReadString(128);
+        }
+    }
+
+    const std::uint8_t impCount = r.ReadU8();
+    if (!r.Ok() || impCount > 64) return false;
+    out.bulletImpacts.resize(impCount);
+    for (std::size_t i = 0; i < impCount; ++i) {
+        auto& b = out.bulletImpacts[i];
+        b.segmentId = r.ReadU64();
+        const std::uint8_t wid = r.ReadU8();
+        b.weapon = (wid < static_cast<std::uint8_t>(WeaponId::Count))
+            ? static_cast<WeaponId>(wid) : WeaponId::None;
+        b.fromX = r.ReadFloat();
+        b.fromY = r.ReadFloat();
+        b.toX = r.ReadFloat();
+        b.toY = r.ReadFloat();
+        b.hitActor = UnpackActorIdI8(r.ReadI8());
+        b.impact = r.ReadBool();
+    }
+
+    return r.Ok() && r.AtEnd();
+}
+
+// ============================================================================
+// 名单同步 / PingPong
+// ============================================================================
+
+std::vector<std::uint8_t> EncodeRosterUpdate(const RosterUpdate& msg) {
+    const std::size_t count = std::min<std::size_t>(msg.entries.size(), 16);
+    ByteWriter w(kMaxPacketBytes);
+    w.WriteU8(static_cast<std::uint8_t>(MsgType::RosterUpdate));
+    w.WriteU8(static_cast<std::uint8_t>(count));
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& e = msg.entries[i];
+        w.WriteI8(PackActorIdI8(e.id));
+        w.WriteU8(static_cast<std::uint8_t>(e.controller));
+        w.WriteU8(static_cast<std::uint8_t>(e.team));
+        w.WriteString(e.name, 48);
+    }
+    return w.TakeBuffer();
+}
+
+bool DecodeRosterUpdate(const std::vector<std::uint8_t>& packet, RosterUpdate& out) {
+    ByteReader r(packet);
+    if (!BeginPacketDecode(packet, MsgType::RosterUpdate, r)) return false;
+    const std::uint8_t count = r.ReadU8();
+    if (!r.Ok() || count > 16) return false;
+    out.entries.resize(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        auto& e = out.entries[i];
+        e.id = UnpackActorIdI8(r.ReadI8());
+        const std::uint8_t ctrl = r.ReadU8();
+        const std::uint8_t tm   = r.ReadU8();
+        if (ctrl > static_cast<std::uint8_t>(ControllerKind::Bot) ||
+            tm > static_cast<std::uint8_t>(Team::CT)) {
+            return false;
+        }
+        e.controller = static_cast<ControllerKind>(ctrl);
+        e.team = static_cast<Team>(tm);
+        e.name = r.ReadString(48);
+    }
+    return r.Ok() && r.AtEnd();
+}
+
+std::vector<std::uint8_t> EncodePingPong(const PingPong& msg) {
+    ByteWriter w(kMaxPacketBytes);
+    w.WriteU8(static_cast<std::uint8_t>(MsgType::PingPong));
+    w.WriteBool(msg.isPong);
+    w.WriteU32(msg.seq);
+    w.WriteU32(msg.clientTimestamp);
+    w.WriteU32(msg.serverTick);
+    return w.TakeBuffer();
+}
+
+bool DecodePingPong(const std::vector<std::uint8_t>& packet, PingPong& out) {
+    ByteReader r(packet);
+    if (!BeginPacketDecode(packet, MsgType::PingPong, r)) return false;
+    out.isPong = r.ReadBool();
+    out.seq = r.ReadU32();
+    out.clientTimestamp = r.ReadU32();
+    out.serverTick = r.ReadU32();
+    return r.Ok() && r.AtEnd();
+}
+
+} // namespace PixelNet::Protocol

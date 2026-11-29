@@ -68,6 +68,7 @@ public:
     void SetWorld(const CS2DWorld* world);
 
     // zoomMultiplier 控制主场景距离档。镜内倍率由 BeginScopeScene 独立应用。
+    void ResetCamera() { cameraInitialized_ = false; }
     void UpdateCamera(float playerCenterX, float playerCenterY,
                       int viewportW, int viewportH, float zoomMultiplier = 1.0f);
     void UpdatePlayerCamera(float playerX, float playerY, float actorRadius, float aimX, float aimY,

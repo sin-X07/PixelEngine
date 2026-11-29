@@ -320,7 +320,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
         // 整块内容（标题 + 副标题 + 按钮组）垂直居中
         const float vpH = viewport->WorkSize.y;
         const float itemSpacing = ImGui::GetStyle().ItemSpacing.y;
-        const int   nBtn = 7;
+        const int   nBtn = 8;
 
         const float titleH = UI(46.0f);
         const float subH   = UI(30.0f);
@@ -388,10 +388,73 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
         if (bigButton("团队歼灭", Controls::Finish::Steel)) doClick([&] { actions.startMatchMode(static_cast<int>(MatchMode::TeamElimination)); });
         if (bigButton("爆破模式", Controls::Finish::Steel)) doClick([&] { actions.goState(MAP_SELECT); });
         if (bigButton("死斗模式", Controls::Finish::Steel)) doClick([&] { actions.startMatchMode(static_cast<int>(MatchMode::DeathMatch)); });
+        if (bigButton("联机测试", Controls::Finish::Steel)) doClick([&] { ImGui::OpenPopup("联机测试（阶段1）"); });
         if (bigButton("武器配装")) doClick([&] { actions.goState(LOADOUT); });
         if (bigButton("历史记录")) doClick([&] { actions.goState(HISTORY); });
         if (bigButton("设置"))     doClick([&] { actions.openSettings(MAIN_MENU); });
         if (bigButton("退出游戏")) doClick([&] { actions.quitToDesktop(); });
+
+        ImGui::SetNextWindowSize(ImVec2(UI(460), 0), ImGuiCond_Appearing);
+        if (ImGui::BeginPopupModal("联机测试（阶段1）", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            static int netTab = 0;
+            static int netMapIdx = 1; // 默认 dust_2
+            static int netPort = 27015;
+            static int netTeam = 1;   // 0=T, 1=CT
+            static char netIp[64] = "127.0.0.1";
+            static char netNick[48] = "Player";
+
+            if (ImGui::RadioButton("创建房间 (Listen Server)", netTab == 0)) netTab = 0;
+            ImGui::SameLine();
+            if (ImGui::RadioButton("加入房间 (ENet)", netTab == 1)) netTab = 1;
+            ImGui::Separator();
+
+            if (netMapIdx < 0 || netMapIdx >= kMapCatalogCount) netMapIdx = 0;
+            if (ImGui::BeginCombo("战场地图", kMapCatalog[netMapIdx].name)) {
+                for (int i = 0; i < kMapCatalogCount; ++i) {
+                    if (ImGui::Selectable(kMapCatalog[i].name, i == netMapIdx)) netMapIdx = i;
+                }
+                ImGui::EndCombo();
+            }
+            if (netTab == 1) {
+                ImGui::InputText("服务器 IP", netIp, sizeof(netIp));
+            }
+            ImGui::InputInt("UDP 端口", &netPort);
+            netPort = std::clamp(netPort, 1, 65535);
+            ImGui::InputText("玩家昵称", netNick, sizeof(netNick));
+            ImGui::TextUnformatted("选择阵营:");
+            ImGui::SameLine();
+            if (ImGui::RadioButton("CT (反恐)", netTeam == 1)) netTeam = 1;
+            ImGui::SameLine();
+            if (ImGui::RadioButton("T (恐怖)", netTeam == 0)) netTeam = 0;
+
+            if (!ctx.netStatusText.empty()) {
+                ImGui::Spacing();
+                ImGui::TextColored(ctx.netError ? ImVec4(1.0f, 0.4f, 0.4f, 1.0f)
+                                                : ImVec4(0.55f, 0.9f, 0.65f, 1.0f),
+                                   "%s", ctx.netStatusText.c_str());
+            }
+
+            ImGui::Spacing();
+            if (netTab == 0) {
+                if (ImGui::Button("创建并开始对局", ImVec2(UI(180), UI(36)))) {
+                    if (actions.startListenMatch) {
+                        actions.startListenMatch(netMapIdx, netPort, netTeam, netNick);
+                    }
+                }
+            } else {
+                if (ImGui::Button(ctx.netConnecting ? "正在连接..." : "连接房间", ImVec2(UI(180), UI(36)))) {
+                    if (actions.joinNetworkMatch && !ctx.netConnecting) {
+                        actions.joinNetworkMatch(netIp, netPort, netMapIdx, netTeam, netNick);
+                    }
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("取消", ImVec2(UI(110), UI(36)))) {
+                if (actions.disconnectNetworkMatch) actions.disconnectNetworkMatch();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
         if (ctx.backdrop3D && !ctx.focus3D && !ctx.cameraTransition && !ctx.mapOverlayOpen) {
             ImGui::SetCursorScreenPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - UI(240),
                                             viewport->WorkPos.y + viewport->WorkSize.y - UI(62)));

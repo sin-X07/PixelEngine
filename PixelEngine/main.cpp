@@ -70,6 +70,9 @@ int main(int argc, char* argv[]) {
     std::string recordPath;     // --record=<path> 录制输入日志（dev 构建）
     bool killPlayer = false;    // --killplayer 进对局 2s 后杀死玩家（验收死亡镜头用）
     bool coachExplicit = false;
+    int  hostPort = -1;         // --host=<port> 以内置 Listen Server 开房
+    std::string connectEndpoint; // --connect=<ip:port> 加入局域网/专用服务器
+    std::string playerNameArg;  // --name=<nick>
     for (int i = 1; i < argc; ++i) {
         if (!argv[i]) continue;
         const std::string a(argv[i]);
@@ -95,6 +98,11 @@ int main(int argc, char* argv[]) {
         if (a == "--settings") openSettings = true;
         if (BuildInfo::kDevTools && a == "--killplayer") killPlayer = true;
         if (a.rfind("--record=", 0) == 0) recordPath = a.substr(9);
+        if (a.rfind("--host=", 0) == 0) {
+            try { hostPort = std::stoi(a.substr(7)); } catch (...) {}
+        }
+        if (a.rfind("--connect=", 0) == 0) connectEndpoint = a.substr(10);
+        if (a.rfind("--name=", 0) == 0) playerNameArg = a.substr(7);
     }
 
     std::cout << "[Build] " << BuildInfo::Display() << std::endl;
@@ -116,6 +124,23 @@ int main(int argc, char* argv[]) {
 #endif
 
     if (engine.Initialize(("CS2D Pixel " + BuildInfo::Display()).c_str(), 800, 600, autostart, fastRound, startMode, coachLlm, startMap, openMapSelect, openHistory, sideArg, openSettings)) {
+        if (hostPort >= 0) {
+            const Team t = (sideArg == "t" || sideArg == "T") ? Team::T : Team::CT;
+            engine.StartListenServerByMapId(startMap.empty() ? "dust_2" : startMap,
+                                            static_cast<std::uint16_t>(std::clamp(hostPort, 0, 65535)),
+                                            t, playerNameArg.empty() ? "Host" : playerNameArg);
+        } else if (!connectEndpoint.empty()) {
+            std::string host = connectEndpoint;
+            std::uint16_t port = 27015;
+            const auto colon = connectEndpoint.rfind(':');
+            if (colon != std::string::npos) {
+                host = connectEndpoint.substr(0, colon);
+                try { port = static_cast<std::uint16_t>(std::clamp(std::stoi(connectEndpoint.substr(colon + 1)), 1, 65535)); } catch (...) {}
+            }
+            const Team t = (sideArg == "t" || sideArg == "T") ? Team::T : Team::CT;
+            engine.JoinRemoteServer(host, port, startMap.empty() ? "dust_2" : startMap,
+                                    t, playerNameArg.empty() ? "Client" : playerNameArg);
+        }
         engine.Run();
     }
 

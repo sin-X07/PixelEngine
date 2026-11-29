@@ -92,6 +92,12 @@ public:
     }
     bool CameraPrepared() const { return cameraPrepared_; }
     bool CameraScopeTransitionComplete() const { return cameraScopeSettled_; }
+    void RequestCameraReset() { pendingCameraReset_ = true; }
+    bool ConsumePendingCameraReset() {
+        const bool was = pendingCameraReset_;
+        pendingCameraReset_ = false;
+        return was;
+    }
     static float ScopeCameraShiftForZoom(float zoom);
 
     // ---- 开镜 ----
@@ -164,6 +170,7 @@ private:
     float recoilShake_ = 0.0f, recoilShakeAge_ = 0.0f;
     unsigned playerSpawnVersion_ = 0;
     bool  cameraPrepared_ = false, cameraScopeSettled_ = false;
+    bool  pendingCameraReset_ = false;
     bool  edgeZoomRequested_ = false;
     int   cameraDistanceTier_ = 0;
     float edgeZoom_ = 0.0f;

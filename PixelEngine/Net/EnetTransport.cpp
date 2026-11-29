@@ -194,6 +194,8 @@ bool EnetTransport::Connect(const std::string& host, std::uint16_t port,
         Shutdown();
         return false;
     }
+    enet_peer_ping_interval(serverPeer, 1000);
+    enet_peer_timeout(serverPeer, 32, 15000, 30000);
 
     auto entry = std::make_unique<Impl::PeerEntry>();
     entry->id = 1;
@@ -240,6 +242,8 @@ void EnetTransport::Poll(std::vector<NetEvent>& outEvents, std::uint32_t timeout
                     entry = created.get();
                     enetEv.peer->data = entry;
                     impl_->peers[entry->id] = std::move(created);
+                    enet_peer_ping_interval(enetEv.peer, 1000);
+                    enet_peer_timeout(enetEv.peer, 32, 15000, 30000);
                 }
                 entry->connected = true;
 
@@ -342,7 +346,7 @@ void EnetTransport::Disconnect(PeerId peer, DisconnectReason reason) {
 
     it->second->hasLocalDisconnectReason = true;
     it->second->localDisconnectReason = reason;
-    enet_peer_disconnect(it->second->peer, static_cast<enet_uint32>(reason));
+    enet_peer_disconnect_later(it->second->peer, static_cast<enet_uint32>(reason));
 }
 
 void EnetTransport::Flush() {

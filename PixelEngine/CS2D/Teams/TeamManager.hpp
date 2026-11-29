@@ -29,6 +29,10 @@ public:
 
     void SetScoreToWin(int n) { scoreToWin_ = (n > 0) ? n : 1; }
     int  ScoreToWin() const { return scoreToWin_; }
+    void SetScores(int t, int ct) {
+        scoreT_ = (t >= 0) ? t : 0;
+        scoreCT_ = (ct >= 0) ? ct : 0;
+    }
 
     bool MatchOver() const {
         return scoreT_ >= scoreToWin_ || scoreCT_ >= scoreToWin_;

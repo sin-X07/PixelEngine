@@ -1193,7 +1193,11 @@ void CS2DSimulation::StepActors(float dt, const std::vector<std::pair<ActorId, A
         d.fireState.Recover(dt);
         if (d.pickupDelay > 0.0f) d.pickupDelay -= dt;
     }
-    TryPickupDropsFor(localActorId_, false);
+    for (const auto& actor : actors_) {
+        if (actor.IsHuman() && actor.alive) {
+            TryPickupDropsFor(actor.id, false);
+        }
+    }
 
     for (auto& fx : blasts_) fx.life -= dt;
     blasts_.erase(std::remove_if(blasts_.begin(), blasts_.end(),
@@ -1399,4 +1403,265 @@ bool CS2DSimulation::ExecuteRefundFor(ActorId actorId, const Presentation::BuyRe
         EmitSimEvent(std::move(refund));
     }
     return true;
+}
+
+// ============================================================================
+// 网络镜像同步辅助（供 ServerSession / ClientSession 使用）
+// ============================================================================
+
+void CS2DSimulation::SetActorTeam(ActorId id, Team team) {
+    if (Player* p = FindActor(id)) {
+        p->team = team;
+        if (id == localActorId_) {
+            desiredPlayerTeam_ = team;
+        }
+    }
+}
+
+void CS2DSimulation::ApplyNetworkMatchState(
+    int scoreT, int scoreCT, RoundPhase phase, int roundNumber,
+    Team lastWinner, float phaseRemaining, float elapsed,
+    bool bombPlanted, bool bombDropped, bool bombIntel,
+    ActorId bombCarrier, ActorId activeDefuser,
+    float bombTimer, float bombX, float bombY,
+    float defuseProgress, float defuseRemaining, float plantProgress) {
+    teams_.SetScores(scoreT, scoreCT);
+    round_.ApplyNetworkState(phase, roundNumber, lastWinner, phaseRemaining, elapsed);
+    prevPhase_ = round_.Phase();
+
+    bombPlanted_ = bombPlanted;
+    bombDropped_ = bombDropped;
+    bombIntel_   = bombIntel;
+    bombCarrier_ = bombCarrier;
+    activeDefuser_ = activeDefuser;
+    bombTimer_   = bombTimer;
+    bombX_       = bombX;
+    bombY_       = bombY;
+    if (bombDropped && !bombPlanted) {
+        bombDropX_ = bombX;
+        bombDropY_ = bombY;
+    }
+    defuseProgress_ = defuseProgress;
+    defuseRemaining_ = std::max(0.0f, defuseRemaining);
+
+    const bool carrierActive = (!bombPlanted && !bombDropped && bombCarrier != kInvalidActorId);
+    for (auto& actor : actors_) {
+        if (carrierActive && actor.id == bombCarrier) {
+            actor.weapons[4] = WeaponId::C4;
+            actor.plantProgress = plantProgress;
+        } else {
+            actor.weapons[4] = WeaponId::None;
+            actor.plantProgress = 0.0f;
+        }
+        if (actor.id == activeDefuser) {
+            actor.defuseProgress = defuseProgress;
+        } else {
+            actor.defuseProgress = 0.0f;
+        }
+    }
+}
+
+void CS2DSimulation::ReplaceNetworkDynamicObjects(std::vector<Grenade> grenades,
+                                                  std::vector<SmokeCloud> smokes,
+                                                  std::vector<FireZone> fires,
+                                                  std::vector<DroppedItem> drops,
+                                                  std::vector<Decoy> decoys) {
+    grenades_ = std::move(grenades);
+    smokes_ = std::move(smokes);
+    for (auto& f : fires) {
+        RebuildFireCells(f);
+    }
+    fires_ = std::move(fires);
+    drops_ = std::move(drops);
+    decoys_ = std::move(decoys);
+}
+
+void CS2DSimulation::PushNetworkBulletVisual(const Presentation::BulletVisualSegment& seg) {
+    bulletVisuals_.push_back(seg);
+    if (bulletVisuals_.size() > Presentation::kBulletVisualMaxSegments) {
+        const std::size_t drop = bulletVisuals_.size() - Presentation::kBulletVisualMaxSegments;
+        bulletVisuals_.erase(bulletVisuals_.begin(), bulletVisuals_.begin() + drop);
+    }
+}
+
+void CS2DSimulation::TickNetworkBulletVisuals(float dt) {
+    for (auto& seg : bulletVisuals_) {
+        seg.remainingSeconds -= dt;
+    }
+    bulletVisuals_.erase(
+        std::remove_if(bulletVisuals_.begin(), bulletVisuals_.end(),
+                       [](const Presentation::BulletVisualSegment& s) {
+                           return s.remainingSeconds <= 0.0f;
+                       }),
+        bulletVisuals_.end());
+}
+
+void CS2DSimulation::TickNetworkPresentation(float dt) {
+    TickNetworkBulletVisuals(dt);
+    AdvanceSmokeDispersal(dt);
+
+    for (auto& e : killFeed_) {
+        e.life -= dt;
+    }
+    killFeed_.erase(
+        std::remove_if(killFeed_.begin(), killFeed_.end(),
+                       [](const KillFeedEntry& e) { return e.life <= 0.0f; }),
+        killFeed_.end());
+
+    for (auto& fx : blasts_) {
+        fx.life -= dt;
+    }
+    blasts_.erase(
+        std::remove_if(blasts_.begin(), blasts_.end(),
+                       [](const BlastFx& b) { return b.life <= 0.0f; }),
+        blasts_.end());
+
+    for (auto& actor : actors_) {
+        if (!actor.IsActive()) continue;
+        actor.animTimer += dt;
+        if (actor.alive) {
+            actor.deathTimer = 0.0f;
+            if (actor.shootAnimTimer > 0.0f) {
+                actor.shootAnimTimer = std::max(0.0f, actor.shootAnimTimer - dt);
+            }
+            actor.RecoverBallistics(dt);
+            actor.recoilRecoveryTimer = std::max(0.0f, actor.recoilRecoveryTimer - dt);
+            if (actor.recoilRecoveryTimer <= 0.0f) {
+                actor.aimKick *= std::exp(-actor.CurrentWeapon().recoilRecoverPerSec * dt);
+            }
+        } else {
+            actor.deathTimer += dt;
+        }
+    }
+
+    if (teams_.MatchOver()) {
+        matchOverTimer_ += dt;
+    } else {
+        matchOverTimer_ = 0.0f;
+    }
+}
+
+void CS2DSimulation::PushNetworkBlastFx(float x, float y, bool dispersesSmoke) {
+    blasts_.push_back(BlastFx{x, y, Tuning::NadeBlastFxTime, Tuning::NadeBlastFxTime});
+    if (dispersesSmoke) {
+        AddSmokeDispersal(x, y);
+    }
+}
+
+void CS2DSimulation::TriggerNetworkShootAnim(ActorId actorId, bool isMelee) {
+    Player* actor = FindActor(actorId);
+    if (!actor) return;
+    actor->shootAnimTimer = 0.12f;
+    if (!isMelee && actor->weaponSlot >= 0 && actor->weaponSlot < 5) {
+        actor->equipment[actor->weaponSlot].used = true;
+        if (actorId == localActorId_) {
+            actor->ApplyWeaponRecoil(actor->scopeEngagement);
+        }
+    }
+}
+
+void CS2DSimulation::ClearNetworkRoundFx() {
+    ++purchaseEpoch_;
+    blasts_.clear();
+    smokeBlasts_.clear();
+    bulletVisuals_.clear();
+    decoys_.clear();
+    nextBulletVisualId_ = 1;
+    for (auto& actor : actors_) {
+        actor.fireStates = {};
+        actor.aimKick = 0.0f;
+        actor.recoilRecoveryTimer = 0.0f;
+        actor.deathTimer = 0.0f;
+        actor.shootAnimTimer = 0.0f;
+        actor.equipment = {};
+        actor.grenadeEquipment = {};
+        actor.armorEquipment.clear();
+        actor.kitEquipment = {};
+        actor.grenadePurchases = {};
+    }
+}
+
+void CS2DSimulation::RecordNetworkPurchaseForRefund(ActorId actorId, const Presentation::BuyRequest& req, bool isRefund) {
+    Player* actor = FindActor(actorId);
+    if (!actor) return;
+
+    if (isRefund) {
+        if (req.kind == Presentation::BuyKind::DefuseKit) {
+            actor->kitEquipment = {};
+        } else if (req.kind == Presentation::BuyKind::Armor) {
+            if (!actor->armorEquipment.empty()) actor->armorEquipment.pop_back();
+        } else if (req.kind == Presentation::BuyKind::Weapon) {
+            const WeaponDef& def = WeaponDB::Get(req.weapon);
+            if (def.slot == WeaponSlotKind::Primary) actor->equipment[0] = {};
+            else if (def.slot == WeaponSlotKind::Secondary) actor->equipment[1] = {};
+            else if (def.slot == WeaponSlotKind::Grenade) {
+                auto& p = actor->grenadePurchases[WeaponDB::GrenadeIndex(req.weapon)];
+                if (p > 0) --p;
+                for (int i = Player::MAX_GRENADES - 1; i >= 0; --i) {
+                    if (actor->grenades[i] == req.weapon) {
+                        actor->grenadeEquipment[i] = {};
+                        break;
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    Player::EquipmentRecord rec;
+    rec.id = nextEquipmentId_++;
+    rec.epoch = purchaseEpoch_;
+    rec.buyer = actorId;
+    rec.paid = PurchasePriceOf(req);
+    rec.armorTier = (req.kind == Presentation::BuyKind::Armor) ? req.armorTier : 0;
+    rec.previousArmor = actor->armor;
+    rec.previousHelmet = actor->helmet;
+    rec.used = false;
+
+    if (req.kind == Presentation::BuyKind::DefuseKit) {
+        actor->kitEquipment = rec;
+    } else if (req.kind == Presentation::BuyKind::Armor) {
+        actor->armorEquipment.push_back(rec);
+    } else if (req.kind == Presentation::BuyKind::Weapon) {
+        const WeaponDef& def = WeaponDB::Get(req.weapon);
+        if (def.slot == WeaponSlotKind::Primary) {
+            actor->equipment[0] = rec;
+        } else if (def.slot == WeaponSlotKind::Secondary) {
+            actor->equipment[1] = rec;
+        } else if (def.slot == WeaponSlotKind::Grenade) {
+            ++actor->grenadePurchases[WeaponDB::GrenadeIndex(req.weapon)];
+            for (int i = 0; i < Player::MAX_GRENADES; ++i) {
+                if (actor->grenadeEquipment[i].id == 0) {
+                    actor->grenadeEquipment[i] = rec;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+void CS2DSimulation::PredictLocalMovement(float dt, bool moveUp, bool moveLeft,
+                                          bool moveDown, bool moveRight, bool stealth) {
+    if (!world_ || dt <= 0.0f) return;
+    Player& local = LocalActor();
+    if (!local.IsActive() || !local.alive) return;
+    if (mode_ != MatchMode::DeathMatch && round_.IsFrozen()) return;
+
+    local.stealth = stealth;
+    UpdatePlayerMovement(local, dt, moveUp, moveLeft, moveDown, moveRight, stealth);
+    if (local.shootAnimTimer <= 0.0f) {
+        local.animState = (std::abs(local.vx) > 10.0f || std::abs(local.vy) > 10.0f)
+            ? AnimState::Walk
+            : AnimState::Idle;
+    }
+}
+
+void CS2DSimulation::PushNetworkKillFeed(KillFeedEntry entry) {
+    for (const auto& existing : killFeed_) {
+        if (existing.id != 0 && existing.id == entry.id) return;
+    }
+    killFeed_.insert(killFeed_.begin(), std::move(entry));
+    if (killFeed_.size() > 6) {
+        killFeed_.resize(6);
+    }
 }

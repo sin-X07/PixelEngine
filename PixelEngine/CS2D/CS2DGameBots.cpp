@@ -1824,6 +1824,8 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                         ev.weapon = def.id;
                         ev.x = bot.x;
                         ev.y = bot.y;
+                        ev.dirX = std::cos(aimBase);
+                        ev.dirY = std::sin(aimBase);
                         EmitSimEvent(std::move(ev));
                     }
                 }

@@ -256,12 +256,15 @@ void CS2DSimulation::UpdatePlayerShooting(Player& actor, float dt, bool mouseDow
     EmitSound(SoundEventType::Gunshot, actor.x, actor.y, actor.team, actorId,
               GunshotRadius(def));
     {
+        const float aimAngle = actor.EffectiveAim();
         SimEvent ev;
         ev.type = SimEventType::ShotFired;
         ev.actorId = actorId;
         ev.weapon = def.id;
         ev.x = actor.x;
         ev.y = actor.y;
+        ev.dirX = std::cos(aimAngle);
+        ev.dirY = std::sin(aimAngle);
         EmitSimEvent(std::move(ev));
     }
 }
@@ -459,7 +462,7 @@ void CS2DSimulation::UpdateBullets(float dt) {
             const int previousHealth = target.health;
             const bool killed = ApplyDamage(target, damage, penetration, headshot);
 
-            if (target.id == localActorId_) {
+            if (target.IsHuman()) {
                 SimEvent dmg{};
                 dmg.type = SimEventType::DamageTaken;
                 dmg.targetId = target.id;
@@ -1120,7 +1123,7 @@ void CS2DSimulation::OnCombatantKilled(Player &victim, Player *killer, WeaponId 
         return;
 
     auto displayName = [&](const Player& p, ActorId id) -> std::string {
-        if (id == localActorId_) return "你";
+        if (id == localActorId_ && p.name.empty()) return "你";
         if (!p.name.empty()) return p.name;
         return (p.IsHuman() ? "P" : "BOT#") + std::to_string(id);
     };

@@ -85,6 +85,10 @@ public:
         std::function<void(float,float,float,float)> setMainMenuButtonRect;
         // 赛前武器配装保存
         std::function<void(const WeaponDB::MatchLoadouts&)> saveLoadouts;
+        // 联机测试入口（阶段 1：房主 Listen Server / ENet 客户端直连）
+        std::function<void(int, int, int, const std::string&)> startListenMatch;
+        std::function<void(const std::string&, int, int, int, const std::string&)> joinNetworkMatch;
+        std::function<void()> disconnectNetworkMatch;
     };
 
     struct MenuCtx {
@@ -179,9 +183,12 @@ public:
         std::array<std::string, 8> mapOverlayTaglines;
         std::array<void*, 8> mapOverlayPreviews{};
 
-        // 赛前武器配装 & 窗口焦点
+        // 赛前武器配装 & 窗口焦点 & 联机测试状态
         WeaponDB::MatchLoadouts loadouts = WeaponDB::DefaultMatchLoadouts();
         bool        windowFocused = true;
+        std::string netStatusText;
+        bool        netError = false;
+        bool        netConnecting = false;
     };
 
     struct InGameCtx {

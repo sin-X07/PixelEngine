@@ -150,6 +150,8 @@ set(PIXEL_NET_SOURCES
     Net/LoopbackTransport.cpp
     Net/EnetTransport.hpp
     Net/EnetTransport.cpp
+    Net/Protocol.hpp
+    Net/Protocol.cpp
 )
 add_library(PixelNet STATIC ${PIXEL_NET_SOURCES})
 target_include_directories(PixelNet PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -158,10 +160,33 @@ if(WIN32)
     target_link_libraries(PixelNet PUBLIC ws2_32 winmm)
 endif()
 
+# ---- 联机权威服务端与客户端会话核心库（零 SDL2 / OpenGL 依赖）----
+set(PIXEL_SERVER_CORE_SOURCES
+    Server/LagHistoryBuffer.hpp
+    Server/ServerSession.hpp
+    Server/ServerSession.cpp
+    Net/EntityInterpolator.hpp
+    Net/EntityInterpolator.cpp
+    Net/ClientSession.hpp
+    Net/ClientSession.cpp
+)
+add_library(PixelServerCore STATIC ${PIXEL_SERVER_CORE_SOURCES})
+target_include_directories(PixelServerCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(PixelServerCore PUBLIC PixelSim PixelNet)
+
+# ---- 独立无头专用服务器 PixelServer ----
+add_executable(PixelServer Server/ServerMain.cpp)
+target_link_libraries(PixelServer PRIVATE PixelServerCore)
+if(MINGW)
+    target_link_options(PixelServer PRIVATE -mconsole -static -static-libgcc -static-libstdc++)
+endif()
+add_dependencies(PixelServer SyncEngineAssets)
+
 # ---- 客户端源码（渲染 / 音频 / 输入 / UI / 外壳）----
 set(CLIENT_SOURCES
     main.cpp
     Engine.cpp
+    EngineNet.cpp
     Engine.hpp
     Core/Types.hpp
     Core/Vec2.hpp
@@ -220,7 +245,7 @@ target_include_directories(EngineApp PRIVATE
 )
 
 target_link_libraries(EngineApp PRIVATE
-    PixelSim
+    PixelServerCore
     SDL2::SDL2main
     SDL2::SDL2
     SDL2_mixer::SDL2_mixer-static
@@ -304,6 +329,24 @@ if(BUILD_GAMEPLAY_TESTS)
         target_link_options(pixelnet_test PRIVATE -mconsole -static -static-libgcc -static-libstdc++)
     endif()
 
+    add_executable(pixelnet_protocol_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pixelnet_protocol_test.cpp"
+    )
+    target_link_libraries(pixelnet_protocol_test PRIVATE PixelNet)
+    if(MINGW)
+        target_link_options(pixelnet_protocol_test PRIVATE -mconsole -static -static-libgcc -static-libstdc++)
+    endif()
+    add_dependencies(pixelnet_protocol_test SyncEngineAssets)
+
+    add_executable(pixelnet_e2e_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pixelnet_e2e_test.cpp"
+    )
+    target_link_libraries(pixelnet_e2e_test PRIVATE PixelServerCore)
+    if(MINGW)
+        target_link_options(pixelnet_e2e_test PRIVATE -mconsole -static -static-libgcc -static-libstdc++)
+    endif()
+    add_dependencies(pixelnet_e2e_test SyncEngineAssets)
+
     set(TEST_SOURCES ${CLIENT_SOURCES})
     list(REMOVE_ITEM TEST_SOURCES main.cpp)
     add_executable(gameplay_tests
@@ -318,7 +361,7 @@ if(BUILD_GAMEPLAY_TESTS)
     # 不链接 SDL2main，也不让 SDL_main.h 把 main 重命名成 SDL_main
     target_compile_definitions(gameplay_tests PRIVATE SDL_MAIN_HANDLED)
     target_link_libraries(gameplay_tests PRIVATE
-        PixelSim
+        PixelServerCore
         SDL2::SDL2
         SDL2_mixer::SDL2_mixer-static
         SDL2_image::SDL2_image-static

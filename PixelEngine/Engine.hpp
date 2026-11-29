@@ -12,6 +12,10 @@
 #include "CS2D/CS2DGame.hpp"
 #include "CS2D/CS2DOverlay.hpp"
 #include "LLM/LLMBotController.hpp"
+#include "Net/ClientSession.hpp"
+#include "Net/EnetTransport.hpp"
+#include "Net/LoopbackTransport.hpp"
+#include "Server/ServerSession.hpp"
 #include <SDL2/SDL.h>
 #include <array>
 #include <memory>
@@ -250,9 +254,36 @@ private:
     float       debugKillDelay_ = -1.0f;    // >=0 时倒计时，归零杀一次
     bool        debugBuyMenuPending_ = false;
 
+    // 阶段 1 联机原型：内置 Listen Server（房主走 Loopback，远端走 ENet）与客户端直连
+    bool netActive_ = false;
+    bool netIsHost_ = false;
+    bool netPendingJoin_ = false;
+    std::string netPendingMapId_ = "dust_2";
+    Team netPendingTeam_ = Team::CT;
+    std::string netStatusText_;
+    bool netStatusError_ = false;
+    std::unique_ptr<ServerSession> netServer_;
+    std::unique_ptr<PixelNet::LoopbackTransport> netHostServerLoopback_;
+    std::unique_ptr<PixelNet::LoopbackTransport> netHostClientLoopback_;
+    std::unique_ptr<PixelNet::EnetTransport> netServerEnet_;
+    std::unique_ptr<PixelNet::EnetTransport> netClientEnet_;
+    std::unique_ptr<PixelNet::ClientSession> netClient_;
+
+    void PollMultiplayerPending(double nowSec);
+    void EnterMultiplayerMatch(const std::string& mapId);
+
 public:
     Engine();
     ~Engine();
+
+    bool StartListenServer(int mapCatalogIdx, std::uint16_t port, Team team,
+                           const std::string& playerName);
+    bool StartListenServerByMapId(const std::string& mapId, std::uint16_t port, Team team,
+                                  const std::string& playerName);
+    bool JoinRemoteServer(const std::string& host, std::uint16_t port,
+                          const std::string& mapId, Team team,
+                          const std::string& playerName);
+    void StopMultiplayerSession();
 
     // --loadout=<武器显示名或 WeaponId 编号>：进入对局后直接装备并给满金钱
     void SetDebugLoadout(const std::string& spec) { debugLoadout_ = spec; }

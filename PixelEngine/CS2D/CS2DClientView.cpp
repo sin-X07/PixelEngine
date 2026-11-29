@@ -28,7 +28,12 @@ void CS2DClientView::OnLocalActorSpawned(const CS2DSimulation& sim) {
     ++playerSpawnVersion_;
     recoilShake_ = recoilShakeAge_ = 0.0f;
     aimFollowsPlayer_ = false;
+    const auto& local = sim.LocalActor();
+    const float safeAngle = std::isfinite(local.aimAngle) ? local.aimAngle : 0.0f;
+    aimOffsetX_ = std::cos(safeAngle) * Tuning::InitialAimDistance;
+    aimOffsetY_ = std::sin(safeAngle) * Tuning::InitialAimDistance;
     viewHistoryValid_ = false;
+    pendingCameraReset_ = true;
     edgeZoom_ = previousEdgeZoom_ = edgeZoomFrom_ = edgeZoomTo_ = 0.0f;
     edgeZoomTime_ = 1.0f;
     edgeZoomRequested_ = false;
@@ -39,7 +44,6 @@ void CS2DClientView::OnLocalActorSpawned(const CS2DSimulation& sim) {
     deathCam_ = false;
     crosshairBloom_ = 0.0f;
     aimMotionBlur_ = 0.0f;
-    (void)sim;
 }
 
 void CS2DClientView::BeginTick(float dt, CS2DSimulation& sim, const ActorInput* localInput) {
@@ -415,8 +419,9 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
             case SimEventType::FootstepEvent: {
                 if (!audio) break;
                 const int steps = std::max(0, ev.intParam);
+                const bool spatial = (ev.actorId != kInvalidActorId) ? !isLocalActor : ev.flagA;
                 for (int i = 0; i < steps; ++i) {
-                    if (ev.flagA) audio->PlaySoundAt(SoundEffect::FOOTSTEP, ev.x, ev.y, lx, ly);
+                    if (spatial) audio->PlaySoundAt(SoundEffect::FOOTSTEP, ev.x, ev.y, lx, ly);
                     else audio->PlaySound(SoundEffect::FOOTSTEP);
                 }
                 break;
@@ -574,7 +579,12 @@ CS2DClientView::ActorView CS2DClientView::GetActorView(
 
 float CS2DClientView::GetRenderAimAngle(const CS2DSimulation& sim) const {
     const auto view = GetActorView(sim, sim.LocalActor());
-    return std::atan2(GetRenderAimY(sim) - view.y, GetRenderAimX(sim) - view.x);
+    const float dx = GetRenderAimX(sim) - view.x;
+    const float dy = GetRenderAimY(sim) - view.y;
+    if (std::isfinite(dx) && std::isfinite(dy) && (dx * dx + dy * dy) > 1e-6f) {
+        return std::atan2(dy, dx);
+    }
+    return std::isfinite(sim.LocalActor().aimAngle) ? sim.LocalActor().aimAngle : 0.0f;
 }
 
 float CS2DClientView::GetRenderAimX(const CS2DSimulation& sim) const {
@@ -795,7 +805,13 @@ void CS2DClientView::SpectatorBegin(const CS2DSimulation& sim) {
 
 void CS2DClientView::UpdateSpectatorState(const CS2DSimulation& sim) {
     const auto& local = sim.LocalActor();
-    if (local.alive || IsDeathFreeze(sim) || sim.GetMatchMode() == MatchMode::DeathMatch) return;
+    if (local.alive) {
+        if (specMode_ != SpectateMode::None) SpectatorEnd();
+        deathPresentation_.remaining = 0.0f;
+        deathCam_ = false;
+        return;
+    }
+    if (IsDeathFreeze(sim) || sim.GetMatchMode() == MatchMode::DeathMatch) return;
     if (sim.IsBombPlanted() && sim.AliveCount(local.team) == 0) {
         specMode_ = SpectateMode::Bomb;
         specTarget_ = kInvalidActorId;
