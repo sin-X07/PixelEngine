@@ -59,7 +59,6 @@ SOUNDS = [
 ]
 
 # Tileset: 3 列 x 22 行, 每块 32x32
-TILESET_PATH = "assets/cs2d/tilesets/office_tiles.png"
 TILESET_COLS, TILESET_ROWS, TILE_SIZE = 3, 22, 32
 
 
@@ -177,49 +176,6 @@ def gen_hud_icon(rel, label, color, w=75, h=64):
     img.save(abs_path(rel))
 
 
-def gen_tileset(rel):
-    """3 列 x 22 行 x 32px 的网格占位图块集。"""
-    w = TILESET_COLS * TILE_SIZE
-    h = TILESET_ROWS * TILE_SIZE
-    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-
-    total = TILESET_COLS * TILESET_ROWS
-    for i in range(total):
-        col = i % TILESET_COLS
-        row = i // TILESET_COLS
-        x0, y0 = col * TILE_SIZE, row * TILE_SIZE
-        x1, y1 = x0 + TILE_SIZE, y0 + TILE_SIZE
-
-        # 用序号生成稳定色相，避免整张图一片灰
-        hue = (i * 37) % 360
-        r, g, b = hsv_to_rgb(hue, 0.25, 0.55)
-        d.rectangle([x0, y0, x1 - 1, y1 - 1], fill=(r, g, b, 255),
-                    outline=(40, 40, 40, 255))
-        draw_centered_text(d, (x0, y0, x1, y1), str(i))
-
-    ensure_dir(rel)
-    img.save(abs_path(rel))
-
-
-def hsv_to_rgb(h, s, v):
-    h = h % 360
-    c = v * s
-    x = c * (1 - abs((h / 60.0) % 2 - 1))
-    m = v - c
-    if h < 60:      rp, gp, bp = c, x, 0
-    elif h < 120:   rp, gp, bp = x, c, 0
-    elif h < 180:   rp, gp, bp = 0, c, x
-    elif h < 240:   rp, gp, bp = 0, x, c
-    elif h < 300:   rp, gp, bp = x, 0, c
-    else:           rp, gp, bp = c, 0, x
-    return (int((rp + m) * 255), int((gp + m) * 255), int((bp + m) * 255))
-
-
-# ---------------------------------------------------------------------------
-# WAV 生成
-# ---------------------------------------------------------------------------
-
 def gen_wav(rel, freq_hz, duration_s, rate=22050, volume=0.35):
     """生成带淡入淡出的正弦提示音，避免爆音。"""
     n = max(1, int(rate * duration_s))
@@ -275,7 +231,6 @@ def main():
     for rel, label, color in HUD_ICONS:
         do(rel, "icon", lambda r=rel, l=label, c=color: gen_hud_icon(r, l, c))
 
-    do(TILESET_PATH, "tileset", lambda: gen_tileset(TILESET_PATH))
 
     for rel, freq, dur in SOUNDS:
         do(rel, "sound", lambda r=rel, f=freq, d=dur: gen_wav(r, f, d))

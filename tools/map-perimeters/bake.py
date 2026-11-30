@@ -21,7 +21,6 @@ THEMES = {
     'ancient_ruins': {'seed': 714},
     'dust_2': {'seed': 208},
     'mirage': {'seed': 319},
-    'office': {'seed': 420},
 }
 
 

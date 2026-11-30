@@ -130,7 +130,7 @@
 
 1. intent 闭集：default / rush_a / rush_b / split_a / split_b / stack_a / stack_b / retake_a / retake_b / save / fake  
 2. 不写像素投掷线；只写何时挡视线/闪进点/拖延  
-3. slots.area 必须是该图 site 层名（dust1/office 为草案名并标待确认）  
+3. slots.area 必须是该图 site 层名（dust1 为草案名并标待确认）
 4. 禁止大段粘贴原文；局势表与 few-shot 为引擎可调用短条目
 
 ---

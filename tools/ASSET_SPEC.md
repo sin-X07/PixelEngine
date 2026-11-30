@@ -1,7 +1,7 @@
 # 素材规格契约 (ASSET SPEC)
 
 本文档是 **素材的唯一权威规格**。所有占位素材由 `tools/gen_placeholders.py` 与
-`tools/gen_placeholder_map.py` 按本规格生成；**用户真实素材到位后，直接覆盖同名同路径文件即可，
+占位素材按本规格生成；**用户真实素材到位后，直接覆盖同名同路径文件即可，
 无需修改任何代码**。
 
 ---
@@ -116,9 +116,7 @@
 
 ## 4. Tileset
 
-目前没有任何地图使用图块集：office 是纯图片层地图（`office.tmj` 只有 imagelayer），
-旧的 `assets/cs2d/tilesets/office_tiles.png`（96×704，3 列 × 22 行 = 66 块）已删除，
-其在 `office.tmj` 中的声明也已移除。如将来某张地图重新引入图块层，再按以下约定
+如将来地图引入图块层，按以下约定
 补齐：图块 32×32，`columns` 必须与 TMJ 中的 `columns` 一致；图块集在 TMJ 中以
 相对路径 `../tilesets/<name>.png` 引用；缺失时渲染器自动回退为纯色块
 （`DrawTileFallback`），不崩溃。
@@ -335,8 +333,8 @@ python tools/check_map_connectivity.py <缩放图.tmj>               # 出生点
 若地图只有通用 `SpawnPoint`，双方会从同一批点出生。用脚本按空间位置自动拆分：
 
 ```powershell
-python tools/split_spawns.py assets/cs2d/maps/office.tmj --dry-run  # 预览
-python tools/split_spawns.py assets/cs2d/maps/office.tmj            # 写回
+python tools/split_spawns.py assets/cs2d/maps/ancient_ruins.tmj --dry-run  # 预览
+python tools/split_spawns.py assets/cs2d/maps/ancient_ruins.tmj            # 写回
 python tools/split_spawns.py <map.tmj> --axis y                        # 指定切分轴
 ```
 

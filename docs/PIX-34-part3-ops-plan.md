@@ -125,7 +125,7 @@ Sun 要求仔细检查当前代码逻辑。检查结果如下（`CS2DGameCombat.
 - 验收：主菜单 Esc 无反应；主菜单“退出游戏”弹确认，选返回回主菜单，选退出才退出；暂停页退出流程不变；结算页 Esc 回主菜单不变。
 
 ### G36（P1）死斗保留选阵营；选阵营界面 Esc 可暂停
-- 现状与 Sun 的决定：死斗**保留**选阵营功能（不跳过）。全部模式都走选阵营：`Engine::BeginMatchLoad`（`Engine.cpp:1528`）无条件 `sideChoicePending_ = true`（`:1532`），死斗经 `startMatchMode`（`:114-115`，office 图）同样进这个流程。选阵营期间 Esc 被吞：`Engine.cpp:810-812` 要求 `!sidePopupOpen_ && !sideChoicePending_` 才处理暂停；`Engine.cpp:847-854` 在此期间锁死对局输入。
+- 现状与 Sun 的决定：死斗**保留**选阵营功能（不跳过）。全部模式都走选阵营：`Engine::BeginMatchLoad`（`Engine.cpp:1528`）无条件 `sideChoicePending_ = true`（`:1532`），死斗经 `startMatchMode`同样进这个流程。选阵营期间 Esc 被吞：`Engine.cpp:810-812` 要求 `!sidePopupOpen_ && !sideChoicePending_` 才处理暂停；`Engine.cpp:847-854` 在此期间锁死对局输入。
 - 改法：
   1. Esc 在 `sidePopupOpen_ || sideChoicePending_` 期间改为打开暂停菜单（`PAUSED`），而不是无响应。暂停菜单就用现有那套（返回游戏 / 设置 / 重新开始 / 退出游戏 / 退出桌面）。
   2. “返回游戏”回到选阵营界面（恢复弹窗状态，不直接进 PLAYING）；“退出游戏”回主菜单；“重新开始”回到选阵营起点。

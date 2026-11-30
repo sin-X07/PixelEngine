@@ -25,7 +25,6 @@
 
 - [x] D:/PixelEngine-AI/work/dust_2/dust2_layout_mask.png 与 dust2_layout_canny.png 均为 1600×1600。
 - [x] 墙占比 0.653673046875，Canny 边缘像素 22564，数值和目视检查通过。
-- [x] ancient_ruins、mirage、cs_office 的掩膜和 Canny 图也已生成，分别位于 D:/PixelEngine-AI/work 下同名目录。均取 main 原始世界与碰撞，碰撞数分别为 149、259、200。ancient_ruins 与 mirage 的参考基线修正了背景 jpg 后缀。其余地图的游戏资源未改动。
 
 ## 步骤 2 已完成，采用第 7 节的分区生成路线
 
@@ -170,35 +169,29 @@ Linear 同步仍由原计划指定的 Muse 负责，本次未发送外部消息�
 
 ## 2026-11-12 其他三张地图批量制作
 
-用户要求全部制作后统一验收修改。本批范围 ancient_ruins、mirage、office，交付目录 D:/PixelEngine-AI/delivery/other-maps。每图生成四张候选、高清版本、世界尺寸一致的 Tiled 编辑版本和原布局对象。碰撞由用户后续统一调整，正式项目资源待统一验收。
 
 - [x] ancient_ruins 四张候选与高清图、Tiled 编辑图、四个候选地图文件已完成。世界 976×912，碰撞 149。默认地图暂引用候选 1，最终选择由用户统一验收。
 
 - [x] mirage 四张候选与高清图、Tiled 编辑图、四个候选地图文件已完成。世界 1168×912，碰撞 259。默认地图暂引用候选 1，最终选择由用户统一验收。
 
-- [x] office 四张候选与高清图、Tiled 编辑图、四个候选地图文件已完成。世界 640×600，碰撞 200。默认地图暂引用候选 1，最终选择由用户统一验收。
 
 
 ### 其他三张地图制作及交付检查已完成
 
-- [x] ancient_ruins、mirage、office 各四张候选，共 12 张，目视检查完成。
 - [x] 每张提供高清图、世界尺寸一致的编辑图、独立 Tiled 文件和碰撞叠加图。
 - [x] 共 15 份 Tiled 地图通过路径、尺寸、原布局数据和瓦片引用校验。
 - [x] 验收说明和 validation.json 已写入 D:/PixelEngine-AI/delivery/other-maps。
 - [ ] 用户统一挑选、验收及碰撞修改。
 - [ ] 选定图正式导入游戏资源。
 
-默认入口暂用候选 1，具体选择由用户决定。office 保留原瓦片层，尚未加入 MapCatalog。生成的图像与碰撞仍有偏差，依用户新流程留待 Tiled 手工修改。
 
 ## 2026-11-12 按用户选定基准各制作两个衍生版本
 
-基准为 ancient_ruins 原候选 3、mirage 原候选 2、office 原候选 3。采用选定原图 img2img + 原布局 ControlNet-canny，A 去噪 0.35，B 去噪 0.50。最终版本待用户对比决定。
 
 - [x] ancient_ruins 基准 3 的 A/B 两版已完成，三图并排为 refinements/comparison.png，顺序原选定版本、A、B。
 
 - [x] mirage 基准 2 的 A/B 两版已完成，三图并排为 refinements/comparison.png，顺序原选定版本、A、B。
 
-- [x] office 基准 3 的 A/B 两版已完成，三图并排为 refinements/comparison.png，顺序原选定版本、A、B。
 
 - [x] 三图六个追加版本已完成，三组原版/A/B 并排图已整理。
 - [x] 六个 Tiled 文件的图片、瓦片路径与尺寸、布局对象校验通过，记录在 delivery/other-maps/refinements_validation.json。
@@ -207,11 +200,8 @@ Linear 同步仍由原计划指定的 Muse 负责，本次未发送外部消息�
 
 ## 用户最终选定 A、A、A，三图导入完成
 
-- [x] ancient_ruins、mirage、office 均导入追加的 A 版本，并同步 release 与预览资源，逐文件哈希一致。
 - [x] 使用已交付的原世界编辑地图，尺寸分别 976×912、1168×912、640×600；ancient_ruins 和 mirage 从旧高清放大世界恢复到原世界基线。
-- [x] office 瓦片图层保留，图片引用已修正为存在的 cs_office_tiles.png。
 - [x] 原图片与地图备份至 D:/PixelEngine-AI/backups/other-maps-selected-A，最终记录为 delivery/other-maps/final_A_import.json。
-- [ ] 用户在 Tiled 调整局部碰撞。office 尚未加入游戏地图选择目录。
 
 
 ## 2026-11-12 当前四图验收记录
@@ -222,7 +212,6 @@ Linear 同步仍由原计划指定的 Muse 负责，本次未发送外部消息�
 - [x] 四图各三场完整 5v5 仿真，合计 12 场全部决出胜负。
 - [ ] 无空气墙/嵌墙和 ≤2px 世界误差，现有图像与碰撞偏差仍明显，未通过。
 - [ ] 全图逐墙及五处墙角实际贴墙走测，未完成；自动比赛不替代该项。
-- [ ] office 爆破目标验收，原图 0 炸弹点，三场 0 下包/0 拆包，未通过该标准。
 
 报告位于 D:/PixelEngine-AI/acceptance/2026-11-12/验收报告.md。dust_2 当前 210 碰撞对象，按用户当前编辑成果检查；源布局未修改。总体验收状态为未通过，待碰撞调整后复验。
 
@@ -253,7 +242,6 @@ Linear 地址为 https://linear.app/pixel-engine/issue/PIX-30 。
 - [x] dust_2，世界 (880, 880) → (1600, 1600)，比例 20/11，校验 463 个对象。
 - [x] ancient_ruins，世界 (976, 912) → (1952, 1824)，比例 2，校验 637 个对象。
 - [x] mirage，世界 (1168, 912) → (2336, 1824)，比例 2，校验 891 个对象。
-- [x] office，世界 (640, 600) → (1280, 1200)，比例 2，校验 214 个对象。
 
 - [x] 高清图片逐字节复制，哈希与所选高清文件一致。
 - [x] 项目、release、dev、预览资源同步，并保存同步前备份。
@@ -288,8 +276,6 @@ Linear 地址为 https://linear.app/pixel-engine/issue/PIX-30 。
 - [x] Release 与 Dev 程序重新构建完成，预览程序、三份战术配置、四图 TMJ 及图片共 12 个文件逐个哈希一致。
 - [ ] 用户试玩确认首轮固定属性的实际手感。
 
-旧外围场景资源尺寸与高清背景不匹配，原 map_perimeter_review 在要求加载旧外围资源的断言处失败。补充检查使用相同生产渲染器及现有备用背景路径，四图全部通过。office 的图片包含与测试清屏色相同的像素，补充检查使用第二种清屏色复核这些像素，确认属于图像内容。补充检查源码和程序保存在 D:/PixelEngine-AI/acceptance/global-tuning-2026-11-14。
 
-office 原地图仍有 0 个包点，本轮三场下包、拆包均为 0。局部墙体碰撞与图像偏差、完整贴墙人工验收沿用前次待处理状态。本轮自动结果覆盖全局属性及运行回归。
 
 参数源文件为 PixelEngine/CS2D/Tuning.hpp 与 PixelEngine/CS2D/Weapons/WeaponDef.hpp。原值备份位于 D:/PixelEngine-AI/backups/global-tuning-2026-11-14。校准记录、测试日志和比赛汇总位于 D:/PixelEngine-AI/acceptance/global-tuning-2026-11-14，渲染截图位于项目 build-evidence/global-tuning-fallback-render。

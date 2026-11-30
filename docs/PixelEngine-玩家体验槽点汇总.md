@@ -35,7 +35,7 @@
 
 ### G1（P0）地图全是马赛克，走近了墙还是糊的
 - 玩家视角：这地图怎么全是马赛克，走近了墙还是糊的。
-- 证据：`assets/cs2d/tilesets/dust_2.png` 880×880（`.tmj` 声明 440×440 tiles × 2px = 880×880 世界）；`mirage.png` 1168×912；`ancient_ruins.png` 976×912；死斗图 `office.png` 640×600。1080p 下 `BaseZoomForViewport` 封顶 6.0（`Visibility/VisibilityQuery.cpp:102-106`），即 1 地图像素 = 6 屏 px；要真正 1:1 需要 6 倍源图，退而求其次 2 倍（dust_2 需 1760×1760）才能明显改善。
+- 证据：`assets/cs2d/tilesets/dust_2.png` 880×880（`.tmj` 声明 440×440 tiles × 2px = 880×880 世界）；`mirage.png` 1168×912；`ancient_ruins.png` 976×912。1080p 下 `BaseZoomForViewport` 封顶 6.0（`Visibility/VisibilityQuery.cpp:102-106`），即 1 地图像素 = 6 屏 px；要真正 1:1 需要 6 倍源图，退而求其次 2 倍（dust_2 需 1760×1760）才能明显改善。
 - 建议：按 2 倍重制三张主地图（或恢复 G4 的 1600 版并重描碰撞）；短期先接受糊，但别再拿 880 当终点。
 
 ### G2（P0）我手里这把枪怎么是个色块？AK 和 M4 长得一模一样
@@ -98,20 +98,10 @@
 - 证据：`CS2D/CS2DOverlay.hpp:22` `aimLine = true` 默认开；`CS2DOverlay.cpp:183–187` 除刀 / 雷 / C4 外全武器都画；`CS2DRenderer.cpp` `DrawAimLine` 从枪口画满全屏，墙后一段用虚线继续延伸；Overlay 在雾之后渲染，线压在雾上。设置里能关，但游戏内无快捷开关、无提示。
 - 建议：默认关闭或只画到第一堵墙为止（墙后不画虚线），雾内段减淡。
 
-### G14（P2）死斗图边缘外面光秃秃的，和别的图不一样
-- 玩家视角：死斗图 office 出了地图就是一片平色，没有外围景色。
-- 证据：`assets/cs2d/perimeters/` 只有 dust_2 / mirage / ancient_ruins 各一对 `_scene.png` + `_ground.png`，没有 office 的；`LoadPerimeter` 找不到文件就静默返回，只剩按地图平均色填的纯色（`CS2DRenderer.cpp:106, 435-441`）。
-- 建议：给 office 也烘一套，或接受现状（死斗节奏快，玩家很少看边缘）。
-
 ### G15（P2）双持贝瑞塔的真图明明画好了，游戏里还是色块
 - 玩家视角（仓库视角）：仓库里有画好的真图，却因为文件名写错一个字而永远没被加载。
 - 证据：`assets/cs2d/sprites/dual_berettas.png` 254×202、6802 色、46,843 字节，是画好的真图，但 `CS2D/Weapons/WeaponDef.hpp:164` 引用的是 `dualberettas.png`（无下划线）；`shootgun_d.png`（拼写错误的 shotgun，512×512，834 色）在 `PixelEngine/*` 和 `tools/*` 里零引用。两者都是孤儿文件。
 - 建议：把 `dual_berettas.png` 改名接入 `WeaponDef`（或反向改引用），`shootgun_d.png` 改名或删除。
-
-### G16（P2）office 的图块集声明了却一张图块都没用上
-- 玩家视角：无直接感知，纯资源浪费。
-- 证据：`office.tmj` 声明了 tileset `cs_office_tiles.png`（96×704，3 列 32px 图块，66 块），但没有任何 tilelayer；`tools/ASSET_SPEC.md:125-128` 还写着“图块集在 TMJ 中以相对路径引用”，与实际 `.tmj` 不符。渲染器会加载它但永远不画。
-- 建议：要么给 office 加 tile 层用起来，要么删掉声明和文件并修正 ASSET_SPEC。
 
 ### G17（P2）主菜单中间那两个人怎么不见了，只剩个空台子
 - 玩家视角：模型加载失败时菜单舞台直接是空的，没有任何兜底。
@@ -432,13 +422,6 @@
 - 证据：点击 3D 物体进自定义轮盘靠 `Engine.cpp:2154-2220` 的射线拾取；主菜单本身无任何“点击人物自定义”提示，只有进入轮盘后才有一行小字“点击右侧轮盘选项 · ESC 返回”（`GameUI.cpp:1115`）。场景切换按钮（右下角“场景 · 沙漠Ⅱ”）同样只在 3D 背景就绪时出现（`GameUI.cpp:397-400`），无说明。
 - 建议：主菜单底部加一行小字提示“点击人物 / 小鸡可自定义外观”，或人物悬停时出高亮描边 + 手型光标。
 
-### G76（P2）我想在 mirage 打团队歼灭，却发现歼灭只能打古代遗迹；死斗只能打办公室
-- 玩家视角：模式 / 地图选择不对称：只有爆破能选图，歼灭和死斗的地图是写死的。
-- 证据：`Engine.cpp:105-119`：主菜单“团队歼灭”直接 `BeginMatchLoad(ancient_ruins)`、“死斗”直接 `BeginMatchLoad(office)`，只有“爆破模式”进地图选择；`MapCatalog.hpp:31-53` 只有 3 张图（古代遗迹 / 沙漠Ⅱ / 荒漠迷城），办公室不在目录里，只能通过死斗进入。
-- 建议：三个模式都先过同一张地图选择页（死斗默认办公室但可改）；或在模式按钮下标注默认地图名。
-
----
-
 ## 8. 性能与稳定性（5 项：P0 × 1，P1 × 2，P2 × 2）
 
 ### G77（P0）双击没反应 / 黑一下就退了，我根本不知道是 SDL、窗口还是显卡的问题
@@ -453,7 +436,7 @@
 
 ### G79（P1）约 14.6MB 的死文件躺在仓库里（占 assets 53MB 的 27%）
 - 玩家视角：无直接感知；但仓库 82MB 里近 1/5 是垃圾，克隆慢、还容易误用错文件。
-- 证据（`origin/main` 实测）：`dust_1.png` 3,695,431 + `dust_1_prev.png` 822,307 + `mirage_prev.png` 5,062,777 + `cs_office_bg_prev.png` 167,637 + `dust_2 - 副本.png` 4,141,443 + `dust_2_prev.tmj` 139,549 + `cs_office_tiles.png` 16,293（见 G16）+ `chickensoft/chicken.glb` 529,292（见 G18）≈ 14.6MB，代码零引用其中任何一个。`dust_1` 相关：`dust_1.tmj`（584 字节的残桩，指向 `dust_2.png` 却声明 1280×1280，与实际 880×880 不符；世界 160×160×8=1280）与 `dust_1.png` 仍在 `origin/main` 里，`MapCatalog.hpp:28-54` 只有 ancient_ruins / dust_2 / mirage 三条——本地工作区的删除改动尚未提交，`origin/main` 里 dust_1 还活着。`dust_2_prev.tmj` 声明的 `dust_2.png` 是 1600×1600，万一哪天被误加载会直接错位。
+- 证据（`origin/main` 实测）：`dust_1.png` 3,695,431 + `dust_1_prev.png` 822,307 + `mirage_prev.png` 5,062,777 + `dust_2 - 副本.png` 4,141,443 + `dust_2_prev.tmj` 139,549+ `chickensoft/chicken.glb` 529,292（见 G18）≈ 14.6MB，代码零引用其中任何一个。`dust_1` 相关：`dust_1.tmj`（584 字节的残桩，指向 `dust_2.png` 却声明 1280×1280，与实际 880×880 不符；世界 160×160×8=1280）与 `dust_1.png` 仍在 `origin/main` 里，`MapCatalog.hpp:28-54` 只有 ancient_ruins / dust_2 / mirage 三条——本地工作区的删除改动尚未提交，`origin/main` 里 dust_1 还活着。`dust_2_prev.tmj` 声明的 `dust_2.png` 是 1600×1600，万一哪天被误加载会直接错位。
 - 建议：确认 dust_1 删除提交上去；其余 `_prev` / 副本文件删掉或移入单独的美术归档分支；`dust_2 - 副本.png` 若要留，先改名。
 
 ### G80（P2）确定性回放工具在 Linux 上不可用
