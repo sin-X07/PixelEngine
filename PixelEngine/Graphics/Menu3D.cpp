@@ -996,6 +996,8 @@ void Menu3D::FollowOutputSize() {
     texture_ = next;
     width_ = width;
     height_ = height;
+    menuFrameReady_ = false;
+    outgoingFrame_.clear();
     pixels_.resize(static_cast<size_t>(width_) * height_ * 4);
     flipped_.resize(pixels_.size());
     ResizeBloomTargets();
@@ -1391,6 +1393,8 @@ void Menu3D::Shutdown() {
     mainRenderer_ = nullptr;
     pixels_.clear();
     flipped_.clear();
+    outgoingFrame_.clear();
+    menuFrameReady_=false;
 }
 
 bool Menu3D::LoadModels() {
@@ -2373,13 +2377,16 @@ void Menu3D::DrawWeaponProp(float x, float y, float z) {
 void Menu3D::SetScene(int index, bool immediate) {
     index = std::clamp(index, 0, 2);
     if (immediate) {
+        outgoingFrame_.clear();
         sceneIndex_ = displayedScene_ = index;
         sceneTransition_ = .5f;
         return;
     }
     if (index == sceneIndex_) return;
     sceneIndex_ = index;
-    if (sceneTransition_ >= .25f) sceneTransition_ = .5f - sceneTransition_;
+    if (menuFrameReady_) outgoingFrame_ = flipped_;
+    displayedScene_ = index;
+    sceneTransition_ = 0.f;
 }
 
 void Menu3D::DrawEnvironmentShadow(const Menu3DModel& model, const float sun[4]) {
@@ -2453,7 +2460,7 @@ void Menu3D::UpdateLightning(float dt) {
 }
 
 void Menu3D::ComputeSceneWeights(float& ruinsW, float& desertW, float& mirageW, float& fade) const {
-    fade = std::clamp(std::fabs(sceneTransition_ - .25f) * 4.0f, 0.0f, 1.0f);
+    fade = 1.f;
     ruinsW  = (displayedScene_ == 0) ? fade : 0.0f;
     desertW = (displayedScene_ == 1) ? fade : 0.0f;
     mirageW = (displayedScene_ == 2) ? fade : 0.0f;
@@ -3103,7 +3110,7 @@ void Menu3D::Render(float dt) {
     const float animDt = pendingAnimationTime_;
     pendingAnimationTime_ = 0.0f;
     sceneTransition_ = std::min(.5f, sceneTransition_ + animDt);
-    if (sceneTransition_ >= .25f) displayedScene_ = sceneIndex_;
+    displayedScene_ = sceneIndex_;
     if (environments_[displayedScene_]) environments_[displayedScene_]->Update(animDt);
     for (int i = 0; i < static_cast<int>(chickens_.size()) && i < 3; ++i) {
         // Match the baked walking stride to world movement.
@@ -3249,7 +3256,17 @@ void Menu3D::ReadbackToTexture(SDL_Texture* target) {
             dst[x * 4 + 3] = src[x * 4 + 3];
         }
     }
-    SDL_UpdateTexture(target, nullptr, flipped_.data(), static_cast<int>(stride));
+    if (target == texture_ && outgoingFrame_.size()==flipped_.size()) {
+        const float t=std::clamp(sceneTransition_/.5f,0.f,1.f);
+        if (t>=1.f) outgoingFrame_.clear();
+        else {
+            const unsigned alpha=static_cast<unsigned>(256.f*t*t*(3.f-2.f*t));
+            for (size_t i=0;i<flipped_.size();++i)
+                flipped_[i]=static_cast<uint8_t>((outgoingFrame_[i]*(256-alpha)+flipped_[i]*alpha)>>8);
+        }
+    }
+    const bool uploaded=SDL_UpdateTexture(target,nullptr,flipped_.data(),static_cast<int>(stride))==0;
+    if (target==texture_) menuFrameReady_=uploaded;
 }
 
 // 预览抓拍：逐个切到三个环境，只画环境本体并回读为预览纹理。

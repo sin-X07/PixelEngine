@@ -456,6 +456,94 @@ void TestClientViewEventRoutingAndIsolation() {
     }
 }
 
+void TestInterruptedReload() {
+    CS2DSimulation sim;
+    CS2DClientView view;
+    MockAudioSink audio;
+    SimEvent first{};
+    first.type = SimEventType::ReloadStarted;
+    first.actorId = 0;
+    first.weapon = WeaponId::AK47;
+    SimEvent second = first;
+    second.actorId = 1;
+    view.ConsumeEvents({first, second}, sim, &audio);
+    Check(audio.activeChannels[kActionChannelBase] && audio.activeChannels[kActionChannelBase + 1],
+          "Simultaneous reloads own separate channels");
+    SimEvent death{};
+    death.type = SimEventType::KillFeed;
+    death.targetId = 1;
+    view.ConsumeEvents({death}, sim, &audio);
+    Check(audio.activeChannels[kActionChannelBase] && !audio.activeChannels[kActionChannelBase + 1],
+          "Death cuts the victim's reload without interrupting another actor");
+    sim.LocalActor().reloading = false;
+    view.EndTick(.01f,sim,true);
+    Check(!audio.activeChannels[kActionChannelBase], "Cancelling reload stops the remaining action sound");
+}
+
+void TestScopedSniperShotDirection() {
+    CS2DSimulation sim;
+    sim.SetMatchMode(MatchMode::DeathMatch);
+    sim.SetRngSeed(31);
+    if (!sim.LoadMapHeadless(MapPath(), true)) {
+        Check(false, "Scoped sniper fixture loads");
+        return;
+    }
+    sim.GetActors().resize(1);
+    sim.EnsureBotAi();
+
+    CS2DMapData openMap;
+    openMap.mapWidth = openMap.mapHeight = 40;
+    openMap.tileWidth = openMap.tileHeight = 32;
+    sim.GetWorld().Build(openMap);
+
+    CS2DClientView view;
+    auto& player = sim.LocalActor();
+    player.x = player.y = 450.0f;
+    player.vx = player.vy = 0.0f;
+    for (WeaponId weapon : {WeaponId::AWP, WeaponId::SSG08, WeaponId::SCAR20, WeaponId::G3SG1}) {
+        player.SetSlotWeapon(0, weapon);
+        player.weaponSlot = 0;
+        for (int level : {1, 2}) {
+            player.LoadAmmoFromSlot();
+            player.fireStates[0] = {};
+            player.shootCooldown = 0.0f;
+            player.prevMouseDown = false;
+            sim.SetActorScopeView(player.id, level, 1.0f);
+            view.SetAimTarget(sim, 950.0f, 450.0f, true);
+            if (level == 2) player.ApplyWeaponRecoil(1.0f);
+
+            const float aim = view.GetRenderAimAngle(sim);
+            const float spread = Ballistics::Spread(weapon, 0.0f, 1.0f,
+                player.BallisticInaccuracy(), player.fireStates[0].shot);
+            const size_t bulletCount = sim.GetBullets().size();
+            sim.DrainEvents();
+            InputCmd fire;
+            fire.actorId = player.id;
+            fire.aimX = 950.0f;
+            fire.aimY = 450.0f;
+            fire.Set(InputButton::Fire, true);
+            sim.Step(0.0f, {fire});
+
+            const auto label = std::string(WeaponDB::Get(weapon).name) + " scope level " + std::to_string(level);
+            const auto angleError = [&](float angle) {
+                return std::abs(std::remainder(angle - aim, 2.0f * Tuning::Pi));
+            };
+            const auto& bullets = sim.GetBullets();
+            Check(bullets.size() == bulletCount + 1 &&
+                  angleError(std::atan2(bullets.back().vy, bullets.back().vx)) <= spread + 1e-5f,
+                  (label + " fires within the spread around the pre-shot reticle").c_str());
+            const auto events = sim.DrainEvents();
+            const auto shot = std::find_if(events.begin(), events.end(), [&](const SimEvent& event) {
+                return event.type == SimEventType::ShotFired && event.actorId == player.id;
+            });
+            Check(shot != events.end() && angleError(std::atan2(shot->dirY, shot->dirX)) < 1e-5f,
+                  (label + " reports the same shot center to presentation").c_str());
+            Check(angleError(view.GetRenderAimAngle(sim)) > 0.01f,
+                  (label + " still moves the reticle after firing").c_str());
+        }
+    }
+}
+
 void TestBoltActionSound() {
     CS2DSimulation sim;
     if (!sim.LoadMapHeadless(MapPath(), true)) {
@@ -498,6 +586,8 @@ int main() {
     TestInputCmdRoundTrip();
     TestHeadlessSimulationAndEvents();
     TestClientViewEventRoutingAndIsolation();
+    TestInterruptedReload();
+    TestScopedSniperShotDirection();
     TestBoltActionSound();
 
     std::printf("\n===== pixelsim_event_test: %d passed, %d failed =====\n", gPassed, gFailed);

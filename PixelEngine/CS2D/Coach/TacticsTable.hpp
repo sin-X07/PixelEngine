@@ -43,6 +43,7 @@ struct TacticsTable {
     int botProfile = 4;
     bool loaded = false;
     std::string mapId;
+    std::map<std::string,std::string> saveAreas;
 
     // 关键词（A_Site / Long / ...）→ 地图实际区域名
     std::map<std::string, std::string> areas;
@@ -67,6 +68,7 @@ struct TacticsTable {
         slots.clear();
         looks.clear();
         anchors.clear();
+        saveAreas.clear();
         for (int d = 0; d < 4; ++d)
             perception[d] = {Tuning::BotFovRadiusMul[d], Tuning::BotFovAngleMul[d], Tuning::BotReactionSecs[d], Tuning::AimSettleSecs[d]};
         if (id.empty()) return;
@@ -92,6 +94,10 @@ struct TacticsTable {
             if (!clean.empty()) areas[key] = clean;
         }
 
+        for (const auto& [area,look] : ini.GetSection("save")) {
+            const auto target=StripInlineComment(look);
+            if (!target.empty()) saveAreas[area]=target;
+        }
         static const char* kTeams[]   = {"T", "CT"};
         static const char* kIntents[] = {
             "Default", "RushA", "RushB", "SplitA", "SplitB",

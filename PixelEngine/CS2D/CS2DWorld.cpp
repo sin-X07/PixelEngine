@@ -284,6 +284,16 @@ bool CS2DWorld::Build(const CS2DMapData& data) {
         }
     }
 
+    for (auto& r : exactRects_) {
+        for (unsigned i=0;i<4;++i) {
+            const bool right=i==1 || i==2, bottom=i>=2;
+            const float x=r.x+(right?r.w:0), y=r.y+(bottom?r.h:0);
+            const float dx=right?.1f:-.1f, dy=bottom?.1f:-.1f;
+            auto solid = [&](float px,float py) { return CheckRectCollision(px-.01f,py-.01f,.02f,.02f); };
+            if (!solid(x+dx,y-dy) && !solid(x-dx,y+dy) && !solid(x+dx,y+dy))
+                r.cornerMask |= 1u<<i;
+        }
+    }
     int spawnT = 0, spawnCT = 0, spawnGeneric = 0;
     for (const auto& sp : spawnPoints_) {
         if (!sp.teamSpecific) ++spawnGeneric;

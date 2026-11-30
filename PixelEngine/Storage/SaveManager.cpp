@@ -22,6 +22,7 @@ void SaveManager::Load() {
     }
 
     settings_.botDifficulty = std::clamp(ini.GetInt("settings", "bot_difficulty", 2), 0, 3);
+    settings_.singlePlayerLlm = ini.GetBool("settings", "single_player_llm", false);
     settings_.combatHintsVisible = ini.GetBool("settings", "combat_hints", true);
     const KeyBindings defaults;
     const bool modern = ini.GetInt("bindings", "version", 0) >= 2;
@@ -155,6 +156,7 @@ void SaveManager::Load() {
 void SaveManager::Save() {
     IniFile ini;
     ini.SetInt("settings", "bot_difficulty", settings_.botDifficulty);
+    ini.SetBool("settings", "single_player_llm", settings_.singlePlayerLlm);
     ini.SetBool("settings", "combat_hints", settings_.combatHintsVisible);
     ini.SetInt("bindings", "version", 2);
     for (int i = 0; i < GameActionCount; ++i) {

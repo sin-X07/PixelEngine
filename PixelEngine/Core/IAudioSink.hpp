@@ -1,5 +1,6 @@
 #pragma once
 #include "../CS2D/Weapons/WeaponDef.hpp"
+#include "ActorTypes.hpp"
 
 // ============================================================================
 // 音频抽象契约（纯 C++17，无 SDL / SDL_mixer 依赖）
@@ -80,7 +81,8 @@ enum class SoundEffect {
 // 自动武器专用通道：新枪声覆盖上一发，避免通道耗尽后失声
 constexpr int CHANNEL_AUTO_FIRE = 0;
 // 保留通道数：0 自动开火，1 玩家下包，2 玩家拆包，3–11 九名 BOT 拆包
-constexpr int kReservedChannels = 12;
+constexpr int kActionChannelBase = 2+kMaxActors;
+constexpr int kReservedChannels = kActionChannelBase+kMaxActors;
 
 class IAudioSink {
 public:
@@ -103,6 +105,10 @@ public:
     virtual void PlayWeaponSwitchAt(WeaponId id, float sourceX, float sourceY,
                                     float listenerX, float listenerY) = 0;
 
+    virtual void PlaySwitchOnChannel(WeaponId id, float x,float y,float lx,float ly,bool local,int channel) {
+        if (local) PlayWeaponSwitch(id);
+        else PlayWeaponSwitchAt(id,x,y,lx,ly);
+    }
     static IAudioSink* Active() { return ActiveSlot(); }
     static void SetActive(IAudioSink* sink) { ActiveSlot() = sink; }
 

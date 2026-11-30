@@ -107,7 +107,7 @@ int main(int argc, char** argv) {
         map.Initialize(renderer.get(), (root/"assets/cs2d/maps").string(), 1280, 720);
         std::ofstream performance(output/"performance.csv");
         performance << "map,mean_ms,p95_ms\n";
-        for (const std::string name : {"ancient_ruins", "dust_2", "mirage", "office"}) {
+        for (const std::string name : {"ancient_ruins", "dust_2", "mirage"}) {
             CS2DMapData data;
             MapPerimeterReview::Require(TMJParser::Parse((root/"assets/cs2d/maps"/(name+".tmj")).string(), data),
                                          "Cannot parse map");

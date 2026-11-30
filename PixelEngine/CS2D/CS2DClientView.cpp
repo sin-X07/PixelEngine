@@ -10,6 +10,7 @@ CS2DClientView::CS2DClientView() {
 
 void CS2DClientView::OnNewMatchReset(const CS2DSimulation& sim, IAudioSink* audio) {
     StopObjectiveAudio(audio);
+    StopActionAudio(audio);
     pendingBolts_ = {};
     damageDirections_ = {};
     damageFlashTimer_ = hitMarkerTimer_ = 0.0f;
@@ -102,6 +103,14 @@ void CS2DClientView::BeginTick(float dt, CS2DSimulation& sim, const ActorInput* 
 
 void CS2DClientView::EndTick(float dt, const CS2DSimulation& sim, bool canMove) {
     UpdateSpectatorState(sim);
+    for (int id=0;id<kMaxActors;++id) {
+        if (!playingReload_[id]) continue;
+        const auto* actor=sim.FindActor(id);
+        if (actor && actor->IsActive() && actor->alive && actor->reloading) continue;
+        int channel=kActionChannelBase+id;
+        if (audioSink_) audioSink_->StopChannel(channel);
+        playingReload_[id]=false;
+    }
     for (size_t i = 0; i < pendingBolts_.size(); ++i) {
         auto& bolt = pendingBolts_[i];
         if (bolt.weapon == WeaponId::None) continue;
@@ -112,10 +121,10 @@ void CS2DClientView::EndTick(float dt, const CS2DSimulation& sim, bool canMove) 
         } else if ((bolt.remaining -= dt) <= 0) {
             if (audioSink_) {
                 if (id == sim.GetLocalActorId())
-                    audioSink_->PlaySound(SoundEffect::SNIPER_BOLT, .8f);
+                    audioSink_->PlaySoundTracked(SoundEffect::SNIPER_BOLT, kActionChannelBase+id);
                 else
-                    audioSink_->PlaySoundAt(SoundEffect::SNIPER_BOLT, actor->x, actor->y,
-                                            ListenerX(sim), ListenerY(sim));
+                    audioSink_->PlaySoundTrackedAt(SoundEffect::SNIPER_BOLT, actor->x, actor->y,
+                                            ListenerX(sim), ListenerY(sim),kActionChannelBase+id);
             }
             bolt = {};
         }
@@ -199,10 +208,15 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 break;
             }
             case SimEventType::WeaponSwitched: {
-                if (ev.actorId < pendingBolts_.size()) pendingBolts_[ev.actorId] = {};
+                if (ev.actorId >= 0 && ev.actorId < kMaxActors) {
+                    pendingBolts_[ev.actorId] = {};
+                    playingReload_[ev.actorId]=false;
+                    int ch=kActionChannelBase+ev.actorId;
+                    if (sink) sink->StopChannel(ch);
+                }
                 if (audio && ev.weapon != WeaponId::None) {
-                    if (isLocalActor) audio->PlayWeaponSwitch(ev.weapon);
-                    else audio->PlayWeaponSwitchAt(ev.weapon, ev.x, ev.y, lx, ly);
+                    if (ev.actorId >= 0 && ev.actorId < kMaxActors)
+                        audio->PlaySwitchOnChannel(ev.weapon,ev.x,ev.y,lx,ly,isLocalActor,kActionChannelBase+ev.actorId);
                 }
                 break;
             }
@@ -210,8 +224,12 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 if (isLocalActor) ResetScope(sim, Presentation::ScopeResetReason::ReloadStarted);
                 if (audio) {
                     const SoundEffect se = ReloadSoundFor(ev.weapon);
-                    if (isLocalActor) audio->PlaySound(se);
-                    else audio->PlaySoundAt(se, ev.x, ev.y, lx, ly);
+                    if (ev.actorId<0 || ev.actorId>=kMaxActors) break;
+                    pendingBolts_[ev.actorId]={};
+                    playingReload_[ev.actorId]=true;
+                    const int ch = kActionChannelBase+ev.actorId;
+                    if (isLocalActor) audio->PlaySoundTracked(se,ch);
+                    else audio->PlaySoundTrackedAt(se,ev.x,ev.y,lx,ly,ch);
                 }
                 break;
             }
@@ -276,6 +294,12 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 break;
             }
             case SimEventType::KillFeed: {
+                if (ev.targetId >=0 && ev.targetId < kMaxActors) {
+                    int ch=kActionChannelBase+ev.targetId;
+                    if (sink) sink->StopChannel(ch);
+                    pendingBolts_[ev.targetId]={};
+                    playingReload_[ev.targetId]=false;
+                }
                 if (ev.targetId == localId) {
                     CS2DSimulation::KillFeedEntry entry;
                     entry.equipmentId = ev.equipmentId;
@@ -336,17 +360,16 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                         break;
                     }
                     case GrenadeEventKind::ExplodeHE:
-                        audio->PlaySound(SoundEffect::GRENADE_EXPLODE);
+                        audio->PlaySoundAt(SoundEffect::GRENADE_EXPLODE,ev.x,ev.y,lx,ly);
                         break;
                     case GrenadeEventKind::ExplodeFlash:
-                        audio->PlaySound(SoundEffect::FLASH);
-                        audio->PlaySound(SoundEffect::HIT);
+                        audio->PlaySoundAt(SoundEffect::FLASH,ev.x,ev.y,lx,ly);
                         break;
                     case GrenadeEventKind::ExplodeSmoke:
-                        audio->PlaySound(SoundEffect::SMOKE);
+                        audio->PlaySoundAt(SoundEffect::SMOKE,ev.x,ev.y,lx,ly);
                         break;
                     case GrenadeEventKind::IgniteFire:
-                        audio->PlaySound(SoundEffect::FIRE_IGNITE);
+                        audio->PlaySoundAt(SoundEffect::FIRE_IGNITE,ev.x,ev.y,lx,ly);
                         break;
                     case GrenadeEventKind::ExplodeDecoy:
                         audio->PlaySoundAt(SoundEffect::GRENADE_EXPLODE, ev.x, ev.y, lx, ly);
@@ -408,7 +431,7 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                         if (audio) audio->PlaySound(SoundEffect::BOMB_DEFUSE);
                         break;
                     case BombEventKind::Exploded:
-                        if (audio) audio->PlaySound(SoundEffect::BOMB_EXPLODE);
+                        if (audio) audio->PlaySoundAt(SoundEffect::BOMB_EXPLODE,ev.x,ev.y,lx,ly);
                         break;
                     case BombEventKind::StopAllObjectiveAudio:
                         StopObjectiveAudio(audio);
@@ -429,8 +452,11 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
             case SimEventType::RoundEvent: {
                 switch (ev.roundKind) {
                     case RoundEventKind::RoundStart:
+                        StopActionAudio(audio);
                         pendingBolts_ = {};
-                        announcement_ = "第 " + std::to_string(ev.intParam) + " 回合";
+                        announcement_ = ev.intParam == TeamManager::kHalfRounds + 1
+                            ? "半场换边 · 第 13 回合"
+                            : "第 " + std::to_string(ev.intParam) + " 回合";
                         announcementTimer_ = 2.2f;
                         ResetScope(sim, Presentation::ScopeResetReason::RoundRestart);
                         SpectatorEnd();
@@ -481,11 +507,23 @@ void CS2DClientView::SetObjectiveAudioPaused(bool paused, IAudioSink* audio) {
     if (audio) audioSink_ = audio;
     IAudioSink* sink = audio ? audio : (audioSink_ ? audioSink_ : IAudioSink::Active());
     if (!sink) return;
+    for (int id=0;id<kMaxActors;++id) sink->SetChannelPaused(kActionChannelBase+id,paused);
     for (int ch : plantingChannels_) {
         if (ch >= 0) sink->SetChannelPaused(ch, paused);
     }
     for (int ch : defuseChannels_) {
         if (ch >= 0) sink->SetChannelPaused(ch, paused);
+    }
+}
+
+void CS2DClientView::StopActionAudio(IAudioSink* sink) {
+    pendingBolts_={};
+    playingReload_={};
+    if (!sink) sink=audioSink_;
+    if (!sink) return;
+    for (int id=0;id<kMaxActors;++id) {
+        int channel=kActionChannelBase+id;
+        sink->StopChannel(channel);
     }
 }
 

@@ -18,6 +18,7 @@
 
 struct GameSettings {
     KeyBindings bindings;
+    bool singlePlayerLlm = false;
     bool combatHintsVisible = true;
     int botDifficulty = 2;
     float mouseSensitivity = 1.0f;

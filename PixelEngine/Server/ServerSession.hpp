@@ -5,7 +5,9 @@
 #include "../Net/ITransport.hpp"
 #include "../Net/Protocol.hpp"
 
+#include <array>
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -25,7 +27,7 @@ struct ServerConfig {
     std::size_t maxPlayers = 10;
     bool        botFill   = true;
     bool        useLlmCoach = false;
-    int         scoreToWin = 8;
+    int         scoreToWin = TeamManager::kScoreToWin;
     std::uint32_t rngSeed = 1;
 };
 
@@ -52,6 +54,8 @@ public:
     const std::string& MapId() const { return sim_.GetMapId(); }
     const std::string& ResolvedMapPath() const { return resolvedMapPath_; }
     std::size_t HumanCount() const { return peerToActor_.size(); }
+    float LastTickMs() const { return static_cast<float>(lastTickUs_) * 0.001f; }
+    float SmoothedTickMs() const { return smoothedTickUs_ * 0.001f; }
 
     const CS2DSimulation&    Simulation() const { return sim_; }
     CS2DSimulation&          MutableSimulation() { return sim_; }
@@ -74,8 +78,13 @@ private:
         PeerKey key{};
         ActorId actorId = kInvalidActorId;
         std::uint32_t lastAckInputSeq = 0;
+        float rttMs = 0.0f;
         std::string name;
     };
+
+    static constexpr float kFogGraceSeconds = 0.15f;
+    static constexpr float kHearingEventMaxDist = 1040.0f;
+    static constexpr float kFootstepHearingMaxDist = 340.0f;
 
     void HandleNetEvent(std::size_t transportIndex, const PixelNet::NetEvent& ev);
     void HandleClientHello(std::size_t transportIndex, PixelNet::PeerId peerId,
@@ -87,8 +96,17 @@ private:
     ActorId AllocateActorSlotForHuman(Team preferredTeam, const std::string& name);
     void    ReleaseActorSlot(ActorId actorId);
     void    SendRosterToAll();
+    void    UpdateTeamVisibilityGrace(float dt, bool resetAll);
+    bool    IsActorVisibleToClient(const ConnectedClient& client, const CS2DSimulation::Player& target) const;
+    PixelNet::Protocol::WorldSnapshot BuildSnapshotForClient(
+        const ConnectedClient& client,
+        PixelNet::Protocol::WorldSnapshot snap) const;
     void    SendSnapshotToClient(const ConnectedClient& client,
-                                 PixelNet::Protocol::WorldSnapshot baseSnap);
+                                 const PixelNet::Protocol::WorldSnapshot& baseSnap);
+    void    SendEventBatchToClient(
+        const ConnectedClient& client,
+        const std::vector<SimEvent>& simEvents,
+        const std::vector<PixelNet::Protocol::BulletImpactEvent>& newImpacts) const;
     PixelNet::Protocol::WorldSnapshot BuildBaseSnapshot() const;
 
     bool initialized_ = false;
@@ -100,8 +118,12 @@ private:
     LagHistoryBuffer lagHistory_;
     std::uint32_t serverTick_ = 0;
     std::uint64_t lastSentBulletVisualId_ = 0;
+    std::array<std::array<float, kMaxActors>, 2> teamVisibleGrace_{};
 
     std::vector<PixelNet::ITransport*> transports_;
     std::unordered_map<PeerKey, ConnectedClient, PeerKeyHash> peerToActor_;
     std::unordered_map<ActorId, InputCmd> pendingInputs_;
+    std::unordered_map<ActorId, std::deque<InputCmd>> pendingInputQueues_;
+    std::uint32_t lastTickUs_ = 0;
+    float smoothedTickUs_ = 0.0f;
 };

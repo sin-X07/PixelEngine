@@ -69,11 +69,38 @@ void ClientSession::Disconnect() {
     predLocalY_ = 0.0f;
     predLocalVx_ = 0.0f;
     predLocalVy_ = 0.0f;
+    visualErrorX_ = 0.0f;
+    visualErrorY_ = 0.0f;
     lastSentScopeLevel_ = -1;
+    nextPingSeq_ = 1;
+    lastPingSentSec_ = -10.0;
+    smoothedRttMs_ = 0.0f;
+    hasRttSample_ = false;
+    serverTickMs_ = 0.0f;
+    lastBwSampleSec_ = -1.0;
+    lastBwBytesSent_ = 0;
+    lastBwBytesRecv_ = 0;
+    uploadKBps_ = 0.0f;
+    downloadKBps_ = 0.0f;
+    lastSnapshotServerTick_ = 0;
+    snapshotLossWindow_.clear();
+    snapshotWindowRecvSum_ = 0;
+    snapshotWindowLostSum_ = 0;
+    snapshotLossPct_ = 0.0f;
+    outOfOrderCount_ = 0;
+    reconcileCount_ = 0;
+    lastCorrectionPx_ = 0.0f;
     roster_.entries.clear();
     interpolator_.Clear();
     pendingEvents_.clear();
+    buyAndDropResult_.reset();
+    coachOrder_.clear();
     pendingBulletImpacts_.clear();
+}
+
+float ClientSession::PacketLossPercent() const {
+    const float transportPct = GetStats().packetLoss * 100.0f;
+    return std::max(transportPct, snapshotLossPct_);
 }
 
 void ClientSession::Poll(double nowSec) {
@@ -108,6 +135,42 @@ void ClientSession::Poll(double nowSec) {
             case NetEventType::Packet:
                 HandlePacket(ev, nowSec);
                 break;
+        }
+    }
+
+    if (state_ == ClientConnState::Connected && transport_ && transport_->IsRunning()) {
+        if ((nowSec - lastPingSentSec_) >= 0.25) {
+            Protocol::PingPong pp;
+            pp.isPong = false;
+            pp.seq = nextPingSeq_++;
+            pp.clientTimestamp = static_cast<std::uint32_t>(std::max<double>(0.0, nowSec * 1000.0));
+            pp.serverTick = hasRttSample_
+                ? static_cast<std::uint32_t>(std::clamp<long>(std::lround(smoothedRttMs_), 0l, 1000l))
+                : 0u;
+            transport_->Send(serverPeerId_, Channel::Unreliable, DeliveryMode::Unreliable,
+                             Protocol::EncodePingPong(pp));
+            transport_->Flush();
+            lastPingSentSec_ = nowSec;
+        }
+
+        const PeerStats st = GetStats();
+        if (lastBwSampleSec_ < 0.0) {
+            lastBwSampleSec_ = nowSec;
+            lastBwBytesSent_ = st.bytesSent;
+            lastBwBytesRecv_ = st.bytesReceived;
+        } else if ((nowSec - lastBwSampleSec_) >= 0.5) {
+            const double elapsed = nowSec - lastBwSampleSec_;
+            const std::uint64_t deltaSent =
+                (st.bytesSent >= lastBwBytesSent_) ? (st.bytesSent - lastBwBytesSent_) : st.bytesSent;
+            const std::uint64_t deltaRecv =
+                (st.bytesReceived >= lastBwBytesRecv_) ? (st.bytesReceived - lastBwBytesRecv_) : st.bytesReceived;
+            const float curUp = static_cast<float>(static_cast<double>(deltaSent) / elapsed / 1024.0);
+            const float curDown = static_cast<float>(static_cast<double>(deltaRecv) / elapsed / 1024.0);
+            uploadKBps_ = (uploadKBps_ <= 0.0f) ? curUp : (uploadKBps_ + (curUp - uploadKBps_) * 0.4f);
+            downloadKBps_ = (downloadKBps_ <= 0.0f) ? curDown : (downloadKBps_ + (curDown - downloadKBps_) * 0.4f);
+            lastBwSampleSec_ = nowSec;
+            lastBwBytesSent_ = st.bytesSent;
+            lastBwBytesRecv_ = st.bytesReceived;
         }
     }
 }
@@ -164,6 +227,30 @@ void ClientSession::HandlePacket(const NetEvent& ev, double nowSec) {
                 if (snap.lastAckInputSeq > lastAckedSeq_) {
                     lastAckedSeq_ = snap.lastAckInputSeq;
                 }
+                if (lastSnapshotServerTick_ > 0) {
+                    if (snap.serverTick <= lastSnapshotServerTick_) {
+                        ++outOfOrderCount_;
+                    } else {
+                        const std::uint32_t delta = snap.serverTick - lastSnapshotServerTick_;
+                        const std::uint32_t lost = (delta > 2u) ? ((delta - 1u) / 2u) : 0u;
+                        snapshotLossWindow_.emplace_back(1u, lost);
+                        snapshotWindowRecvSum_ += 1u;
+                        snapshotWindowLostSum_ += lost;
+                        while (snapshotLossWindow_.size() > 60u) {
+                            snapshotWindowRecvSum_ -= snapshotLossWindow_.front().first;
+                            snapshotWindowLostSum_ -= snapshotLossWindow_.front().second;
+                            snapshotLossWindow_.pop_front();
+                        }
+                        const std::uint32_t total = snapshotWindowRecvSum_ + snapshotWindowLostSum_;
+                        snapshotLossPct_ = (total > 0u)
+                            ? (100.0f * static_cast<float>(snapshotWindowLostSum_) /
+                               static_cast<float>(total))
+                            : 0.0f;
+                    }
+                }
+                if (snap.serverTick > lastSnapshotServerTick_) {
+                    lastSnapshotServerTick_ = snap.serverTick;
+                }
                 interpolator_.PushSnapshot(snap, nowSec);
             }
             break;
@@ -177,6 +264,23 @@ void ClientSession::HandlePacket(const NetEvent& ev, double nowSec) {
                 pendingBulletImpacts_.insert(pendingBulletImpacts_.end(),
                                              std::make_move_iterator(batch.bulletImpacts.begin()),
                                              std::make_move_iterator(batch.bulletImpacts.end()));
+            }
+            break;
+        }
+        case Protocol::MsgType::PingPong: {
+            Protocol::PingPong pp;
+            if (Protocol::DecodePingPong(ev.payload, pp) && pp.isPong) {
+                serverTickMs_ = static_cast<float>(pp.serverTickUs) * 0.001f;
+                const std::uint32_t nowMs = static_cast<std::uint32_t>(std::max<double>(0.0, nowSec * 1000.0));
+                if (nowMs >= pp.clientTimestamp) {
+                    const float sampleMs = static_cast<float>(std::min<std::uint32_t>(nowMs - pp.clientTimestamp, 1000u));
+                    if (!hasRttSample_) {
+                        smoothedRttMs_ = sampleMs;
+                        hasRttSample_ = true;
+                    } else {
+                        smoothedRttMs_ += (sampleMs - smoothedRttMs_) * 0.25f;
+                    }
+                }
             }
             break;
         }
@@ -199,7 +303,7 @@ void ClientSession::SendInput(const InputCmd& rawCmd, float localActorX, float l
         recentInputs_.pop_front();
     }
     unackedInputs_.push_back({cmd.seq, cmd, 1.0f / static_cast<float>(Protocol::kTickRate)});
-    while (unackedInputs_.size() > 64) {
+    while (unackedInputs_.size() > 128) {
         unackedInputs_.pop_front();
     }
 
@@ -217,9 +321,9 @@ void ClientSession::SendReliableAction(const Protocol::ReliableAction& action) {
     transport_->Flush();
 }
 
-void ClientSession::SendBuy(const Presentation::BuyRequest& req) {
+void ClientSession::SendBuy(const Presentation::BuyRequest& req, bool dropForTeam) {
     Protocol::ReliableAction act;
-    act.kind = Protocol::ActionKind::Buy;
+    act.kind = dropForTeam ? Protocol::ActionKind::BuyAndDrop : Protocol::ActionKind::Buy;
     act.buyRequest = req;
     SendReliableAction(act);
 }
@@ -236,6 +340,20 @@ void ClientSession::SendSwitchWeapon(int slot, int grenadeIndex) {
     act.kind = Protocol::ActionKind::SwitchWeapon;
     act.switchSlot = static_cast<std::int8_t>(std::clamp(slot, -1, 4));
     act.grenadeIndex = static_cast<std::int8_t>(std::clamp(grenadeIndex, -1, 4));
+    SendReliableAction(act);
+}
+
+void ClientSession::SendCycleWeapon(int steps) {
+    Protocol::ReliableAction act;
+    act.kind = Protocol::ActionKind::CycleWeapon;
+    act.switchSlot = static_cast<std::int8_t>(std::clamp(steps, -32, 32));
+    SendReliableAction(act);
+}
+
+void ClientSession::SendSelectGrenade(WeaponId id) {
+    Protocol::ReliableAction act;
+    act.kind = Protocol::ActionKind::SelectGrenade;
+    act.buyRequest.weapon = id;
     SendReliableAction(act);
 }
 
@@ -316,6 +434,7 @@ void ClientSession::ApplyToGame(CS2DGame& game, IAudioSink* audio, double nowSec
     InterpolatedWorld sampled;
     if (interpolator_.Sample(nowSec, sim.GetLocalActorId(), sampled)) {
         const auto& latest = sampled.latest;
+        coachOrder_ = latest.coachOrder;
         const bool newRound = (latest.roundNumber != prevRoundNumber);
         const bool hasNewSnapshot = (latest.serverTick != lastReconciledServerTick_);
         if (newRound) {
@@ -331,8 +450,9 @@ void ClientSession::ApplyToGame(CS2DGame& game, IAudioSink* audio, double nowSec
             latest.bombPlanted, latest.bombDropped, latest.bombIntel,
             latest.bombCarrierId, latest.activeDefuserId,
             latest.bombTimer, latest.bombX, latest.bombY,
-            latest.defuseProgress, latest.defuseRemaining, latest.plantProgress);
+            latest.defuseProgress, latest.defuseRemaining, latest.plantProgress, latest.matchOver);
 
+        const Protocol::ActorNetState* localNetActor = nullptr;
         for (const auto& netActor : sampled.actors) {
             if (netActor.id < 0) continue;
             while (actors.size() <= static_cast<std::size_t>(netActor.id)) {
@@ -344,6 +464,7 @@ void ClientSession::ApplyToGame(CS2DGame& game, IAudioSink* audio, double nowSec
             const bool isLocal = (netActor.id == sim.GetLocalActorId());
             const int prevArmor = dst.armor;
             dst.id = netActor.id;
+            dst.netVisible = isLocal || netActor.visible;
             if (!netActor.active) {
                 dst.controller = ControllerKind::Empty;
             } else if (netActor.isHuman) {
@@ -445,106 +566,145 @@ void ClientSession::ApplyToGame(CS2DGame& game, IAudioSink* audio, double nowSec
                 dst.vx = netActor.vx;
                 dst.vy = netActor.vy;
             } else {
-                const float authX = netActor.x;
-                const float authY = netActor.y;
-                const float authVx = netActor.vx;
-                const float authVy = netActor.vy;
-                const bool freezeReset = !netActor.alive || !hasPredictedLocalPos_ ||
-                                         localJustSpawnedOrRespawned ||
-                                         (sim.GetMatchMode() != MatchMode::DeathMatch &&
-                                          static_cast<RoundPhase>(latest.roundPhase) != RoundPhase::Live);
-                if (freezeReset) {
-                    dst.x = authX;
-                    dst.y = authY;
-                    dst.vx = authVx;
-                    dst.vy = authVy;
-                    predLocalX_ = authX;
-                    predLocalY_ = authY;
-                    predLocalVx_ = authVx;
-                    predLocalVy_ = authVy;
-                    hasPredictedLocalPos_ = true;
-                    unackedInputs_.clear();
-                    if (hasNewSnapshot) {
-                        lastReconciledServerTick_ = latest.serverTick;
-                    }
-                } else if (hasNewSnapshot) {
-                    // 先把上帧预测推到本帧时刻 T
-                    float prevAdvX = predLocalX_;
-                    float prevAdvY = predLocalY_;
-                    if (localInput && dt > 0.0f) {
-                        dst.x = predLocalX_;
-                        dst.y = predLocalY_;
-                        dst.vx = predLocalVx_;
-                        dst.vy = predLocalVy_;
-                        sim.PredictLocalMovement(dt, localInput->moveUp, localInput->moveLeft,
-                                                 localInput->moveDown, localInput->moveRight,
-                                                 localInput->stealth);
-                        prevAdvX = dst.x;
-                        prevAdvY = dst.y;
-                    }
+                localNetActor = &netActor;
+            }
+        }
 
-                    while (!unackedInputs_.empty() &&
-                           unackedInputs_.front().seq <= latest.lastAckInputSeq) {
-                        unackedInputs_.pop_front();
-                    }
-
-                    // 从权威快照位置按序重演尚未被确认的输入得到 T 时刻权威预测目标
-                    dst.x = authX;
-                    dst.y = authY;
-                    dst.vx = authVx;
-                    dst.vy = authVy;
-                    constexpr std::uint16_t kMaskW = static_cast<std::uint16_t>(InputButton::MoveUp);
-                    constexpr std::uint16_t kMaskA = static_cast<std::uint16_t>(InputButton::MoveLeft);
-                    constexpr std::uint16_t kMaskS = static_cast<std::uint16_t>(InputButton::MoveDown);
-                    constexpr std::uint16_t kMaskD = static_cast<std::uint16_t>(InputButton::MoveRight);
-                    constexpr std::uint16_t kMaskShift = static_cast<std::uint16_t>(InputButton::Stealth);
-                    for (const auto& item : unackedInputs_) {
-                        sim.PredictLocalMovement(
-                            item.dt,
-                            (item.cmd.buttons & kMaskW) != 0,
-                            (item.cmd.buttons & kMaskA) != 0,
-                            (item.cmd.buttons & kMaskS) != 0,
-                            (item.cmd.buttons & kMaskD) != 0,
-                            (item.cmd.buttons & kMaskShift) != 0);
-                    }
-                    const float recX = dst.x;
-                    const float recY = dst.y;
-                    const float recVx = dst.vx;
-                    const float recVy = dst.vy;
-                    const float err = std::hypot(recX - prevAdvX, recY - prevAdvY);
-                    if (!(localInput && dt > 0.0f) || err > 80.0f) {
-                        predLocalX_ = recX;
-                        predLocalY_ = recY;
-                    } else if (err > 1.0f) {
-                        predLocalX_ = prevAdvX + (recX - prevAdvX) * 0.35f;
-                        predLocalY_ = prevAdvY + (recY - prevAdvY) * 0.35f;
-                    } else {
-                        predLocalX_ = prevAdvX;
-                        predLocalY_ = prevAdvY;
-                    }
-                    predLocalVx_ = recVx;
-                    predLocalVy_ = recVy;
-                    dst.x = predLocalX_;
-                    dst.y = predLocalY_;
-                    dst.vx = predLocalVx_;
-                    dst.vy = predLocalVy_;
+        // 先让所有队友/可见敌人落位，再进行本地 60Hz 移动预测、权威重演和平滑视觉误差收敛（PIX-51）
+        if (localNetActor && localNetActor->id >= 0 &&
+            static_cast<std::size_t>(localNetActor->id) < actors.size()) {
+            auto& dst = actors[static_cast<std::size_t>(localNetActor->id)];
+            const float authX = localNetActor->x;
+            const float authY = localNetActor->y;
+            const float authVx = localNetActor->vx;
+            const float authVy = localNetActor->vy;
+            const bool freezeReset = !localNetActor->alive || !hasPredictedLocalPos_ ||
+                                     localJustSpawnedOrRespawned ||
+                                     (sim.GetMatchMode() != MatchMode::DeathMatch &&
+                                      static_cast<RoundPhase>(latest.roundPhase) != RoundPhase::Live);
+            if (freezeReset) {
+                predLocalX_ = authX;
+                predLocalY_ = authY;
+                predLocalVx_ = authVx;
+                predLocalVy_ = authVy;
+                visualErrorX_ = 0.0f;
+                visualErrorY_ = 0.0f;
+                hasPredictedLocalPos_ = true;
+                unackedInputs_.clear();
+                if (hasNewSnapshot) {
                     lastReconciledServerTick_ = latest.serverTick;
-                } else {
+                }
+            } else if (hasNewSnapshot) {
+                float expectedVisX = predLocalX_ + visualErrorX_;
+                float expectedVisY = predLocalY_ + visualErrorY_;
+                if (localInput && dt > 0.0f) {
                     dst.x = predLocalX_;
                     dst.y = predLocalY_;
                     dst.vx = predLocalVx_;
                     dst.vy = predLocalVy_;
-                    if (localInput && dt > 0.0f) {
-                        sim.PredictLocalMovement(dt, localInput->moveUp, localInput->moveLeft,
-                                                 localInput->moveDown, localInput->moveRight,
-                                                 localInput->stealth);
-                        predLocalX_ = dst.x;
-                        predLocalY_ = dst.y;
-                        predLocalVx_ = dst.vx;
-                        predLocalVy_ = dst.vy;
+                    sim.PredictLocalMovement(dt, localInput->moveUp, localInput->moveLeft,
+                                             localInput->moveDown, localInput->moveRight,
+                                             localInput->stealth);
+                    expectedVisX = dst.x + visualErrorX_;
+                    expectedVisY = dst.y + visualErrorY_;
+                }
+
+                while (!unackedInputs_.empty() &&
+                       unackedInputs_.front().seq <= latest.lastAckInputSeq) {
+                    unackedInputs_.pop_front();
+                }
+
+                // 从权威快照位置按序重演尚未确认的所有本地输入
+                dst.x = authX;
+                dst.y = authY;
+                dst.vx = authVx;
+                dst.vy = authVy;
+                constexpr std::uint16_t kMaskW = static_cast<std::uint16_t>(InputButton::MoveUp);
+                constexpr std::uint16_t kMaskA = static_cast<std::uint16_t>(InputButton::MoveLeft);
+                constexpr std::uint16_t kMaskS = static_cast<std::uint16_t>(InputButton::MoveDown);
+                constexpr std::uint16_t kMaskD = static_cast<std::uint16_t>(InputButton::MoveRight);
+                constexpr std::uint16_t kMaskShift = static_cast<std::uint16_t>(InputButton::Stealth);
+                for (const auto& item : unackedInputs_) {
+                    sim.PredictLocalMovement(
+                        item.dt,
+                        (item.cmd.buttons & kMaskW) != 0,
+                        (item.cmd.buttons & kMaskA) != 0,
+                        (item.cmd.buttons & kMaskS) != 0,
+                        (item.cmd.buttons & kMaskD) != 0,
+                        (item.cmd.buttons & kMaskShift) != 0);
+                }
+                predLocalX_ = dst.x;
+                predLocalY_ = dst.y;
+                predLocalVx_ = dst.vx;
+                predLocalVy_ = dst.vy;
+
+                const float diffX = expectedVisX - predLocalX_;
+                const float diffY = expectedVisY - predLocalY_;
+                const float err = std::hypot(diffX, diffY);
+                if (err > 0.5f && localInput && dt > 0.0f) {
+                    ++reconcileCount_;
+                    lastCorrectionPx_ = err;
+                }
+                if (!(localInput && dt > 0.0f) || err > 80.0f) {
+                    if (err > 80.0f) {
+                        ++reconcileCount_;
+                        lastCorrectionPx_ = err;
+                    }
+                    visualErrorX_ = 0.0f;
+                    visualErrorY_ = 0.0f;
+                } else if (err > 0.25f) {
+                    visualErrorX_ = diffX;
+                    visualErrorY_ = diffY;
+                } else {
+                    visualErrorX_ = 0.0f;
+                    visualErrorY_ = 0.0f;
+                }
+                lastReconciledServerTick_ = latest.serverTick;
+            } else {
+                dst.x = predLocalX_;
+                dst.y = predLocalY_;
+                dst.vx = predLocalVx_;
+                dst.vy = predLocalVy_;
+                if (localInput && dt > 0.0f) {
+                    sim.PredictLocalMovement(dt, localInput->moveUp, localInput->moveLeft,
+                                             localInput->moveDown, localInput->moveRight,
+                                             localInput->stealth);
+                    predLocalX_ = dst.x;
+                    predLocalY_ = dst.y;
+                    predLocalVx_ = dst.vx;
+                    predLocalVy_ = dst.vy;
+                }
+            }
+
+            if (dt > 0.0f) {
+                const float decay = std::exp(-18.0f * dt);
+                visualErrorX_ *= decay;
+                visualErrorY_ *= decay;
+                if (std::abs(visualErrorX_) < 0.05f) visualErrorX_ = 0.0f;
+                if (std::abs(visualErrorY_) < 0.05f) visualErrorY_ = 0.0f;
+            }
+            dst.x = predLocalX_ + visualErrorX_;
+            dst.y = predLocalY_ + visualErrorY_;
+            dst.vx = predLocalVx_;
+            dst.vy = predLocalVy_;
+        }
+
+        // 仅依据服务端通过防透视校验下发的可见敌人更新客户端雷达接触点
+        if (sim.GetMatchMode() != MatchMode::DeathMatch) {
+            const Team localTeam = sim.LocalActor().team;
+            std::vector<std::pair<ActorId, Vec2>> visibleEnemies;
+            if (localTeam == Team::T || localTeam == Team::CT) {
+                for (const auto& netActor : sampled.actors) {
+                    if (netActor.id == sim.GetLocalActorId() || !netActor.visible ||
+                        !netActor.active || !netActor.alive) {
+                        continue;
+                    }
+                    if (netActor.team != localTeam) {
+                        visibleEnemies.emplace_back(netActor.id, Vec2{netActor.x, netActor.y});
                     }
                 }
             }
+            sim.UpdateNetworkRadarContacts(dt, localTeam, visibleEnemies);
         }
 
         // 动态投掷物（插值）、烟雾、火区、掉落物、诱饵弹
@@ -652,6 +812,8 @@ void ClientSession::ApplyToGame(CS2DGame& game, IAudioSink* audio, double nowSec
 
     // 若收到 KillFeed / 爆炸 / 射击 / 购买 / 回合事件，更新表现镜像与音效
     for (const auto& ev : pendingEvents_) {
+        if (ev.type == SimEventType::BombEvent && ev.bombKind == BombEventKind::Exploded)
+            sim.PushBombBlastFx(ev.x,ev.y);
         if (ev.type == SimEventType::GrenadeEvent &&
             ev.grenadeKind == GrenadeEventKind::ExplodeHE) {
             sim.PushNetworkBlastFx(ev.x, ev.y, ev.flagA);
@@ -664,7 +826,10 @@ void ClientSession::ApplyToGame(CS2DGame& game, IAudioSink* audio, double nowSec
              ev.roundKind == RoundEventKind::MatchReset)) {
             sim.ClearNetworkRoundFx();
         }
-        if (ev.type == SimEventType::BuyResult &&
+        if (ev.type == SimEventType::BuyResult && ev.flagB && ev.actorId == sim.GetLocalActorId()) {
+            buyAndDropResult_ = ev.buyResult;
+        }
+        if (ev.type == SimEventType::BuyResult && !ev.flagB &&
             ev.buyResult.code == Presentation::BuyCode::Ok) {
             if (ev.flagD && ev.amount == static_cast<float>(sim.GetRoundNumber())) {
                 const auto weapon = ev.buyRequest.weapon;

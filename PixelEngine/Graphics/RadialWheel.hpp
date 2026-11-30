@@ -112,6 +112,7 @@ struct Action {
     int  sector = -1;
     int  hoveredSector = -1;
     bool hoveredCenter = false;
+    bool mouseSelection = false;
 };
 
 struct WheelState {
@@ -254,6 +255,7 @@ struct WheelState {
                         } else {
                             out.type = Action::Type::SelectItem;
                             out.sector = pressedSector;
+                            out.mouseSelection = true;
                         }
                     }
                 }

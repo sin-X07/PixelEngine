@@ -57,6 +57,7 @@ public:
     }
     void StopObjectiveAudio(IAudioSink* audio = nullptr) {
         view_.StopObjectiveAudio(audio);
+        view_.StopActionAudio(audio);
     }
     static SoundEffect ReloadSoundFor(WeaponId id) {
         return CS2DClientView::ReloadSoundFor(id);
@@ -200,6 +201,12 @@ public:
     float ScopeCrosshairThickness() const { return view_.ScopeCrosshairThickness(); }
     bool  ScopeCrosshairDynamic()   const { return view_.ScopeCrosshairDynamic(); }
 
+    bool TakeOverSpectatedBot() {
+        const Player* bot = GetSpectatedPlayer();
+        if (!bot || !TakeOverBot(bot->id)) return false;
+        view_.OnLocalActorSpawned(*this);
+        return true;
+    }
     bool         IsSpectating() const { return view_.IsSpectating(*this); }
     SpectateMode GetSpectateMode() const { return view_.GetSpectateMode(); }
     ActorId      GetSpectateTarget() const { return view_.GetSpectateTarget(); }

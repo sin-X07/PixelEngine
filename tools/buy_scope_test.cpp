@@ -1,3 +1,4 @@
+#include "../PixelEngine/CS2D/MapCatalog.hpp"
 // 合并契约 v1 的玩法侧回归测试（无窗口 / 无渲染器，纯逻辑）
 //
 // 覆盖：
@@ -1885,22 +1886,36 @@ static void TestResolutionMigration() {
     PathUtils::SetBaseDir(previousBase);
 }
 
+static void TestDeathmatchMapRotation() {
+    for (const auto& map : kMapCatalog) {
+        CS2DGame game;
+        game.SetMatchMode(MatchMode::DeathMatch);
+        check(game.LoadMap(PathUtils::ResolveAppPath(map.tmj), nullptr, true) &&
+              game.IsDeathMatch() && game.GetPlayer().alive && game.GetBotCount() > 0 &&
+              !game.IsBombPlanted(), map.id);
+    }
+}
+
 static void TestHdMapNavigation() {
-    for (const char* name : {"dust_2", "mirage", "ancient_ruins", "office"}) {
+    for (const char* name : {"dust_2", "mirage", "ancient_ruins"}) {
         CS2DMapData data;
         const std::string path = std::string("assets/cs2d/maps/") + name + ".tmj";
         check(TMJParser::Parse(path, data), "HD collision map parses");
-        bool aligned = true;
-        for (const auto& layer : data.objectLayers) {
-            if (layer.name != "Collisions") continue;
-            for (const auto& rect : layer.objects) {
-                aligned &= std::fmod(rect.x, data.tileWidth) == 0 && std::fmod(rect.width, data.tileWidth) == 0 &&
-                           std::fmod(rect.y, data.tileHeight) == 0 && std::fmod(rect.height, data.tileHeight) == 0;
-            }
-        }
-        check(aligned, "HD collision rectangles align with the runtime grid");
         CS2DWorld world;
         check(world.Build(data), "HD collision world builds");
+        bool represented=true;
+        int checked=0;
+        for (const auto& layer : data.objectLayers) {
+            if (layer.name!="Collisions") continue;
+            for (const auto& rect : layer.objects) {
+                if (rect.width<=0 || rect.height<=0) continue;
+                const float x=rect.x+rect.width*.5f, y=rect.y+rect.height*.5f;
+                if (x<0 || y<0 || x>=world.GetMapPixelW() || y>=world.GetMapPixelH()) continue;
+                ++checked;
+                represented &= world.CheckRectCollision(x-.05f,y-.05f,.1f,.1f);
+            }
+        }
+        check(checked>0 && represented,"authored wall centers are solid including fractional tile rectangles");
         check(world.GetMapData() != &data, "world owns its parsed map metadata across later renderer bindings");
         PathFinder navigation;
         navigation.Build(world, Tuning::PathAgentRadius);
@@ -1994,6 +2009,70 @@ static void TestHdMapNavigation() {
 }
 
 struct CS2DGameTestAccess {
+    static void TestOfflineCombatChanges() {
+        CS2DGame game;
+        game.SetMatchMode(MatchMode::BombDefusal);
+        if (!game.LoadMap(MapPath(),nullptr,true)) { check(false,"offline combat fixture loads"); return; }
+        const auto home=game.GetLocalActorId();
+        auto& me=game.LocalActor();
+        me.alive=false;
+        auto& a=game.actors_[1];
+        auto& b=game.actors_[2];
+        a.team=b.team=me.team;
+        a.alive=b.alive=true;
+        const int initialMoney=a.money, initialKills=a.kills;
+        check(game.TakeOverBot(a.id) && game.LocalActor().money==initialMoney,
+              "offline takeover retains the observed actor inventory and money");
+        ++a.kills; ++a.deaths; a.alive=false;
+        check(game.TakeOverBot(b.id) && a.IsBot() && game.HomeActorId()==home,
+              "a second takeover releases the previous BOT and retains the original seat");
+        ++b.kills;
+        game.FinishTakeover();
+        check(game.GetLocalActorId()==home && a.kills==initialKills+1 && b.IsBot() &&
+              game.TakeoverScore()==std::make_pair(2,1),"round restores the home seat and separates takeover contributions");
+        game.SetMatchMode(MatchMode::DeathMatch);
+        check(!game.TakeOverBot(b.id),"deathmatch rejects takeover");
+        game.SetMatchMode(MatchMode::BombDefusal);
+        me.alive=true; me.armor=100; me.health=100;
+        game.bombPlanted_=true; game.bombX_=me.x; game.bombY_=me.y;
+        check(game.PredictedBombHealth(me)==0,"blast preview marks the origin lethal through armor");
+        const float startX=me.x;
+        me.x+=Tuning::BombBlastRadius+1.f;
+        check(game.PredictedBombHealth(me)==100,"blast preview preserves distant health");
+        me.x=startX;
+        game.CS2DSimulation::DetonateBomb();
+        game.CS2DSimulation::UpdateObjective(.05f);
+        check(!me.alive,"the wave reaches the origin before resolving the round");
+        const auto rounded=ActorCollision::RoundedWall(0,0,16,16,15);
+        check(!ActorCollision::Overlaps(rounded,ActorCollision::Rectangle(.05f,.05f,.2f,.2f)) &&
+            ActorCollision::Overlaps(rounded,ActorCollision::Rectangle(7.f,.05f,.2f,.2f)),
+            "rounded exterior vertex retains the solid wall face");
+        for (float angle : {-.9f,.2f,1.5f,2.9f}) {
+            CS2DGame::Player actor;
+            actor.SetSlotWeapon(0,WeaponId::AK47); actor.weaponSlot=0; actor.aimAngle=angle;
+            actor.ApplyWeaponRecoil(0);
+            const auto dir=actor.EffectiveAimVector();
+            check(std::abs(std::hypot(dir.x,dir.y)-1)<.0001f && dir.y<std::sin(angle),
+                  "weapon recoil keeps the cursor radius while rotating up");
+        }
+        const auto dir=std::filesystem::path("build-evidence") / std::filesystem::u8path("历史记录测试");
+        std::filesystem::create_directories(dir);
+        const auto path=dir/("history-"+std::to_string(SDL_GetPerformanceCounter())+".txt");
+#ifdef _WIN32
+        auto* legacy=_wfopen(path.c_str(),L"wb");
+#else
+        auto* legacy=std::fopen(path.c_str(),"wb");
+#endif
+        if (legacy) { std::fputs("time|bomb|mirage|0|1|lose|0|1|1|60\n",legacy); std::fclose(legacy); }
+        MatchRecord record; record.mapId="mirage"; record.takeoverKills=2;
+        record.players.push_back({"玩家| ,",2,4,2,1800,true,true});
+        MatchHistory::Append(path.u8string(),record);
+        const auto records=MatchHistory::Load(path.u8string());
+        check(records.size()==2 && records[0].players.empty() && records[1].players.size()==1 &&
+              records[1].players[0].name==record.players[0].name && records[1].takeoverKills==2,
+              "history round trips arbitrary UTF-8 names alongside older records");
+        std::filesystem::remove(path);
+    }
     static void ClearBots(CS2DGame& g) { g.actors_.resize(1); g.EnsureBotAi(); }
     static void ResizeBots(CS2DGame& g, size_t n) { g.actors_.resize(1 + n); g.EnsureBotAi(); }
     static CS2DGame::Player& AddBot(CS2DGame& g, CS2DGame::Player p) {
@@ -2114,7 +2193,7 @@ struct CS2DGameTestAccess {
         check(channel==3 && midVolume>0,"experience BOT defuse remains audible beyond 200 world units");
         audio.UpdateTrackedSoundAt(channel,SoundEffect::BOMB_DEFUSING,300,0,300,0);
         check(Mix_Volume(channel,-1)>midVolume,"experience moving listener refreshes an active process sound");
-        audio.UpdateTrackedSoundAt(channel,SoundEffect::BOMB_DEFUSING,600,0,0,0);
+        audio.UpdateTrackedSoundAt(channel, SoundEffect::BOMB_DEFUSING, Tuning::DefuseHearRadius, 0, 0, 0);
         check(Mix_Volume(channel,-1)==0,"experience defuse audio reaches zero at the configured hearing radius");
         const ActorId bot0Id = game.ActorIdOf(Bot(game, 0));
         game.view_.defuseChannels_[bot0Id]=channel;
@@ -2654,7 +2733,7 @@ struct CS2DGameTestAccess {
         player.prevMouseDown = false;
         game.Update(.05f, true, player.x + 100, player.y, false,false,false,false,false,false,false,nullptr);
         check(player.ammo == 4, "PIX35 decided Live permits shooting through normal Update entry");
-        for (int i=0;i<8;++i) game.teams_.AddScore(Team::CT);
+        for (int i = 0; i < game.GetScoreToWin(); ++i) game.teams_.AddScore(Team::CT);
         const int roundNumber = game.GetRoundNumber();
         game.UpdateRoundFlow(10, nullptr);
         check(game.GetRoundNumber() == roundNumber && game.IsRoundDecided() && game.GetMatchOverTimer() >= 10,
@@ -3226,6 +3305,8 @@ struct CS2DGameTestAccess {
         for (size_t i=1;i<game.actors_.size();++i) game.actors_[i].alive=false;
         game.bombTimer_=.01f;
         StepObjective(game, .1f, true, nullptr);
+        check(!game.bombPlanted_ && game.bombWaveAge_ >= 0, "round2 deadline starts the blast wave immediately");
+        StepObjective(game,.4f,false,nullptr);
         check(!game.bombPlanted_ && game.round_.LastWinner()==Team::T, "round2 fuse deadline prevents late defuse");
         setup();
         game.actors_[0].hasDefuseKit = true;
@@ -4116,6 +4197,277 @@ struct CS2DGameTestAccess {
         check(destinations.size() >= 4, "Save spacing fixture exercises at least four CT BOTs");
     }
 
+    static void TestApprovedMatchRules() {
+        TeamManager earlyWin;
+        for (int round = 0; round < 13; ++round) earlyWin.FinishRound(Team::T);
+        check(earlyWin.MatchOver() && earlyWin.MatchWinner() == Team::T,
+              "Thirteen points win without exhausting the round limit");
+
+        TeamManager lastRoundWin;
+        for (int round = 0; round < 11; ++round) {
+            lastRoundWin.FinishRound(Team::T);
+            lastRoundWin.FinishRound(Team::CT);
+        }
+        lastRoundWin.FinishRound(Team::T);
+        lastRoundWin.FinishRound(Team::T);
+        check(lastRoundWin.MatchOver() && lastRoundWin.MatchWinner() == Team::T &&
+              lastRoundWin.CompletedRounds() == 24, "A 13-11 result ends on the last regulation round");
+
+        TeamManager noPointRounds;
+        for (int round = 0; round < 22; ++round) noPointRounds.FinishRound(Team::None);
+        noPointRounds.FinishRound(Team::CT);
+        noPointRounds.FinishRound(Team::None);
+        check(noPointRounds.MatchOver() && noPointRounds.MatchWinner() == Team::CT,
+              "Scoreless elimination rounds count toward the 24-round limit");
+
+        CS2DGame game;
+        game.SetMatchMode(MatchMode::BombDefusal);
+        game.SetRngSeed(82);
+        if (!game.LoadMap(MapPath(), nullptr, true)) { check(false, "MR12 map loads"); return; }
+        auto& local = game.actors_.front();
+        const Team startingSide = local.team;
+        local.kills = 5;
+        local.deaths = 2;
+        auto finish = [&](Team winner, bool advance) {
+            game.round_.Update(game.round_.Config().freezeTime);
+            game.round_.Update(game.round_.Config().buyTime);
+            game.ApplyRoundResult(winner);
+            game.round_.EndRound(winner);
+            if (advance) game.UpdateRoundFlow(game.round_.Config().endTime + 0.02f);
+        };
+        for (int round = 0; round < 12; ++round) {
+            if (round == 11) {
+                game.bombPlanted_ = true;
+                local.armor = 100;
+                local.helmet = true;
+                local.money = 10000;
+                local.SetSlotWeapon(0, WeaponId::AK47);
+            }
+            finish(round < 8 ? startingSide : TeamManager::Opponent(startingSide), true);
+        }
+        check(game.GetRoundNumber() == 13 && game.IsPistolRound() &&
+              local.team == TeamManager::Opponent(startingSide),
+              "Round 13 swaps the original player's side exactly once");
+        check(game.teams_.Score(local.team) == 8 && local.money == 800 &&
+              local.kills == 5 && local.deaths == 2 && local.armor == 0 &&
+              local.weapons[0] == WeaponId::None && local.weapons[1] == game.LoadoutForTeam(local.team).starting,
+              "Halftime preserves score and stats and gives the new side its pistol start");
+        check(!game.bombPlanted_ && game.GetCoachPlan(Team::CT).intent == PlanIntent::Default,
+              "The second-half opening reads reset objective and intel");
+        for (int round = 0; round < 12; ++round)
+            finish(round < 4 ? local.team : startingSide, round != 11);
+        check(game.IsMatchOver() && game.GetMatchWinner() == Team::None &&
+              game.GetScoreT() == 12 && game.GetScoreCT() == 12 && game.GetRoundNumber() == 24,
+              "A 12-12 result ends the match in round 24");
+    }
+
+    static void TestApprovedInventoryActions() {
+        CS2DGame game;
+        game.SetMatchMode(MatchMode::BombDefusal);
+        if (!game.LoadMap(MapPath(), nullptr, true)) { check(false, "Inventory map loads"); return; }
+        auto& local = game.actors_.front();
+        local.grenadeCount = 3;
+        local.grenades[0] = WeaponId::GrenadeFlash;
+        local.grenades[1] = WeaponId::GrenadeSmoke;
+        local.grenades[2] = WeaponId::GrenadeFlash;
+        local.SyncActiveGrenade();
+        game.SwitchWeaponSlotFor(local.id, 3);
+        check(local.grenadeSlot == 0, "Grenade cycle starts on first flash");
+        game.SwitchWeaponSlotFor(local.id, 3);
+        check(local.grenadeSlot == 2, "Interleaved purchase still cycles to second flash next");
+        game.CycleWeaponFor(local.id, 1);
+        check(local.grenadeSlot == 1, "Wheel goes from second flash to smoke");
+        game.CycleWeaponFor(local.id, -1);
+        check(local.grenadeSlot == 2, "Reverse wheel returns to second flash");
+        game.SelectGrenadeFor(local.id, WeaponId::GrenadeFlash);
+        check(local.grenadeSlot == 2, "Type shortcut keeps the selected flash copy");
+        local.ConsumeActiveGrenade();
+        game.SelectGrenadeFor(local.id, WeaponId::GrenadeFlash);
+        check(local.grenadeCount == 2 && local.grenadeSlot == 0,
+              "Type shortcut selects the remaining flash after consuming its twin");
+
+        const auto weapon = local.team == Team::CT ? WeaponId::M4A4 : WeaponId::AK47;
+        local.grenadeCount = 0;
+        local.SyncActiveGrenade();
+        local.SetSlotWeapon(0, weapon);
+        local.weaponSlot = 0;
+        local.LoadAmmoFromSlot();
+        local.ammo -= 3;
+        local.money = 9000;
+        const int ammo = local.ammo;
+        const size_t initialDrops = game.GetDrops().size();
+        const auto sent = game.ExecutePurchaseFor(local.id, WeaponReq(weapon), true);
+        check(sent.code == Presentation::BuyCode::Ok &&
+              game.GetDrops().size() == initialDrops + 1 &&
+              game.GetDrops().back().id == weapon &&
+              game.GetDrops().back().magAmmo == WeaponDB::Get(weapon).magazine &&
+              local.weaponSlot == 0 && local.weapons[0] == weapon && local.ammo == ammo &&
+              local.money == 9000 - WeaponDB::Get(weapon).price,
+              "Buy-and-drop deducts once and leaves the buyer's equipped copy intact");
+        const int moneyAfter = local.money;
+        check(game.ExecutePurchaseFor(local.id, ArmorReq(2), true).code == Presentation::BuyCode::InvalidItem &&
+              local.money == moneyAfter && game.GetDrops().size() == initialDrops + 1,
+              "Armor buy-and-drop has no money or inventory effects");
+    }
+
+    static void TestApprovedCoachAndBotBehavior() {
+        for (const char side : {'A', 'B'}) {
+            CS2DGame game;
+            game.SetMatchMode(MatchMode::BombDefusal);
+            game.SetRngSeed(62);
+            if (!game.LoadMap(MapPath(), nullptr, true)) { check(false, "Rotation map loads"); return; }
+            game.round_.Update(game.round_.Config().freezeTime);
+            game.round_.Update(game.round_.Config().buyTime);
+            game.clockSec_ = 20.0f;
+            const auto& sites = game.world_->GetBombSites();
+            const auto site = [&](char name) -> const CS2DWorld::BombSiteDef& {
+                return *std::find_if(sites.begin(), sites.end(), [&](const auto& s) { return s.name.front() == name; });
+            };
+            const char other = side == 'A' ? 'B' : 'A';
+            auto place = [&](CS2DSimulation::Player& bot, char zone) {
+                bot.x = site(zone).cx;
+                bot.y = site(zone).cy;
+                bot.flashTimer = 5.0f; // isolate shared contacts from the bot's own view
+                auto& ai = game.AiAt(bot.id);
+                ai.goalArea = game.AreaHint(zone == 'A' ? "A_Site" : "B_Site");
+            };
+            int reports = 0;
+            int defenders = 0;
+            for (auto& actor : game.actors_) {
+                if (actor.team == Team::T && reports < 3) {
+                    game.ReportContact(Team::CT, actor.id, site(side).cx, site(side).cy);
+                    ++reports;
+                }
+                if (actor.team == Team::CT && actor.IsBot()) {
+                    place(actor, defenders++ < 2 ? other : side);
+                }
+            }
+            game.CoachTryRotate(Team::CT);
+            check(game.CoachFor(Team::CT).plan.intent == PlanIntent::Default,
+                  "A single pressure evaluation leaves defensive posts in place");
+            game.CoachTryRotate(Team::CT);
+            int moved = 0;
+            for (const auto& actor : game.actors_) {
+                if (actor.team == Team::CT && actor.IsBot() &&
+                    game.AiAt(actor.id).tacticalMoveUntil > game.clockSec_) ++moved;
+            }
+            check(moved == 1 && game.GetCoachPlan(Team::CT).target == std::string(1, side),
+                  "Three enemies trigger support and leave one weak-side defender on either site");
+
+            auto& attack = game.CoachFor(Team::T);
+            attack.plan.intent = side == 'A' ? PlanIntent::RushA : PlanIntent::RushB;
+            attack.plan.target.assign(1, side);
+            game.bombCarrier_ = kInvalidActorId;
+            for (auto& actor : game.actors_) {
+                if (actor.team == Team::T && actor.IsBot()) {
+                    actor.flashTimer = 5.0f;
+                    if (game.bombCarrier_ == kInvalidActorId) game.bombCarrier_ = actor.id;
+                }
+                if (actor.team == Team::CT) game.ReportContact(Team::T, actor.id, site(side).cx, site(side).cy);
+            }
+            game.CoachTryRotate(Team::T);
+            game.CoachTryRotate(Team::T);
+            check(attack.plan.intent == (other == 'A' ? PlanIntent::RotateA : PlanIntent::RotateB) &&
+                  game.AiAt(game.bombCarrier_).tacticalMoveUntil > game.clockSec_,
+                  "A live rush rotates the rear squad and its bot carrier away from heavy defense");
+        }
+
+        CS2DGame game;
+        game.SetMatchMode(MatchMode::BombDefusal);
+        if (!game.LoadMap(MapPath(), nullptr, true)) { check(false, "BOT behavior map loads"); return; }
+        auto& bot = game.actors_[1];
+        auto& victim = game.actors_[0];
+        auto& ai = game.AiAt(bot.id);
+        game.ReportContact(bot.team, victim.id, victim.x, victim.y);
+        HeardSound footstep{};
+        footstep.type = SoundEventType::Footstep;
+        footstep.sourceId = victim.id;
+        footstep.hostile = true;
+        ai.heard.push_back(footstep);
+        ai.alertSource = victim.id;
+        ai.alertTimer = 2.5f;
+        game.CS2DSimulation::OnCombatantKilled(victim, &bot, bot.CurrentWeapon().id);
+        check(!game.FindNearestContact(bot.team, bot.x, bot.y) && ai.alertTimer == 0.0f &&
+              !game.NewestHeard(bot.id, SoundEventType::Footstep, 3.0f),
+              "A confirmed kill clears stale aim and footstep pursuit of the victim");
+        ai.goalArea.clear();
+        ai.lookAngle = bot.aimAngle;
+        game.UpdateBotWatch(bot, ai, 2.0f);
+        const float watched = bot.aimAngle;
+        for (int i = 0; i < 60; ++i) {
+            game.clockSec_ += 0.02f;
+            game.UpdateBotWatch(bot, ai, 0.02f);
+        }
+        check(std::abs(bot.aimAngle - watched) < 0.001f, "A single watch direction remains stable");
+
+        CS2DMapData empty;
+        empty.mapWidth = empty.mapHeight = 40;
+        empty.tileWidth = empty.tileHeight = 32;
+        game.GetWorld().Build(empty);
+        game.Visibility().SetWorld(&game.GetWorld());
+        game.pathFinder_.Build(game.GetWorld());
+        for (auto& actor : game.actors_) actor.alive = false;
+        bot.alive = true;
+        bot.x = 450.0f;
+        bot.y = 450.0f;
+        game.bombCarrier_ = kInvalidActorId;
+        game.SetBotGoal(bot.id, 600, 450, CS2DSimulation::BotRuntime::GoalSource::Coach, true);
+        const float killPosition = bot.x;
+        game.clockSec_ += 0.02f;
+        game.UpdateBOTs(0.02f);
+        check(bot.x > killPosition, "A bot with a clear objective moves on the next decision after a kill");
+
+        ai.goalArea = "TestEntrances";
+        ai.lookAngle = 0.0f;
+        ai.scanBaseValid = false;
+        game.tactics_.looks[ai.goalArea] = {0.0f, 1.6f};
+        game.UpdateBotWatch(bot, ai, 1.0f);
+        const float firstDirection = ai.scanBase;
+        const float firstCheckAt = ai.watchUntil;
+        game.clockSec_ = firstCheckAt + 0.01f;
+        game.UpdateBotWatch(bot, ai, 1.0f);
+        check(std::abs(ai.scanBase - firstDirection) > 1.0f && ai.watchUntil > firstCheckAt,
+              "Multiple entrances are checked at discrete intervals");
+
+        for (auto& actor : game.actors_) actor.alive = false;
+        bot.alive = true;
+        victim.alive = true;
+        victim.x = bot.x + 80;
+        victim.y = bot.y;
+        bot.aimAngle = 0.0f;
+        ai.hadTarget = true;
+        ai.alertTimer = 0.0f;
+        ai.lastHitTimer = 0.0f;
+        game.bombCarrier_ = kInvalidActorId;
+        game.ClearBotGoal(bot.id);
+        bot.SetSlotWeapon(0, WeaponId::AK47);
+        bot.SetSlotWeapon(1, WeaponId::Glock18);
+        bot.weaponSlot = 0;
+        bot.LoadAmmoFromSlot();
+        bot.ammo = 5;
+        bot.reloading = false;
+        bot.shootCooldown = 1.0f;
+        game.clockSec_ += 0.1f;
+        game.UpdateBOTs(0.01f);
+        check(!bot.reloading && bot.weaponSlot == 0, "A bot keeps shooting with rounds left during a close fight");
+        bot.ammo = 0;
+        game.clockSec_ += 0.1f;
+        game.UpdateBOTs(0.01f);
+        check(bot.weaponSlot == 1 && !bot.reloading && bot.ammo > 0,
+              "An empty rifle is switched for a loaded pistol under threat");
+        victim.alive = false;
+        bot.ammo = bot.maxAmmo - 1;
+        ai.lastCombatAt = game.clockSec_ - 3.0f;
+        ai.alertTimer = 0.0f;
+        game.clockSec_ += 0.1f;
+        game.UpdateBOTs(0.01f);
+        check(!bot.reloading, "A nearly full magazine is kept after contact ends");
+        bot.ammo = 2;
+        game.clockSec_ += 0.1f;
+        game.UpdateBOTs(0.01f);
+        check(bot.reloading, "A low magazine is reloaded after an extended quiet period");
+    }
+
     static void TestPix37RotateSchema() {
         CS2DGame game;
         game.SetMatchMode(MatchMode::BombDefusal);
@@ -4144,8 +4496,9 @@ struct CS2DGameTestAccess {
         game.bombCarrier_ = 0;
         game.bombDropped_ = false;
         const auto& site = game.world_->GetBombSites().front();
-        game.intel_.OnEnemySeen(site.cx, site.cy, game.clockSec_);
-        game.intel_.OnEnemySeen(site.cx, site.cy, game.clockSec_);
+        game.actors_[0].team = Team::T;
+        game.IntelFor(Team::T).OnEnemySeen(site.cx, site.cy, game.clockSec_);
+        game.IntelFor(Team::T).OnEnemySeen(site.cx, site.cy, game.clockSec_);
         auto& state = game.CoachFor(Team::T);
         state.plan = {};
         state.plan.valid = true;
@@ -4163,16 +4516,22 @@ struct CS2DGameTestAccess {
         reply(R"({"intent":"rotate_b","target":"B","tempo":"fast","ttl_s":18,"reason":"rotate"})");
         game.PumpCoach();
         check(state.plan.intent == PlanIntent::RotateB && state.plan.source == "llm" &&
-              state.rotateFrom == "A" && state.rotateTo == "B" && game.lastRotateAt_ == game.clockSec_,
+              state.rotateFrom == "A" && state.rotateTo == "B" && state.rotateAt == game.clockSec_,
               "PIX-37 T09 accepts an eligible rotate reply through the coach pipeline");
         game.clockSec_ += 25.0f;
-        state.plan.intent = PlanIntent::Default;
+        state.plan.intent = PlanIntent::RushA;
         state.plan.target = "A";
+        for (const auto& opponent : game.actors_) {
+            if (opponent.team == Team::CT) {
+                game.ReportContact(Team::T, opponent.id, site.cx, site.cy);
+                game.ReportContact(Team::T, opponent.id, site.cx, site.cy);
+                break;
+            }
+        }
         game.CoachTryRotate(Team::T);
-        const auto* rotate = game.tactics_.Slots("T", "RotateB");
-        check(rotate && state.plan.intent == PlanIntent::RotateB && state.plan.source == "rule" &&
-              state.plan.slots[3].area == (*rotate)[3].area && state.plan.slots[3].role == (*rotate)[3].role,
-              "PIX-37 T09 rule rotation uses the map template");
+        game.CoachTryRotate(Team::T);
+        check(state.plan.intent == PlanIntent::RushA,
+              "Repeated reports about one defender do not trigger an attack rotation");
     }
 
     static void TestT35PostPlant() {
@@ -4196,9 +4555,9 @@ struct CS2DGameTestAccess {
                 game.bombPlanted_ = true;
                 game.bombX_ = site.cx;
                 game.bombY_ = site.cy;
-                game.intel_.OnEnemySeen(game.bombX_, game.bombY_, game.clockSec_);
-                game.intel_.OnEnemySeen(game.bombX_, game.bombY_, game.clockSec_);
                 for (Team team : {Team::T, Team::CT}) {
+                    game.IntelFor(team).OnEnemySeen(game.bombX_, game.bombY_, game.clockSec_);
+                    game.IntelFor(team).OnEnemySeen(game.bombX_, game.bombY_, game.clockSec_);
                     auto& state = game.CoachFor(team);
                     state.plan = {};
                     state.hasRuleSnapshot = false;
@@ -6716,6 +7075,45 @@ struct EngineTestAccess {
                       engine.cs2dGame->GetPlayerMoney() == moneyBeforeBuy - WeaponDB::Get(WeaponId::AUG).price,
                       "购买轮盘二级买 AUG 成功且仅扣一次款");
 
+                pressKeyPlay(ImGuiKey_3);
+                const auto* viewport = ImGui::GetMainViewport();
+                const auto center = GameUI::ComputeBuyWheelCenter(viewport->WorkPos, viewport->WorkSize);
+                const float radius = GameUI::ComputeBuyWheelOuterRadius(viewport->WorkSize);
+                auto& io = ImGui::GetIO();
+                int pointerX = 0, pointerY = 0;
+                SDL_RenderLogicalToWindow(engine.renderer, center.x, center.y - radius * 0.65f,
+                                          &pointerX, &pointerY);
+                SDL_WarpMouseInWindow(engine.window, pointerX, pointerY);
+                io.AddMousePosEvent(center.x, center.y - radius * 0.65f);
+                engine.Render();
+                SDL_Event dropKey{};
+                dropKey.type = SDL_KEYDOWN;
+                dropKey.key.keysym.scancode = SDL_SCANCODE_G;
+                SDL_Event focus{};
+                focus.type = SDL_WINDOWEVENT;
+                focus.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+                SDL_PushEvent(&focus);
+                SDL_PushEvent(&dropKey);
+                engine.inputManager->ProcessEvents(engine.renderer);
+                check(engine.inputManager->IsDown(GameAction::Drop), "G modifier reaches the purchase menu");
+                const int beforeDrop = engine.cs2dGame->GetPlayerMoney();
+                const size_t dropsBefore = engine.cs2dGame->GetDrops().size();
+                io.AddMousePosEvent(center.x, center.y - radius * 0.65f);
+                io.AddMouseButtonEvent(0, true);
+                engine.Render();
+                dropKey.type = SDL_KEYUP;
+                SDL_PushEvent(&dropKey);
+                engine.inputManager->ProcessEvents(engine.renderer);
+                io.AddMousePosEvent(center.x, center.y - radius * 0.65f);
+                io.AddMouseButtonEvent(0, false);
+                engine.Render();
+                const auto& drops = engine.cs2dGame->GetDrops();
+                check(drops.size() == dropsBefore + 1 && drops.back().id == WeaponId::FAMAS &&
+                      engine.cs2dGame->GetPlayer().weapons[0] == WeaponId::AUG &&
+                      engine.cs2dGame->GetPlayerMoney() == beforeDrop - WeaponDB::Get(WeaponId::FAMAS).price,
+                      "G plus a mouse click buys and drops one rifle without changing the equipped rifle");
+                saveScene("buy-and-drop.png");
+
                 // 再次按购买键收盘：恢复相对瞄准，第一帧无射击且准星不跳变
                 const float aimBeforeX = engine.cs2dOverlay.virtCursorX;
                 const float aimBeforeY = engine.cs2dOverlay.virtCursorY;
@@ -6727,6 +7125,20 @@ struct EngineTestAccess {
                       std::fabs(engine.cs2dOverlay.virtCursorY - aimBeforeY) < 1.0f,
                       "收盘后第一帧准星无跳变");
 
+                auto& local = engine.cs2dGame->GetPlayer();
+                local.grenades[0] = WeaponId::GrenadeFlash;
+                local.grenades[1] = WeaponId::GrenadeSmoke;
+                local.grenades[2] = WeaponId::GrenadeFlash;
+                local.grenades[3] = WeaponId::GrenadeIncendiary;
+                local.grenadeCount = 4;
+                local.SyncActiveGrenade();
+                engine.cs2dGame->SwitchWeaponSlot(3, 2);
+                for (int i = 0; i < 24; ++i) engine.Render();
+                saveScene("hud-double-flash.png");
+                local.grenades[0] = WeaponId::GrenadeDecoy;
+                local.SyncActiveGrenade();
+                for (int i = 0; i < 12; ++i) engine.Render();
+                saveScene("hud-grenade-icons.png");
                 engine.Clean();
             }
         }
@@ -6745,6 +7157,16 @@ static void TestExperienceDisplaySettings() {
     legacy.Save(filename.string());
     SaveManager settings;
     settings.Load();
+    check(settings.GetSettings().bindings[GameAction::GrenadeFlash].device == InputBinding::Device::None,
+          "Older INI files leave the six new shortcuts unbound");
+    settings.MutableSettings().bindings.keys[static_cast<int>(GameAction::GrenadeFlash)] = SDL_SCANCODE_F;
+    settings.MutableSettings().bindings.keys[static_cast<int>(GameAction::GrenadeSmoke)] = SDL_SCANCODE_H;
+    settings.Save();
+    SaveManager rebound;
+    rebound.Load();
+    check(rebound.GetSettings().bindings[GameAction::GrenadeFlash] == InputBinding(SDL_SCANCODE_F) &&
+          rebound.GetSettings().bindings[GameAction::GrenadeSmoke] == InputBinding(SDL_SCANCODE_H),
+          "Different grenade bindings survive a settings restart");
     check(settings.GetSettings().targetFPS==165 && !settings.GetSettings().vsync,"experience legacy custom FPS and missing VSync load correctly");
     for (int fps:{0,30,60,75,144,165,240}) {
         settings.MutableSettings().targetFPS=fps;
@@ -6929,6 +7351,7 @@ int main(int argc,char** argv) {
     }
     if (argc > 1 && std::string(argv[1]) == "--gameplay-polish") {
         CS2DGameTestAccess::TestPix35();
+        TestDeathmatchMapRotation();
         CS2DGameTestAccess::TestSaveGunSpacing();
         CS2DGameTestAccess::TestPix37SmokeCoverageAndFade();
         CS2DGameTestAccess::TestPix38SmokeActorAlpha();
@@ -6950,6 +7373,9 @@ int main(int argc,char** argv) {
     }
     if (argc > 1 && std::string(argv[1]) == "--pix37-coach") {
         CS2DGameTestAccess::TestPix37CoachWiring();
+        CS2DGameTestAccess::TestApprovedMatchRules();
+        CS2DGameTestAccess::TestApprovedInventoryActions();
+        CS2DGameTestAccess::TestApprovedCoachAndBotBehavior();
         CS2DGameTestAccess::TestPix37RotateSchema();
         CS2DGameTestAccess::TestT35PostPlant();
         std::printf("PIX-37 coach: %d passed, %d failed\n", g_pass, g_fail);
@@ -7113,6 +7539,7 @@ int main(int argc,char** argv) {
     CS2DGameTestAccess::TestBotScopeMovement();
     SpriteAssetReview::Run();
     TestResolutionMigration();
+    CS2DGameTestAccess::TestOfflineCombatChanges();
     TestHdMapNavigation();
     TestScopeBoundsAndMovement();
     TestAimLinePersistenceAndRecoilRecovery();

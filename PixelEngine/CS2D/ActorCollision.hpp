@@ -63,6 +63,25 @@ inline Polygon Rectangle(float x, float y, float w, float h) {
     return hull;
 }
 
+// Each exposed quarter circle uses two chords. Connected tile edges stay straight.
+inline Polygon RoundedWall(float x, float y, float w, float h, unsigned mask) {
+    if (!mask) return Rectangle(x,y,w,h);
+    Polygon hull;
+    hull.bounds = {x,y,x+w,y+h};
+    const float radius = std::min({3.5f,w*.24f,h*.24f});
+    const Vec2 corners[] = {{x,y},{x+w,y},{x+w,y+h},{x,y+h}};
+    const Vec2 inward[] = {{1,1},{-1,1},{-1,-1},{1,-1}};
+    for (unsigned i=0; i<4; ++i) {
+        const Vec2 p=corners[i], n=inward[i];
+        if (!(mask & (1u<<i))) { hull.points[hull.count++]=p; continue; }
+        const Vec2 a{p.x,p.y+n.y*radius}, b{p.x+n.x*radius,p.y};
+        hull.points[hull.count++] = i%2 ? b : a;
+        hull.points[hull.count++] = {p.x+n.x*radius*.292893f,p.y+n.y*radius*.292893f};
+        hull.points[hull.count++] = i%2 ? a : b;
+    }
+    return hull;
+}
+
 inline float Dot(Vec2 a, Vec2 b) { return a.x * b.x + a.y * b.y; }
 
 inline std::array<float, 2> Project(const Polygon& hull, Vec2 axis) {
@@ -77,7 +96,7 @@ inline std::array<float, 2> Project(const Polygon& hull, Vec2 axis) {
 
 // Sweep against the separating axes of both convex shapes. A flush contact
 // permits tangential motion, and the earliest overlap clips the movement.
-inline float Sweep(const Polygon& moving, const Polygon& obstacle, Vec2 motion) {
+inline float Sweep(const Polygon& moving, const Polygon& obstacle, Vec2 motion, Vec2* normal=nullptr) {
     if (!moving.bounds.Swept(motion).Overlaps(obstacle.bounds)) return 1.0f;
     float first = -std::numeric_limits<float>::infinity();
     float last = std::numeric_limits<float>::infinity();
@@ -94,7 +113,14 @@ inline float Sweep(const Polygon& moving, const Polygon& obstacle, Vec2 motion) 
                 continue;
             }
             const float start = low / speed, end = high / speed;
-            first = std::max(first, std::min(start, end));
+            const float entry = std::min(start,end);
+            if (entry > first) {
+                first = entry;
+                if (normal) {
+                    const float scale = (speed>0 ? -1.f : 1.f) / std::hypot(axis.x,axis.y);
+                    *normal = {axis.x*scale,axis.y*scale};
+                }
+            }
             last = std::min(last, std::max(start, end));
             if (first >= last || last <= 0.0f || first >= 1.0f) return 1.0f;
         }

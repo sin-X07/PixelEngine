@@ -57,34 +57,56 @@ void CS2DSimulation::BeginNewRound() {
         EmitSimEvent(std::move(stopObj));
     }
     if (teams_.MatchOver()) return;
+    FinishTakeover();
+    const bool halftime = teams_.CompletedRounds() == TeamManager::kHalfRounds;
+    if (halftime) {
+        teams_.SwapSides();
+        economy_.Reset();
+        for (auto& actor : actors_) {
+            if (!actor.IsActive() || actor.team == Team::None) continue;
+            actor.team = TeamManager::Opponent(actor.team);
+            actor.spriteKey = actor.team == Team::CT ? 0 : 1;
+            actor.money = economy_.StartMoney();
+        }
+        for (Team t : {Team::T, Team::CT}) {
+            auto& coach = CoachFor(t);
+            const int generation = coach.gen;
+            coach = {};
+            coach.gen = generation;
+        }
+    }
+    RespawnAllForRound(!halftime);
+    SetupObjective();
+    PrepareRound();
+
+    SimEvent ev{};
+    ev.type = SimEventType::RoundEvent;
+    ev.roundKind = RoundEventKind::RoundStart;
+    ev.intParam = round_.RoundNumber();
+    EmitSimEvent(std::move(ev));
+    std::cout << "[CS2D] 第 " << round_.RoundNumber() << " 回合开始 ("
+              << teams_.ScoreT() << ":" << teams_.ScoreCT() << ")" << std::endl;
+}
+
+void CS2DSimulation::PrepareRound() {
+    contactsT_.clear();
+    contactsCT_.clear();
+    for (auto& intel : teamIntel_) intel.Reset();
+    rotateCheckTimer_ = 0.0f;
     CoachResetRound();
-    SnapshotRoundEconomy();   // 必须在任何采购之前：save/eco 看的是买枪前经济
-    CoachBeginRound();      // 必须在买枪之前：save/eco 要拦得住 BotBuyLoadout
-    RespawnAllForRound();
-    SetupObjective();   // 每回合重置包点 / C4
-    AssignSquadRoles(); // 每回合按新的相对位置重新分工
-    RefreshSearchAreas();  // 搜点白名单每回合重置
+    AssignSquadRoles();
+    RefreshSearchAreas();
+    SnapshotRoundEconomy();
+    if (mode_ == MatchMode::BombDefusal) CoachBeginRound();
     botBuyPending_ = true;
     botBuyDoneT_   = false;
     botBuyDoneCT_  = false;
     botBuyTimer_   = (coachLlmEnabled_ && coachLlm_) ? 7.5f : 0.0f;
-    for (Team t : {Team::T, Team::CT}) {
-        if (LowEconomyAverage(t)) {
-            CoachOnEvent(t, CoachEventType::EconomyLow);
-        }
+    if (coachLlmEnabled_ && coachLlm_ && mode_ == MatchMode::BombDefusal) {
+        CoachOnEvent(Team::T, CoachEventType::RoundStart);
+        CoachOnEvent(Team::CT, CoachEventType::RoundStart);
     }
-    CoachOnEvent(Team::T,  CoachEventType::RoundStart);
-    CoachOnEvent(Team::CT, CoachEventType::RoundStart);
     bombBeepTimer_ = 0.0f;
-    {
-        SimEvent ev;
-        ev.type = SimEventType::RoundEvent;
-        ev.roundKind = RoundEventKind::RoundStart;
-        ev.intParam = round_.RoundNumber();
-        EmitSimEvent(std::move(ev));
-    }
-    std::cout << "[CS2D] 第 " << round_.RoundNumber() << " 回合开始 ("
-              << teams_.ScoreT() << ":" << teams_.ScoreCT() << ")" << std::endl;
 }
 
 void CS2DSimulation::RespawnAllForRound(bool carryWeapons) {
@@ -261,6 +283,12 @@ void CS2DSimulation::BotBuyLoadout(Player& bot) {
         for (size_t i = 0; i < n; ++i) {
             const Cand& c = order[i];
             if (!WeaponDB::TeamAllowed(c.id, isT)) continue;
+            const auto id = ActorIdOf(bot);
+            const bool sniperSlot = id < actorSquad_.size() && actorSquad_[id].role == BotRole::Awper;
+            if (c.id == WeaponId::AWP && (!sniperSlot || bot.money < c.price + 1000 ||
+                std::any_of(actors_.begin(), actors_.end(), [&](const Player& ally) {
+                    return ally.IsActive() && ally.alive && ally.team == bot.team && ally.weapons[0] == WeaponId::AWP;
+                }))) continue;
             if (bot.money >= c.price) {
                 primary = c.id;
                 bot.money -= c.price;
@@ -388,7 +416,13 @@ void CS2DSimulation::BotBuyLoadout(Player& bot) {
         }
         case BuyPlan::Full:
         default: {
-            // 满起：高到低（允许 AWP）
+            const auto actorId=ActorIdOf(bot);
+            const auto role=actorId>=0 && actorId<static_cast<int>(actorSquad_.size())
+                ? actorSquad_[actorId].role : BotRole::Support;
+            const WeaponId rifle=isT ? WeaponId::AK47 : (role==BotRole::Anchor ? WeaponId::M4A1S : WeaponId::M4A4);
+            const Cand preferred[]={{WeaponId::AWP,4750},{rifle,WeaponDB::Get(rifle).price}};
+            buyFirstAffordable(preferred,std::size(preferred));
+            // Fallback when the planned primary is unaffordable.
             const Cand order[] = {
                 { WeaponId::AWP,    4750 },
                 { WeaponId::AUG,    3300 },
@@ -498,6 +532,7 @@ void CS2DSimulation::UpdateBotBuy(float dt) {
 }
 
 void CS2DSimulation::CheckWinConditions() {
+    if (bombWaveAge_ >= 0.f) return;
     if (mode_ == MatchMode::DeathMatch) return;
     if (!round_.IsLive()) return;
     if (round_.IsDecided()) return;
@@ -556,8 +591,8 @@ void CS2DSimulation::ApplyRoundResult(Team winner) {
 
     if (round_.IsDecided()) return;   // 防重复结算（目标物与歼灭可能同帧触发）
 
+    teams_.FinishRound(winner);
     if (winner != Team::None) {
-        teams_.AddScore(winner);
     CoachRecordRound(Team::T,  winner == Team::T);
     CoachRecordRound(Team::CT, winner == Team::CT);
     }
@@ -579,8 +614,8 @@ void CS2DSimulation::ApplyRoundResult(Team winner) {
         ev.roundKind = RoundEventKind::MatchOver;
         ev.team = teams_.MatchWinner();
         EmitSimEvent(std::move(ev));
-        std::cout << "[CS2D] 比赛结束! " << TeamName(teams_.MatchWinner())
-                  << " 获胜 (" << teams_.ScoreT() << ":" << teams_.ScoreCT() << ")" << std::endl;
+        std::cout << "[CS2D] 比赛结束: " << (teams_.MatchWinner() == Team::None ? "平局" : TeamName(teams_.MatchWinner()))
+                  << " (" << teams_.ScoreT() << ":" << teams_.ScoreCT() << ")" << std::endl;
     }
 }
 

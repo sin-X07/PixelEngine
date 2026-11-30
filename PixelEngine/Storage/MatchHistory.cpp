@@ -1,6 +1,10 @@
 #include "MatchHistory.hpp"
 #include "../Core/PathUtils.hpp"
 #include <fstream>
+#include <filesystem>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <sstream>
 #include <algorithm>
 #include <cstdio>
@@ -18,6 +22,30 @@ std::vector<std::string> Split(const std::string& s, char sep) {
     }
     out.push_back(cur);
     return out;
+}
+
+std::string EncodeName(const std::string& name) {
+    constexpr char digits[] = "0123456789ABCDEF";
+    std::string result;
+    for (unsigned char c : name) {
+        result += digits[c >> 4];
+        result += digits[c & 15];
+    }
+    return result;
+}
+
+bool DecodeName(const std::string& encoded, std::string& name) {
+    if (encoded.size()%2) return false;
+    auto nibble = [](char c) {
+        if (c >= '0' && c <= '9') return c-'0';
+        return c >= 'A' && c <= 'F' ? c-'A'+10 : -1;
+    };
+    for (size_t i=0; i<encoded.size(); i+=2) {
+        const int a=nibble(encoded[i]), b=nibble(encoded[i+1]);
+        if (a<0 || b<0) return false;
+        name += static_cast<char>(a*16+b);
+    }
+    return true;
 }
 
 int ToInt(const std::string& s) {
@@ -50,6 +78,18 @@ std::vector<MatchRecord> Load(const std::string& path) {
         r.deaths      = ToInt(f[7]);
         r.rounds      = ToInt(f[8]);
         r.durationSec = ToInt(f[9]);
+        if (f.size() >= 16 && f[10]=="v2") {
+            r.winner=ToInt(f[11]); r.playerTeam=ToInt(f[12]); r.abandoned=ToInt(f[13])!=0;
+            r.takeoverKills=ToInt(f[14]); r.takeoverDeaths=ToInt(f[15]);
+            for (size_t i=16; i<f.size(); ++i) {
+                const auto values=Split(f[i],',');
+                MatchHistoryRow p;
+                if (values.size()!=7 || !DecodeName(values[0],p.name)) continue;
+                p.team=ToInt(values[1]); p.kills=ToInt(values[2]); p.deaths=ToInt(values[3]);
+                p.money=ToInt(values[4]); p.alive=ToInt(values[5])!=0; p.local=ToInt(values[6])!=0;
+                r.players.push_back(std::move(p));
+            }
+        }
         out.push_back(std::move(r));
     }
     return out;
@@ -63,15 +103,39 @@ void Append(const std::string& path, const MatchRecord& rec) {
         all.erase(all.begin(), all.begin() + (all.size() - kMaxRecords));
     }
 
-    std::ofstream out(path, std::ios::trunc);
-    if (!out.is_open()) return;
+    const auto dest = std::filesystem::u8path(path);
+    auto temp = dest; temp += ".tmp";
+    std::ostringstream out;
     out << "# CS2D 对局历史（time|mode|map|scoreT|scoreCT|result|kills|deaths|rounds|seconds）\n";
     for (const auto& r : all) {
         out << r.time << '|' << r.modeId << '|' << r.mapId << '|'
             << r.scoreT << '|' << r.scoreCT << '|' << r.result << '|'
             << r.kills << '|' << r.deaths << '|' << r.rounds << '|'
-            << r.durationSec << '\n';
+            << r.durationSec;
+        if (!r.players.empty()) {
+            out << "|v2|" << r.winner << '|' << r.playerTeam << '|' << r.abandoned
+                << '|' << r.takeoverKills << '|' << r.takeoverDeaths;
+            for (const auto& p : r.players)
+                out << '|' << EncodeName(p.name) << ',' << p.team << ',' << p.kills << ','
+                    << p.deaths << ',' << p.money << ',' << p.alive << ',' << p.local;
+        }
+        out << '\n';
     }
+    const std::string bytes=out.str();
+#ifdef _WIN32
+    auto* file=_wfopen(temp.c_str(),L"wb");
+#else
+    auto* file=std::fopen(temp.c_str(),"wb");
+#endif
+    if (!file) return;
+    const bool written=std::fwrite(bytes.data(),1,bytes.size(),file)==bytes.size();
+    if (std::fclose(file)!=0 || !written) return;
+#ifdef _WIN32
+    MoveFileExW(temp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+#else
+    std::error_code ec;
+    std::filesystem::rename(temp,dest,ec);
+#endif
 }
 
 const char* ModeLabel(const std::string& modeId) {
@@ -85,7 +149,6 @@ const char* MapLabel(const std::string& mapId) {
     if (mapId == "ancient_ruins") return "古代遗迹";
     if (mapId == "dust_2")        return "沙漠2";
     if (mapId == "mirage")        return "荒漠迷城";
-    if (mapId == "office")     return "办公室";
     return mapId.empty() ? "未知" : mapId.c_str();
 }
 

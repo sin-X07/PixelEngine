@@ -5,6 +5,7 @@
 #include <cmath>
 #include <algorithm>
 #include <random>
+#include <limits>
 
 // ============================================================================
 // BOT 运行时状态 / 团队情报 / 小队决策 / 局部避障
@@ -120,6 +121,35 @@ bool CS2DSimulation::OwnSpawnCentroid(Team myTeam, float& outX, float& outY) con
 
 // P3-savegun: retreat point near the CT spawn, spread per bot so savers do not
 // stack on one point (P1-5 lesson), and clear of the blast radius.
+bool CS2DSimulation::FindSaveAnchor(size_t id, Vec2& pos, std::string& look) const {
+    if (id>=actors_.size() || !pathFinder_.IsBuilt()) return false;
+    const Player& bot=actors_[id];
+    const std::string prefix=bot.team==Team::CT ? "CT." : "T.";
+    float best=std::numeric_limits<float>::infinity();
+    bool found=false;
+    for (const auto& [area,entrance] : tactics_.saveAreas) {
+        const auto* anchor=tactics_.Anchor(prefix+area);
+        if (!anchor) continue;
+        const Vec2 p{anchor->first,anchor->second};
+        if (!ActorFitsTerrain(p.x,p.y) || !pathFinder_.IsWalkableWorld(p.x,p.y)) continue;
+        if (bombPlanted_ && BombPathDistance(p.x,p.y)<Tuning::BombBlastRadius) continue;
+        bool occupied=false;
+        for (const auto& ally : actors_) {
+            if (ally.id==bot.id || !ally.IsBot() || ally.team!=bot.team || !ally.alive) continue;
+            const auto& ai=AiAt(ally.id);
+            if ((ai.hasPlanHold && std::hypot(ai.planHoldX-p.x,ai.planHoldY-p.y)<52.f) ||
+                (ai.saveGunPoint && std::hypot(ai.saveGunPoint->x-p.x,ai.saveGunPoint->y-p.y)<52.f)) occupied=true;
+        }
+        if (occupied) continue;
+        std::vector<PathFinder::Point> route;
+        if (!pathFinder_.FindPath(bot.x,bot.y,p.x,p.y,route)) continue;
+        float length=0; Vec2 prev{bot.x,bot.y};
+        for (const auto& [x,y] : route) { length+=std::hypot(x-prev.x,y-prev.y); prev={x,y}; }
+        if (length<best) { best=length; pos=p; look=entrance; found=true; }
+    }
+    return found;
+}
+
 bool CS2DSimulation::SaveGunRetreatPoint(size_t i, float& outX, float& outY) const {
     if (!world_ || !pathFinder_.IsBuilt()) return false;
     float cx = 0.0f, cy = 0.0f;
@@ -140,7 +170,8 @@ bool CS2DSimulation::SaveGunRetreatPoint(size_t i, float& outX, float& outY) con
             if (!pathFinder_.IsWalkableWorld(p.x, p.y) || !ActorFitsTerrain(p.x, p.y))
                 return false;
             const float dx = p.x - bombX_, dy = p.y - bombY_;
-            if (dx * dx + dy * dy < minD2) return false;
+            if (dx * dx + dy * dy < minD2 && BombPathDistance(p.x,p.y) < Tuning::BombBlastRadius)
+                return false;
             return std::none_of(occupied.begin(), occupied.end(), [&](Vec2 used) {
                 const float x = used.x - p.x, y = used.y - p.y;
                 return x * x + y * y < spacing * spacing;
@@ -222,13 +253,13 @@ void CS2DSimulation::ReportContact(Team team, ActorId id, float x, float y) {
     for (auto& c : list) {
         if (c.id == id) {
             // 同一个人隔了 2 秒以上再次被看到，算一次新的观察（喂给威胁度）
-            if (c.age > 2.0f) intel_.OnEnemySeen(x, y, clockSec_);
+            if (c.age > 2.0f) IntelFor(team).OnEnemySeen(x, y, clockSec_);
             c.x = x; c.y = y; c.age = 0.0f;
             return;
         }
     }
     list.push_back(EnemyContact{ id, x, y, 0.0f });
-    intel_.OnEnemySeen(x, y, clockSec_);
+    IntelFor(team).OnEnemySeen(x, y, clockSec_);
 }
 
 const CS2DSimulation::EnemyContact* CS2DSimulation::FindNearestContact(Team team, float x, float y) const {
@@ -661,14 +692,9 @@ void CS2DSimulation::AssignSquadRoles(bool dynamic) {
         if (members.empty()) continue;
 
         float ex = 0.0f, ey = 0.0f;
-        int   n  = 0;
-        for (const auto& b : actors_) {
-            if (b.IsActive() && b.alive && b.team != t) { ex += b.x; ey += b.y; ++n; }
-        }
-        if (n > 0) { ex /= static_cast<float>(n); ey /= static_cast<float>(n); }
-        else {
-            ex = world_->GetMapPixelW() * 0.5f;
-            ey = world_->GetMapPixelH() * 0.5f;
+        if (!EnemySpawnCentroid(t,ex,ey)) {
+            ex=world_->GetMapPixelW()*.5f;
+            ey=world_->GetMapPixelH()*.5f;
         }
 
         std::sort(members.begin(), members.end(), [&](size_t a, size_t b) {

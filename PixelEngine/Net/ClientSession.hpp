@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 
 #include "EntityInterpolator.hpp"
 #include "ITransport.hpp"
@@ -52,9 +53,17 @@ public:
     void Poll(double nowSec);
 
     void SendInput(const InputCmd& rawCmd, float localActorX, float localActorY);
-    void SendBuy(const Presentation::BuyRequest& req);
+    const std::string& CoachOrder() const { return coachOrder_; }
+    void SendBuy(const Presentation::BuyRequest& req, bool dropForTeam = false);
+    std::optional<Presentation::BuyResult> TakeBuyAndDropResult() {
+        auto result = buyAndDropResult_;
+        buyAndDropResult_.reset();
+        return result;
+    }
     void SendRefund(const Presentation::BuyRequest& req);
     void SendSwitchWeapon(int slot, int grenadeIndex = -1);
+    void SendCycleWeapon(int steps);
+    void SendSelectGrenade(WeaponId id);
     void SendDropWeapon();
     void SendQuickSwitch();
     void SendToggleC4();
@@ -72,6 +81,16 @@ public:
     std::uint8_t MatchModeRaw() const { return welcome_.matchMode; }
     std::uint8_t ScoreToWin() const { return welcome_.scoreToWin; }
     std::uint32_t LastAckedInputSeq() const { return lastAckedSeq_; }
+    float RttMs() const { return smoothedRttMs_; }
+    float PacketLossPercent() const;
+    float UploadKBps() const { return uploadKBps_; }
+    float DownloadKBps() const { return downloadKBps_; }
+    float ServerTickMs() const { return serverTickMs_; }
+    float InterpDelayMs() const { return interpolator_.InterpDelay() * 1000.0f; }
+    std::size_t BufferedSnapshots() const { return interpolator_.BufferedCount(); }
+    std::uint32_t ReconcileCount() const { return reconcileCount_; }
+    float LastCorrectionPx() const { return lastCorrectionPx_; }
+    std::uint32_t OutOfOrderCount() const { return outOfOrderCount_; }
     const std::string& ErrorMessage() const { return errorMessage_; }
     bool ConsumePendingMapLoad() {
         const bool v = mapLoadPending_;
@@ -124,10 +143,35 @@ private:
     float         predLocalY_ = 0.0f;
     float         predLocalVx_ = 0.0f;
     float         predLocalVy_ = 0.0f;
+    float         visualErrorX_ = 0.0f;
+    float         visualErrorY_ = 0.0f;
     int           lastSentScopeLevel_ = -1;
+
+    std::uint32_t nextPingSeq_ = 1;
+    double        lastPingSentSec_ = -10.0;
+    float         smoothedRttMs_ = 0.0f;
+    bool          hasRttSample_ = false;
+    float         serverTickMs_ = 0.0f;
+
+    // PIX-55 诊断指标采集（零额外发包开销）
+    double        lastBwSampleSec_ = -1.0;
+    std::uint64_t lastBwBytesSent_ = 0;
+    std::uint64_t lastBwBytesRecv_ = 0;
+    float         uploadKBps_ = 0.0f;
+    float         downloadKBps_ = 0.0f;
+    std::uint32_t lastSnapshotServerTick_ = 0;
+    std::deque<std::pair<std::uint32_t, std::uint32_t>> snapshotLossWindow_; // (received, lost)
+    std::uint32_t snapshotWindowRecvSum_ = 0;
+    std::uint32_t snapshotWindowLostSum_ = 0;
+    float         snapshotLossPct_ = 0.0f;
+    std::uint32_t outOfOrderCount_ = 0;
+    std::uint32_t reconcileCount_ = 0;
+    float         lastCorrectionPx_ = 0.0f;
 
     Protocol::RosterUpdate roster_{};
     EntityInterpolator interpolator_;
+    std::optional<Presentation::BuyResult> buyAndDropResult_;
+    std::string coachOrder_;
     std::vector<SimEvent> pendingEvents_;
     std::vector<Protocol::BulletImpactEvent> pendingBulletImpacts_;
     std::uint64_t clientVisualSeq_ = 1;

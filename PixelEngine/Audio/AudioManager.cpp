@@ -1,4 +1,5 @@
 #include "AudioManager.hpp"
+#include "../CS2D/SoundEvents.hpp"
 #include "../Core/PathUtils.hpp"
 #include "../CS2D/Tuning.hpp"
 #include <algorithm>
@@ -92,13 +93,15 @@ bool AudioManager::Initialize() {
         return false;
     }
 
-    if (Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 2048) < 0) {
+    if (Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 512) < 0 &&
+        Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 1024) < 0 &&
+        Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 2048) < 0) {
         std::cerr << "SDL_mixer 音频设备打开失败，游戏将静音运行: " << Mix_GetError() << std::endl;
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
         return false;
     }
 
-    Mix_AllocateChannels(44);
+    Mix_AllocateChannels(kReservedChannels+48);
     // 0 为自动开火，1 为下包，2 为玩家拆包，3–11 为九名 BOT 拆包。
     // 过程音结束后保留通道归属，取消操作时不会停止其他新播放的声音。
     Mix_ReserveChannels(kReservedChannels);
@@ -106,7 +109,7 @@ bool AudioManager::Initialize() {
     IAudioSink::SetActive(this);
 
     int failedAudio = 0;
-    auto loadChunk = [&failedAudio](const std::string& relPath, const char* name) -> Mix_Chunk* {
+    auto loadChunk = [&failedAudio](const std::string& relPath, const char* name, double loudness=.16) -> Mix_Chunk* {
         const std::string fullPath = PathUtils::ResolveProjectFile(relPath);
         Mix_Chunk* chunk = Mix_LoadWAV(fullPath.c_str());
         if (!chunk) {
@@ -131,7 +134,7 @@ bool AudioManager::Initialize() {
                 strongestWindow = std::max(strongestWindow, std::sqrt(energy / (end - start)));
             }
             if (strongestWindow > 0.0001 && peak > 0.0) {
-                const double gain = std::min({0.16 / strongestWindow, 0.85 / peak, 8.0});
+                const double gain = std::min({loudness / strongestWindow, 0.85 / peak, 8.0});
                 for (size_t i = 0; i < count; ++i) {
                     Sint16 sample;
                     std::memcpy(&sample, chunk->abuf + i * sizeof(sample), sizeof(sample));
@@ -236,7 +239,7 @@ bool AudioManager::Initialize() {
 
     // ---- 分武器枪声（单发）----
     for (const auto& asset : kWeaponFireAssets) {
-        weaponFire_[static_cast<size_t>(asset.id)] = loadChunk(asset.path, asset.path);
+        weaponFire_[static_cast<size_t>(asset.id)] = loadChunk(asset.path, asset.path, .20);
     }
 
     // ---- 切枪音效（按武器类别）----
@@ -491,14 +494,18 @@ void AudioManager::PlayWeaponSwitch(WeaponId id) {
     Mix_SetPanning(chan, 255, 255);
 }
 
+void AudioManager::PlaySwitchOnChannel(WeaponId id,float x,float y,float lx,float ly,bool local,int channel) {
+    PlayChunkAt(WeaponSwitchChunk(id),local?lx:x,local?ly:y,lx,ly,Tuning::HearSwitchRadius,channel);
+}
+
 int AudioManager::PlayChunkAt(Mix_Chunk* chunk, float sourceX, float sourceY,
-                             float listenerX, float listenerY, int channel) {
-    if (!audioInitialized || !chunk) return -1;
+                             float listenerX, float listenerY, float range, int channel) {
+    if (!audioInitialized || !chunk || (channel < 0 && std::hypot(sourceX-listenerX,sourceY-listenerY)>=range)) return -1;
 
     const int chan = Mix_PlayChannel(channel, chunk, 0);
     if (chan < 0) return -1;
 
-    PositionChannel(chan, sourceX, sourceY, listenerX, listenerY, 0.0f, 200.0f);
+    PositionChannel(chan, sourceX, sourceY, listenerX, listenerY, 24.f, range);
     return chan;
 }
 
@@ -521,8 +528,8 @@ void AudioManager::PositionChannel(int chan, float sourceX, float sourceY,
         pan *= 0.85f;                          // 保留少量另一声道，听感更自然
     }
 
-    const int leftVol  = static_cast<int>((1.0f - pan) * 0.5f * 255.0f);
-    const int rightVol = static_cast<int>((1.0f + pan) * 0.5f * 255.0f);
+    const int leftVol  = static_cast<int>(std::min(1.0f, 1.0f - pan) * 255.0f);
+    const int rightVol = static_cast<int>(std::min(1.0f, 1.0f + pan) * 255.0f);
     Mix_SetPanning(chan, leftVol, rightVol);
 
     const float t = std::clamp((dist - fullRange) / std::max(1.0f, maxRange - fullRange), 0.0f, 1.0f);
@@ -533,17 +540,17 @@ void AudioManager::PositionChannel(int chan, float sourceX, float sourceY,
 
 void AudioManager::PlaySoundAt(SoundEffect effect, float sourceX, float sourceY,
                                float listenerX, float listenerY) {
-    PlayChunkAt(ChunkFor(effect), sourceX, sourceY, listenerX, listenerY);
+    PlaySoundTrackedAt(effect, sourceX, sourceY, listenerX, listenerY);
 }
 
 void AudioManager::PlayWeaponFireAt(WeaponId id, float sourceX, float sourceY,
                                     float listenerX, float listenerY) {
-    PlayChunkAt(WeaponFireChunk(id), sourceX, sourceY, listenerX, listenerY);
+    PlayChunkAt(WeaponFireChunk(id),sourceX,sourceY,listenerX,listenerY,GunshotRadius(WeaponDB::Get(id)));
 }
 
 void AudioManager::PlayWeaponSwitchAt(WeaponId id, float sourceX, float sourceY,
                                       float listenerX, float listenerY) {
-    PlayChunkAt(WeaponSwitchChunk(id), sourceX, sourceY, listenerX, listenerY);
+    PlayChunkAt(WeaponSwitchChunk(id),sourceX,sourceY,listenerX,listenerY,Tuning::HearSwitchRadius);
 }
 
 void AudioManager::UpdateVolumes() {
@@ -584,6 +591,8 @@ void AudioManager::SetMuted(bool mute) {
     UpdateVolumes();
 }
 
+void AudioManager::StopEffects() { if (audioInitialized) Mix_HaltChannel(-1); }
+
 void AudioManager::StopChannel(int& channel) {
     if (channel < 0) return;
     if (audioInitialized) Mix_HaltChannel(channel);
@@ -608,17 +617,34 @@ int AudioManager::PlaySoundTracked(SoundEffect effect, int channel) {
     return playingChannel;
 }
 
+static float SoundRange(SoundEffect effect) {
+    float range = Tuning::HearReloadRadius;
+    switch (effect) {
+        case SoundEffect::PULL_PIN: case SoundEffect::THROW_HE: case SoundEffect::THROW_FLASH:
+        case SoundEffect::THROW_SMOKE: case SoundEffect::GRENADE_THROW: range=Tuning::HearThrowRadius; break;
+        case SoundEffect::KATANA_SWING: case SoundEffect::DAGGER_FIRE: range=Tuning::HearKnifeRadius; break;
+        case SoundEffect::DEATH: range=Tuning::HearDeathRadius; break;
+        case SoundEffect::DECOY_EXPLODE: range=Tuning::HearExplosionRadius; break;
+        case SoundEffect::FOOTSTEP: range = Tuning::FootstepHearRadius; break;
+        case SoundEffect::BOMB_PLANTING: range = Tuning::PlantHearRadius; break;
+        case SoundEffect::BOMB_DEFUSING: case SoundEffect::BOMB_DEFUSING_KIT: range = Tuning::DefuseHearRadius; break;
+        case SoundEffect::BOMB_PLANT: range = Tuning::HearPlantedRadius; break;
+        case SoundEffect::BOMB_DEFUSE: range = Tuning::HearDefusedRadius; break;
+        case SoundEffect::BOMB_BEEP: range = Tuning::HearBombBeepRadius; break;
+        case SoundEffect::BOMB_EXPLODE: case SoundEffect::GRENADE_EXPLODE: range = Tuning::HearExplosionRadius; break;
+        case SoundEffect::FLASH: range = Tuning::HearFlashRadius; break;
+        case SoundEffect::SMOKE: case SoundEffect::FIRE_IGNITE: range = Tuning::HearSmokeRadius; break;
+        default: break;
+    }
+    return range;
+}
+
 int AudioManager::PlaySoundTrackedAt(SoundEffect effect, float x, float y,
                                      float listenerX, float listenerY, int channel) {
-    const int playing = PlayChunkAt(ChunkFor(effect), x, y, listenerX, listenerY, channel);
-    UpdateTrackedSoundAt(playing, effect, x, y, listenerX, listenerY);
-    return playing;
+    return PlayChunkAt(ChunkFor(effect),x,y,listenerX,listenerY,SoundRange(effect),channel);
 }
 
 void AudioManager::UpdateTrackedSoundAt(int channel, SoundEffect effect, float x, float y,
                                       float listenerX, float listenerY) {
-    const bool defusing = effect == SoundEffect::BOMB_DEFUSING || effect == SoundEffect::BOMB_DEFUSING_KIT;
-    PositionChannel(channel, x, y, listenerX, listenerY,
-                    defusing ? Tuning::DefuseRadius : 0.0f,
-                    defusing ? Tuning::DefuseHearRadius : 200.0f);
+    PositionChannel(channel, x, y, listenerX, listenerY, 24.0f, SoundRange(effect));
 }

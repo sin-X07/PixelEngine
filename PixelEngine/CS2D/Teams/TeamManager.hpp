@@ -8,10 +8,28 @@
 // ============================================================================
 class TeamManager {
 public:
+    static constexpr int kHalfRounds = 12;
+    static constexpr int kMaxRounds = 24;
+    static constexpr int kScoreToWin = 13;
+
     void Reset() {
         scoreT_  = 0;
         scoreCT_ = 0;
+        completedRounds_ = 0;
+        networkFinished_ = false;
     }
+
+    void FinishRound(Team winner) {
+        ++completedRounds_;
+        AddScore(winner);
+    }
+    void SwapSides() {
+        const int previousT = scoreT_;
+        scoreT_ = scoreCT_;
+        scoreCT_ = previousT;
+    }
+    int CompletedRounds() const { return completedRounds_; }
+    void SetNetworkFinished(bool finished) { networkFinished_ = finished; }
 
     void AddScore(Team t) {
         if (t == Team::T)       ++scoreT_;
@@ -35,13 +53,13 @@ public:
     }
 
     bool MatchOver() const {
-        return scoreT_ >= scoreToWin_ || scoreCT_ >= scoreToWin_;
+        return scoreT_ >= scoreToWin_ || scoreCT_ >= scoreToWin_ ||
+               completedRounds_ >= kMaxRounds || networkFinished_;
     }
 
     Team MatchWinner() const {
-        if (scoreT_  >= scoreToWin_) return Team::T;
-        if (scoreCT_ >= scoreToWin_) return Team::CT;
-        return Team::None;
+        if (!MatchOver() || scoreT_ == scoreCT_) return Team::None;
+        return scoreT_ > scoreCT_ ? Team::T : Team::CT;
     }
 
     // 对方阵营（Team::None 时返回 None）
@@ -54,5 +72,7 @@ public:
 private:
     int scoreT_     = 0;
     int scoreCT_    = 0;
-    int scoreToWin_ = 8;
+    int scoreToWin_ = kScoreToWin;
+    int completedRounds_ = 0;
+    bool networkFinished_ = false;
 };

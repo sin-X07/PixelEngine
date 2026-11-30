@@ -141,6 +141,26 @@ void TestInputBundleAndActions() {
               scopeActOut.switchSlot == 2,
           "ReliableAction round-trip preserves SetScopeLevel");
 
+    PixelNet::Protocol::ReliableAction wheel{};
+    wheel.kind = PixelNet::Protocol::ActionKind::CycleWeapon;
+    wheel.switchSlot = -3;
+    Check(PixelNet::Protocol::DecodeReliableAction(
+              PixelNet::Protocol::EncodeReliableAction(wheel), actOut) &&
+              actOut.kind == wheel.kind && actOut.switchSlot == -3,
+          "ReliableAction preserves signed multi-step weapon cycling");
+    wheel.kind = PixelNet::Protocol::ActionKind::SelectGrenade;
+    wheel.buyRequest.weapon = WeaponId::GrenadeFlash;
+    Check(PixelNet::Protocol::DecodeReliableAction(
+              PixelNet::Protocol::EncodeReliableAction(wheel), actOut) &&
+              actOut.kind == wheel.kind && actOut.buyRequest.weapon == WeaponId::GrenadeFlash,
+          "ReliableAction preserves the requested grenade type");
+    wheel.kind = PixelNet::Protocol::ActionKind::BuyAndDrop;
+    wheel.buyRequest.weapon = WeaponId::AK47;
+    Check(PixelNet::Protocol::DecodeReliableAction(
+              PixelNet::Protocol::EncodeReliableAction(wheel), actOut) &&
+              actOut.kind == wheel.kind && actOut.buyRequest.weapon == WeaponId::AK47,
+          "ReliableAction distinguishes buying for a teammate");
+
     PixelNet::Protocol::PingPong ping;
     ping.isPong = true;
     ping.seq = 77;
@@ -166,6 +186,8 @@ void TestWorldSnapshot10PlayersBudget() {
     snap.lastRoundWinner = Team::T;
     snap.roundRemaining = 64.25f;
     snap.roundElapsed = 25.75f;
+    snap.matchOver = true;
+    snap.coachOrder = "A 区发现 3 人 · 1 人补防";
     snap.bombPlanted = true;
     snap.bombCarrierId = kInvalidActorId;
     snap.activeDefuserId = 3;
@@ -236,7 +258,8 @@ void TestWorldSnapshot10PlayersBudget() {
           "WorldSnapshot decodes cleanly");
     Check(decoded.serverTick == snap.serverTick &&
               decoded.lastAckInputSeq == snap.lastAckInputSeq &&
-              decoded.scoreT == 5 && decoded.scoreCT == 4 &&
+              decoded.scoreT == 5 && decoded.scoreCT == 4 && decoded.matchOver &&
+              decoded.coachOrder == snap.coachOrder &&
               decoded.bombPlanted && decoded.activeDefuserId == 3 &&
               std::abs(decoded.defuseRemaining - 2.75f) < 0.02f &&
               std::abs(decoded.bombX - snap.bombX) <= 0.25f &&
@@ -260,6 +283,26 @@ void TestWorldSnapshot10PlayersBudget() {
               decoded.actors[6].flashU8 == 180 &&
               std::abs(decoded.actors[3].x - snap.actors[3].x) <= 0.25f,
           "WorldSnapshot preserves actor equipment, scope, flash and quantized positions without bitfield collision");
+
+    // 验证不可见敌方的编码器零化保护与 visibleActorMask 正确往返
+    snap.actors[7].visible = false;
+    snap.actors[7].x = 999.0f;
+    snap.actors[7].y = 888.0f;
+    snap.actors[7].weapons[0] = WeaponId::AWP;
+    snap.actors[7].health = 100;
+    snap.actors[7].holdingC4 = true;
+    const auto culledBytes = PixelNet::Protocol::EncodeWorldSnapshot(snap);
+    PixelNet::Protocol::WorldSnapshot culledDecoded;
+    Check(PixelNet::Protocol::DecodeWorldSnapshot(culledBytes, culledDecoded) &&
+              culledDecoded.actors.size() == 10 &&
+              !culledDecoded.actors[7].visible &&
+              culledDecoded.actors[7].x == 0.0f &&
+              culledDecoded.actors[7].y == 0.0f &&
+              culledDecoded.actors[7].health == 0 &&
+              !culledDecoded.actors[7].holdingC4 &&
+              culledDecoded.actors[7].weapons[0] == WeaponId::None &&
+              culledDecoded.actors[1].visible,
+          "WorldSnapshot enforces zeroing of hidden enemy state and preserves visibleActorMask");
 }
 
 void TestRosterAndSimEventBatch() {
@@ -313,6 +356,20 @@ void TestRosterAndSimEventBatch() {
               bOut.events[1].killEventId == 17 &&
               bOut.bulletImpacts[0].impact && bOut.bulletImpacts[0].hitActor == 5,
           "NetSimEventBatch preserves SimEvents and authoritative BulletImpactEvent");
+
+    // PingPong 含 serverTickUs 编解码校验
+    PixelNet::Protocol::PingPong ppIn;
+    ppIn.isPong = true;
+    ppIn.seq = 42;
+    ppIn.clientTimestamp = 123456;
+    ppIn.serverTick = 980;
+    ppIn.serverTickUs = 1425;
+    const auto ppBytes = PixelNet::Protocol::EncodePingPong(ppIn);
+    PixelNet::Protocol::PingPong ppOut;
+    Check(PixelNet::Protocol::DecodePingPong(ppBytes, ppOut) &&
+              ppOut.isPong && ppOut.seq == 42 && ppOut.clientTimestamp == 123456 &&
+              ppOut.serverTick == 980 && ppOut.serverTickUs == 1425,
+          "PingPong round-trip preserves serverTickUs diagnostic field");
 
     // 错误包拒绝校验
     PixelNet::Protocol::WorldSnapshot badSnap;

@@ -8,6 +8,21 @@
 #include <algorithm>
 #include <random>
 
+namespace {
+struct SavedActorPose {
+    std::size_t index = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float size = 16.0f;
+    float aimAngle = 0.0f;
+    float collisionAngle = 0.0f;
+    CS2DSimulation::AnimState animState = CS2DSimulation::AnimState::Idle;
+    float animTimer = 0.0f;
+    int weaponSlot = 2;
+    float recoilAngle = 0.0f;
+};
+} // namespace
+
 // ============================================================================
 // 玩家移动 / 射击
 // ============================================================================
@@ -74,8 +89,8 @@ bool CS2DSimulation::ActorFitsTerrain(float x, float y, float size, float angle)
         b.right > world_->GetMapPixelW() + edgeTolerance ||
         b.bottom > world_->GetMapPixelH() + edgeTolerance) return false;
     bool blocked = false;
-    world_->VisitPlayerObstacles(b, [&](float left, float top, float width, float height) {
-        if (!blocked) blocked = ActorCollision::Overlaps(hull, ActorCollision::Rectangle(left, top, width, height));
+    world_->VisitPlayerObstacles(b, [&](float left, float top, float width, float height, unsigned mask) {
+        if (!blocked) blocked = ActorCollision::Overlaps(hull, ActorCollision::RoundedWall(left, top, width, height, mask));
     });
     return !blocked;
 }
@@ -88,7 +103,7 @@ bool CS2DSimulation::CanPlaceActorAt(const Player& actor, float x, float y, floa
     if (!ActorFitsTerrain(x, y, actor.size, angle)) return false;
     const auto hull = ActorCollision::Actor(x, y, actor.size, angle);
     for (const auto& other : actors_) {
-        if (&other == &actor || !other.IsActive() || !other.alive) continue;
+        if (&other == &actor || !other.IsActive() || !other.alive || !other.netVisible) continue;
         if (ActorCollision::Overlaps(hull, ActorCollision::Actor(other.x, other.y, other.size,
                                                                 other.collisionAngle))) return false;
     }
@@ -105,31 +120,34 @@ void CS2DSimulation::MoveWithCollision(Player& entity, float dt) {
         entity.collisionAngle = angle;
     }
 
-    const auto moveAxis = [&](float& position, float& velocity, bool alongX) {
-        if (velocity == 0.0f) return;
-        const auto hull = ActorCollision::Actor(entity.x, entity.y, entity.size, entity.collisionAngle);
-        const auto& bounds = hull.bounds;
-        const float requested = velocity * dt;
-        const float lo = alongX ? -bounds.left : -bounds.top;
-        const float hi = alongX ? world_->GetMapPixelW() - bounds.right : world_->GetMapPixelH() - bounds.bottom;
-        const float planned = std::clamp(requested, lo, std::max(lo, hi));
-        const Vec2 motion = alongX ? Vec2{planned, 0} : Vec2{0, planned};
-        float fraction = 1.0f;
-        const auto area = bounds.Swept(motion);
-        world_->VisitPlayerObstacles(area, [&](float x, float y, float w, float h) {
-            fraction = std::min(fraction, ActorCollision::Sweep(hull, ActorCollision::Rectangle(x, y, w, h), motion));
+    Vec2 motion{entity.vx*dt,entity.vy*dt};
+    for (int pass=0; pass<3 && std::hypot(motion.x,motion.y)>.0001f; ++pass) {
+        const auto hull=ActorCollision::Actor(entity.x,entity.y,entity.size,entity.collisionAngle);
+        motion.x=std::clamp(motion.x,-hull.bounds.left,std::max(-hull.bounds.left,world_->GetMapPixelW()-hull.bounds.right));
+        motion.y=std::clamp(motion.y,-hull.bounds.top,std::max(-hull.bounds.top,world_->GetMapPixelH()-hull.bounds.bottom));
+        float fraction=1.f;
+        Vec2 normal{};
+        auto collide = [&](const ActorCollision::Polygon& obstacle) {
+            Vec2 contact{};
+            const float hit=ActorCollision::Sweep(hull,obstacle,motion,&contact);
+            if (hit<fraction) { fraction=hit; normal=contact; }
+        };
+        world_->VisitPlayerObstacles(hull.bounds.Swept(motion),[&](float x,float y,float w,float h,unsigned mask) {
+            collide(ActorCollision::RoundedWall(x,y,w,h,mask));
         });
         for (const auto& other : actors_) {
-            if (&other == &entity || !other.IsActive() || !other.alive) continue;
-            const auto obstacle = ActorCollision::Actor(other.x, other.y, other.size, other.collisionAngle);
-            fraction = std::min(fraction, ActorCollision::Sweep(hull, obstacle, motion));
+            if (&other!=&entity && other.IsActive() && other.alive && other.netVisible)
+                collide(ActorCollision::Actor(other.x,other.y,other.size,other.collisionAngle));
         }
-        position += planned * fraction;
-        if (fraction < 1.0f || planned != requested) velocity = 0.0f;
-    };
-
-    moveAxis(entity.x, entity.vx, true);
-    moveAxis(entity.y, entity.vy, false);
+        entity.x+=motion.x*fraction;
+        entity.y+=motion.y*fraction;
+        if (fraction>=1.f) break;
+        const float inward=std::min(0.f,ActorCollision::Dot(motion,normal));
+        motion={(motion.x-normal.x*inward)*(1.f-fraction),(motion.y-normal.y*inward)*(1.f-fraction)};
+        const float velocity=std::min(0.f,entity.vx*normal.x+entity.vy*normal.y);
+        entity.vx-=normal.x*velocity;
+        entity.vy-=normal.y*velocity;
+    }
 }
 
 void CS2DSimulation::UpdatePlayerShooting(Player& actor, float dt, bool mouseDown, float worldMX, float worldMY) {
@@ -174,15 +192,75 @@ void CS2DSimulation::UpdatePlayerShooting(Player& actor, float dt, bool mouseDow
 
     // ---- 近战 ----
     if (def.cls == WeaponClass::Melee) {
-        for (auto& target : actors_) {
+        std::vector<ActorId> hitTargets;
+        std::vector<SavedActorPose> savedPoses;
+        std::vector<bool> targetAllowed(actors_.size(), true);
+        if (actor.hasLagComp && lagSampler_) {
+            std::vector<LagActorPose> lagPoses;
+            const float evalTick = std::min(static_cast<float>(lagCompServerTick_), actor.lagCompTargetTick);
+            if (lagSampler_(evalTick, lagPoses)) {
+                for (std::size_t idx = 0; idx < actors_.size(); ++idx) {
+                    auto& t = actors_[idx];
+                    if (!t.IsActive() || !t.alive || t.id == actorId || !IsHostile(actor, t)) continue;
+                    const LagActorPose* matched = nullptr;
+                    for (const auto& lp : lagPoses) {
+                        if (lp.id == t.id) { matched = &lp; break; }
+                    }
+                    if (!matched) {
+                        targetAllowed[idx] = false;
+                        continue;
+                    }
+                    SavedActorPose s;
+                    s.index = idx;
+                    s.x = t.x;
+                    s.y = t.y;
+                    s.size = t.size;
+                    s.aimAngle = t.aimAngle;
+                    s.collisionAngle = t.collisionAngle;
+                    s.animState = t.animState;
+                    s.animTimer = t.animTimer;
+                    s.weaponSlot = t.weaponSlot;
+                    s.recoilAngle = t.fireStates[t.weaponSlot].recoilAngle;
+                    savedPoses.push_back(s);
+
+                    t.x = matched->x;
+                    t.y = matched->y;
+                    t.size = matched->size;
+                    t.aimAngle = matched->aimAngle;
+                    t.collisionAngle = matched->collisionAngle;
+                    t.animState = static_cast<AnimState>(matched->animState);
+                    t.animTimer = matched->animTimer;
+                    t.fireStates[t.weaponSlot].recoilAngle = 0.0f;
+                }
+            }
+        }
+        for (std::size_t idx = 0; idx < actors_.size(); ++idx) {
+            if (!targetAllowed[idx]) continue;
+            const auto& target = actors_[idx];
             if (!target.IsActive() || !target.alive || !IsHostile(actor, target)) continue;
             const float bdx = target.x - actor.x;
             const float bdy = target.y - actor.y;
             if (std::sqrt(bdx * bdx + bdy * bdy) < def.range &&
                 std::cos(std::atan2(bdy, bdx) - actor.aimAngle) >=
                     std::cos(Tuning::MeleeConeHalfAngleDeg * 3.14159265f / 180.0f)) {
-                if (ApplyDamage(target, static_cast<int>(def.damage), WeaponDB::ArmorPen(def.id)))
-                    OnCombatantKilled(target, &actor, def.id);
+                hitTargets.push_back(target.id);
+            }
+        }
+        for (const auto& s : savedPoses) {
+            auto& t = actors_[s.index];
+            t.x = s.x;
+            t.y = s.y;
+            t.size = s.size;
+            t.aimAngle = s.aimAngle;
+            t.collisionAngle = s.collisionAngle;
+            t.animState = s.animState;
+            t.animTimer = s.animTimer;
+            t.fireStates[s.weaponSlot].recoilAngle = s.recoilAngle;
+        }
+        for (ActorId tid : hitTargets) {
+            if (Player* target = FindActor(tid); target && target->IsActive() && target->alive) {
+                if (ApplyDamage(*target, static_cast<int>(def.damage), WeaponDB::ArmorPen(def.id)))
+                    OnCombatantKilled(*target, &actor, def.id);
             }
         }
         actor.shootCooldown = def.cooldown;
@@ -223,10 +301,15 @@ void CS2DSimulation::UpdatePlayerShooting(Player& actor, float dt, bool mouseDow
     const float speedFraction = std::hypot(actor.vx, actor.vy) /
         std::max(1.0f, Tuning::PlayerBaseSpeed * def.moveSpeedMul);
     const float scopeEngage = actor.scopeEngagement;
+    const bool scopedSniper = def.cls == WeaponClass::Sniper &&
+        (actor.scopeLevel > 0 || scopeEngage > 0.001f);
+    const float aimBeforeShot = actor.EffectiveAim();
     const float shotSpread = Ballistics::Spread(def.id, speedFraction, scopeEngage, actor.BallisticInaccuracy(), actor.fireStates[actor.weaponSlot].shot);
     std::uniform_real_distribution<float> spreadDist(-shotSpread, shotSpread);
     const auto recoilStep = Ballistics::Recoil(def.id, actor.fireStates[actor.weaponSlot].shot, scopeEngage);
     actor.ApplyWeaponRecoil(scopeEngage);
+    // The scope shows the aim before this shot adds its own recoil.
+    const float shotAim = scopedSniper ? aimBeforeShot : actor.EffectiveAim();
     {
         SimEvent rev;
         rev.type = SimEventType::RecoilImpulse;
@@ -235,7 +318,7 @@ void CS2DSimulation::UpdatePlayerShooting(Player& actor, float dt, bool mouseDow
         EmitSimEvent(std::move(rev));
     }
     for (int p = 0; p < std::max(1, def.pellets); ++p) {
-        const float angle = actor.EffectiveAim() + spreadDist(rng_);
+        const float angle = shotAim + spreadDist(rng_);
         FireBullet(actor.x, actor.y, angle, def, actorId, actor.team);
     }
 
@@ -256,15 +339,14 @@ void CS2DSimulation::UpdatePlayerShooting(Player& actor, float dt, bool mouseDow
     EmitSound(SoundEventType::Gunshot, actor.x, actor.y, actor.team, actorId,
               GunshotRadius(def));
     {
-        const float aimAngle = actor.EffectiveAim();
         SimEvent ev;
         ev.type = SimEventType::ShotFired;
         ev.actorId = actorId;
         ev.weapon = def.id;
         ev.x = actor.x;
         ev.y = actor.y;
-        ev.dirX = std::cos(aimAngle);
-        ev.dirY = std::sin(aimAngle);
+        ev.dirX = std::cos(shotAim);
+        ev.dirY = std::sin(shotAim);
         EmitSimEvent(std::move(ev));
     }
 }
@@ -274,7 +356,14 @@ void CS2DSimulation::FireBullet(float x, float y, float angle, const WeaponDef& 
                           ActorId ownerId, Team ownerTeam) {
     Bullet b;
     b.sourcePosition={x,y};
-    if (const auto* owner=DamageOwner(ownerId)) b.equipmentId=owner->equipment[owner->weaponSlot].id;
+    if (const auto* owner=DamageOwner(ownerId)) {
+        b.equipmentId=owner->equipment[owner->weaponSlot].id;
+        if (owner->hasLagComp && lagSampler_) {
+            b.hasLagComp = true;
+            b.lagCompTick = owner->lagCompTargetTick;
+            b.lagCompStepCount = 0;
+        }
+    }
     b.x = x;
     b.y = y;
     b.vx = std::cos(angle) * def.bulletSpeed;
@@ -344,10 +433,75 @@ void CS2DSimulation::UpdateBullets(float dt) {
         const bool reachedRange = bullet.traveled >= bullet.maxDist;
         const auto* stats = WeaponDB::GetHeadshotStats(bullet.weapon);
 
+        // PIX-53：若携带服务端延迟补偿历史目标，临时回滚所有存活敌方碰撞箱与爆头姿态，结束后立即恢复现帧位置
+        std::vector<SavedActorPose> savedPoses;
+        std::vector<bool> lagAllowed(actors_.size(), true);
+        if (bullet.hasLagComp && lagSampler_) {
+            std::vector<LagActorPose> lagPoses;
+            const float evalTick = std::min(
+                static_cast<float>(lagCompServerTick_),
+                bullet.lagCompTick + static_cast<float>(bullet.lagCompStepCount));
+            if (lagSampler_(evalTick, lagPoses)) {
+                for (std::size_t idx = 0; idx < actors_.size(); ++idx) {
+                    auto& target = actors_[idx];
+                    if (!target.IsActive() || !target.alive ||
+                        bullet.ownerId == target.id ||
+                        !IsHostileTeam(bullet.ownerTeam, target.team)) {
+                        continue;
+                    }
+                    const LagActorPose* matched = nullptr;
+                    for (const auto& lp : lagPoses) {
+                        if (lp.id == target.id) { matched = &lp; break; }
+                    }
+                    if (!matched) {
+                        lagAllowed[idx] = false;
+                        continue;
+                    }
+                    SavedActorPose s;
+                    s.index = idx;
+                    s.x = target.x;
+                    s.y = target.y;
+                    s.size = target.size;
+                    s.aimAngle = target.aimAngle;
+                    s.collisionAngle = target.collisionAngle;
+                    s.animState = target.animState;
+                    s.animTimer = target.animTimer;
+                    s.weaponSlot = target.weaponSlot;
+                    s.recoilAngle = target.fireStates[target.weaponSlot].recoilAngle;
+                    savedPoses.push_back(s);
+
+                    target.x = matched->x;
+                    target.y = matched->y;
+                    target.size = matched->size;
+                    target.aimAngle = matched->aimAngle;
+                    target.collisionAngle = matched->collisionAngle;
+                    target.animState = static_cast<AnimState>(matched->animState);
+                    target.animTimer = matched->animTimer;
+                    target.fireStates[target.weaponSlot].recoilAngle = 0.0f;
+                }
+            }
+        }
+        auto restoreSavedPoses = [&]() {
+            for (const auto& s : savedPoses) {
+                auto& t = actors_[s.index];
+                t.x = s.x;
+                t.y = s.y;
+                t.size = s.size;
+                t.aimAngle = s.aimAngle;
+                t.collisionAngle = s.collisionAngle;
+                t.animState = s.animState;
+                t.animTimer = s.animTimer;
+                t.fireStates[s.weaponSlot].recoilAngle = s.recoilAngle;
+            }
+            savedPoses.clear();
+        };
+
         const float wall = visibility_.FirstBulletWallFraction(prevX, prevY, bullet.x, bullet.y);
         float nearest = wall;
         ActorId hitActor = kInvalidActorId;
-        for (const auto& actor : actors_) {
+        for (std::size_t idx = 0; idx < actors_.size(); ++idx) {
+            if (!lagAllowed[idx]) continue;
+            const auto& actor = actors_[idx];
             if (!actor.IsActive() || !actor.alive || bullet.ownerId == actor.id ||
                 !IsHostileTeam(bullet.ownerTeam, actor.team))
                 continue;
@@ -386,6 +540,26 @@ void CS2DSimulation::UpdateBullets(float dt) {
             bullet.x = prevX + (bullet.x - prevX) * nearest;
             bullet.y = prevY + (bullet.y - prevY) * nearest;
         }
+        const float traveledAtImpact = bullet.traveled - distance * (1 - nearest);
+        bool resolvedHeadshot = false;
+        if (hitActor != kInvalidActorId && stats && speed > .001f) {
+            if (const auto* hitTarget = FindActor(hitActor)) {
+                const auto& pose = BodyGeometry::Get(hitTarget->AppearanceKey(), ActorPoseSlot(*hitTarget));
+                const auto center = BodyGeometry::Transform({0, 0}, hitTarget->x, hitTarget->y, hitTarget->size,
+                    hitTarget->EffectiveAim(), static_cast<int>(hitTarget->animState), hitTarget->animTimer);
+                const Vec2 impact{bullet.x, bullet.y};
+                const float trace = std::min(hitTarget->size, std::max(0.0f, bullet.maxDist - traveledAtImpact));
+                const float dx = bullet.vx * trace / speed, dy = bullet.vy * trace / speed;
+                const float unobstructed = visibility_.FirstBulletWallFraction(
+                    impact.x, impact.y, impact.x + dx, impact.y + dy);
+                resolvedHeadshot = BodyGeometry::HeadIntersection(pose, impact,
+                    {impact.x + dx * unobstructed, impact.y + dy * unobstructed}, center,
+                    hitTarget->size, hitTarget->EffectiveAim()).has_value();
+            }
+        }
+        // 判定结束后立即恢复所有目标当前帧权威位置与碰撞姿态（尸体/掉落物保持现帧坐标）
+        restoreSavedPoses();
+
         if (hitActor == kInvalidActorId && wall < 1) {
             bullet.active = false;
             AddBulletVisual(bullet, prevX, prevY, bullet.x, bullet.y, true);
@@ -434,22 +608,8 @@ void CS2DSimulation::UpdateBullets(float dt) {
                 }
             }
 
-            const float traveled = bullet.traveled - distance * (1 - nearest);
-            bool headshot = false;
-            if (stats && speed > .001f) {
-                const auto& pose = BodyGeometry::Get(target.AppearanceKey(), ActorPoseSlot(target));
-                const auto center = BodyGeometry::Transform({0, 0}, target.x, target.y, target.size,
-                    target.EffectiveAim(), static_cast<int>(target.animState), target.animTimer);
-                // Classify the unobstructed path through the struck character using the pose's head mask.
-                const Vec2 impact{bullet.x, bullet.y};
-                const float trace = std::min(target.size, std::max(0.0f, bullet.maxDist - traveled));
-                const float dx = bullet.vx * trace / speed, dy = bullet.vy * trace / speed;
-                const float unobstructed = visibility_.FirstBulletWallFraction(
-                    impact.x, impact.y, impact.x + dx, impact.y + dy);
-                headshot = BodyGeometry::HeadIntersection(pose, impact,
-                    {impact.x + dx * unobstructed, impact.y + dy * unobstructed}, center,
-                    target.size, target.EffectiveAim()).has_value();
-            }
+            const float traveled = traveledAtImpact;
+            const bool headshot = resolvedHeadshot;
             int damage = bullet.damage;
             float penetration = WeaponDB::ArmorPen(bullet.weapon);
             if (headshot) {
@@ -509,6 +669,9 @@ void CS2DSimulation::UpdateBullets(float dt) {
         // 本步的视觉段：命中角色 / 命中玩家都在这里补上，
         // 高速弹当帧失活也能留下可见的一段。
         AddBulletVisual(bullet, prevX, prevY, bullet.x, bullet.y, segImpact);
+        if (bullet.hasLagComp) {
+            ++bullet.lagCompStepCount;
+        }
         if (reachedRange)
             bullet.active = false;
     }
@@ -1186,11 +1349,19 @@ void CS2DSimulation::OnCombatantKilled(Player &victim, Player *killer, WeaponId 
     // 倒地也会出声：附近单位听到后转向警戒
     EmitSound(SoundEventType::Death, victim.x, victim.y, victim.team, victimId);
 
-    // 敌方阵亡位置也是一种情报（会衰减）
-    if (victim.team != LocalActor().team) {
-        intel_.OnEnemySeen(victim.x, victim.y, clockSec_);
+    if (victim.team != Team::None) {
+        auto& contacts = ContactsOf(TeamManager::Opponent(victim.team));
+        contacts.erase(std::remove_if(contacts.begin(), contacts.end(),
+            [&](const EnemyContact& contact) { return contact.id == victimId; }), contacts.end());
     }
 
+    for (auto& ai : actorAi_) {
+        ai.heard.erase(std::remove_if(ai.heard.begin(), ai.heard.end(), [&](const HeardSound& sound) {
+            return sound.sourceId == victimId && (sound.type == SoundEventType::Footstep ||
+                sound.type == SoundEventType::Gunshot || sound.type == SoundEventType::Reload);
+        }), ai.heard.end());
+        if (ai.alertSource == victimId) ai.alertTimer = 0.0f;
+    }
     if (killer && killer != &victim) {
         if (IsHostile(victim, *killer)) {
             ++killer->kills;
@@ -1535,7 +1706,8 @@ void CS2DSimulation::TryPickupDropsFor(ActorId actorId, bool manual) {
 
         // 自动拾取（空槽才拾取）
         for (auto &drop : drops_) {
-            if (drop.id == WeaponId::None || drop.pickupDelay > 0.0f) continue;
+            if (drop.id == WeaponId::None || drop.pickupDelay > 0.0f ||
+                drop.autoPickupExcludedActor == actor.id) continue;
             if (std::hypot(actor.x - drop.x, actor.y - drop.y) > Tuning::DropPickupRadius) continue;
 
             // BOT 自动拾取时若身旁也有可捡该武器的存活真人，先让真人拾取
@@ -1549,7 +1721,8 @@ void CS2DSimulation::TryPickupDropsFor(ActorId actorId, bool manual) {
                         ? (h.grenadeCount < Player::MAX_GRENADES &&
                            h.CountGrenade(drop.id) < WeaponDB::GrenadeLimit(drop.id))
                         : (h.weapons[targetSlot] == WeaponId::None);
-                    if (hCanTake && std::hypot(h.x - drop.x, h.y - drop.y) <= Tuning::DropPickupRadius) {
+                    if (hCanTake && drop.autoPickupExcludedActor != h.id &&
+                        std::hypot(h.x - drop.x, h.y - drop.y) <= Tuning::DropPickupRadius) {
                         humanClaims = true;
                         break;
                     }

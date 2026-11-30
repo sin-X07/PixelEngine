@@ -190,6 +190,8 @@ private:
     int sceneIndex_ = 1;
     int displayedScene_ = 1;
     float sceneTransition_ = .5f;
+    bool menuFrameReady_ = false;
+    std::vector<uint8_t> outgoingFrame_;
     float presentationAspect_ = 16.0f / 9.0f;
     std::vector<std::unique_ptr<Menu3DModel>> chickens_;
     std::vector<std::unique_ptr<Menu3DModel>> focusWeapons_;   // AK / 手枪 / 匕首

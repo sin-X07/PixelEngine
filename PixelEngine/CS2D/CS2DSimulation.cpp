@@ -49,6 +49,37 @@ ActorId CS2DSimulation::ActorIdOf(const Player& actor) const {
     return static_cast<ActorId>(ptr - base);
 }
 
+std::pair<int,int> CS2DSimulation::TakeoverScore() const {
+    if (takeoverHome_ == kInvalidActorId) return {takeoverKills_, takeoverDeaths_};
+    return {takeoverKills_ + LocalActor().kills - takeoverStartKills_,
+            takeoverDeaths_ + LocalActor().deaths - takeoverStartDeaths_};
+}
+
+void CS2DSimulation::FinishTakeover() {
+    if (takeoverHome_ == kInvalidActorId) return;
+    const auto score = TakeoverScore();
+    takeoverKills_ = score.first;
+    takeoverDeaths_ = score.second;
+    LocalActor().controller = ControllerKind::Bot;
+    localActorId_ = takeoverHome_;
+    takeoverHome_ = kInvalidActorId;
+}
+
+bool CS2DSimulation::TakeOverBot(ActorId target) {
+    Player* bot = FindActor(target);
+    if (mode_ == MatchMode::DeathMatch || LocalActor().alive || round_.IsDecided() ||
+        !bot || !bot->IsBot() || !bot->alive || bot->team != LocalActor().team) return false;
+    FinishTakeover();
+    takeoverHome_ = localActorId_;
+    takeoverStartKills_ = bot->kills;
+    takeoverStartDeaths_ = bot->deaths;
+    bot->controller = ControllerKind::Human;
+    bot->interactHeld = false;
+    actorAi_[target].defusing = false;
+    localActorId_ = target;
+    return true;
+}
+
 void CS2DSimulation::SetLocalActorId(ActorId id) {
     if (id >= 0 && id < static_cast<ActorId>(actors_.size())) {
         localActorId_ = id;
@@ -181,7 +212,7 @@ bool CS2DSimulation::LoadMapHeadless(const std::string& resolvedTMJPath, bool re
         sr.scopeReason = Presentation::ScopeResetReason::MatchExit;
         EmitSimEvent(std::move(sr));
     }
-    intel_.Build(world_.get(), clockSec_);
+    for (auto& intel : teamIntel_) intel.Build(world_.get(), clockSec_);
     return true;
 }
 
@@ -218,12 +249,20 @@ void CS2DSimulation::ResetToNewMatch() {
     contactsCT_.clear();
 
     teams_.Reset();
-    teams_.SetScoreToWin(8);
+    const int coachGenT = coachT_.gen;
+    const int coachGenCT = coachCT_.gen;
+    coachT_ = {};
+    coachCT_ = {};
+    coachT_.gen = coachGenT;
+    coachCT_.gen = coachGenCT;
+    teams_.SetScoreToWin(TeamManager::kScoreToWin);
     round_.Reset(RoundConfig{});
     economy_.Reset();
     prevPhase_ = round_.Phase();
 
     actors_.assign(1, Player{});
+    takeoverHome_ = kInvalidActorId;
+    takeoverKills_ = takeoverDeaths_ = 0;
     localActorId_ = 0;
     Player& local = actors_[0];
     local.id = 0;
@@ -236,7 +275,6 @@ void CS2DSimulation::ResetToNewMatch() {
     EnsureBotAi();
     ResetFootstepStride();
     SpawnPlayer(local);
-    SetupObjective();
 
     nextBotNameIndex_ = 0;
     const Team mySide    = LocalActor().team;
@@ -266,18 +304,8 @@ void CS2DSimulation::ResetToNewMatch() {
               << " 玩家阵营=" << (LocalActor().team == Team::T ? "T" : "CT")
               << " 实际人数 T=" << nT << " CT=" << nCT << std::endl;
 
-    AssignBombCarrier();
-    SnapshotRoundEconomy();
-    AssignSquadRoles();
-    CoachResetRound();
-    CoachFor(Team::T).buyPlan  = DecideBuyPlan(Team::T);
-    CoachFor(Team::CT).buyPlan = DecideBuyPlan(Team::CT);
-    botBuyPending_ = true;
-    botBuyDoneT_   = false;
-    botBuyDoneCT_  = false;
-    botBuyTimer_   = (coachLlmEnabled_ && coachLlm_) ? 7.5f : 0.0f;
-    CoachOnEvent(Team::T,  CoachEventType::RoundStart);
-    CoachOnEvent(Team::CT, CoachEventType::RoundStart);
+    SetupObjective();
+    PrepareRound();
     for (size_t i = 0; i < actors_.size(); ++i) {
         if (!actors_[i].IsBot()) continue;
         std::cout << "  " << actors_[i].name << " (" << TeamName(actors_[i].team) << ") 角色: "
@@ -361,7 +389,7 @@ int CS2DSimulation::PurchaseQuantityOf(const Player& actor, const Presentation::
 }
 
 Presentation::BuyCode CS2DSimulation::EvaluatePurchaseFor(
-    ActorId actorId, const Presentation::BuyRequest& request) const {
+    ActorId actorId, const Presentation::BuyRequest& request, bool dropForTeam) const {
     using Presentation::BuyCode;
     const Player* actorPtr = FindActor(actorId);
     if (!actorPtr) return BuyCode::PlayerDead;
@@ -370,6 +398,7 @@ Presentation::BuyCode CS2DSimulation::EvaluatePurchaseFor(
     if (request.kind != Presentation::BuyKind::Weapon &&
         request.kind != Presentation::BuyKind::Armor &&
         request.kind != Presentation::BuyKind::DefuseKit) return BuyCode::InvalidItem;
+    if (dropForTeam && request.kind != Presentation::BuyKind::Weapon) return BuyCode::InvalidItem;
     if (request.kind == Presentation::BuyKind::Armor) {
         if (request.armorTier < 1 || request.armorTier > 2) return BuyCode::InvalidItem;
     } else if (request.kind == Presentation::BuyKind::Weapon) {
@@ -378,6 +407,8 @@ Presentation::BuyCode CS2DSimulation::EvaluatePurchaseFor(
         const WeaponDef& def = WeaponDB::Get(request.weapon);
         if (def.price <= 0) return BuyCode::InvalidItem;
         if (def.slot == WeaponSlotKind::Melee) return BuyCode::InvalidItem;
+        if (dropForTeam && def.slot != WeaponSlotKind::Primary && def.slot != WeaponSlotKind::Secondary)
+            return BuyCode::InvalidItem;
     }
 
     if (request.kind == Presentation::BuyKind::DefuseKit && actor.team != Team::CT)
@@ -400,7 +431,7 @@ Presentation::BuyCode CS2DSimulation::EvaluatePurchaseFor(
         const bool isGrenade =
             request.kind == Presentation::BuyKind::Weapon &&
             WeaponDB::Get(request.weapon).slot == WeaponSlotKind::Grenade;
-        if (!isGrenade && PurchaseQuantityOf(actor, request) > 0) {
+        if (!dropForTeam && !isGrenade && PurchaseQuantityOf(actor, request) > 0) {
             return BuyCode::AlreadyEquipped;
         }
     }
@@ -424,7 +455,7 @@ Presentation::BuyCode CS2DSimulation::EvaluatePurchaseFor(
 }
 
 Presentation::BuyResult CS2DSimulation::ExecutePurchaseFor(
-    ActorId actorId, const Presentation::BuyRequest& request) {
+    ActorId actorId, const Presentation::BuyRequest& request, bool dropForTeam) {
     Presentation::BuyResult result;
     result.request = request;
     Player* actorPtr = FindActor(actorId);
@@ -433,11 +464,20 @@ Presentation::BuyResult CS2DSimulation::ExecutePurchaseFor(
         return result;
     }
     Player& actor = *actorPtr;
-    result.code = EvaluatePurchaseFor(actorId, request);
+    result.code = EvaluatePurchaseFor(actorId, request, dropForTeam);
     result.moneyAfter = actor.money;
     result.quantityAfter = PurchaseQuantityOf(actor, request);
 
     if (result.code != Presentation::BuyCode::Ok) {
+        if (dropForTeam) {
+            SimEvent ev{};
+            ev.type = SimEventType::BuyResult;
+            ev.actorId = actorId;
+            ev.buyRequest = request;
+            ev.buyResult = result;
+            ev.flagB = true;
+            EmitSimEvent(std::move(ev));
+        }
         return result;
     }
 
@@ -449,7 +489,25 @@ Presentation::BuyResult CS2DSimulation::ExecutePurchaseFor(
     receipt.armorTier = request.kind == Presentation::BuyKind::Armor ? request.armorTier : 0;
     receipt.previousArmor = actor.armor;
     receipt.previousHelmet = actor.helmet;
-    if (request.kind == Presentation::BuyKind::DefuseKit) {
+    if (dropForTeam) {
+        const auto& def = WeaponDB::Get(request.weapon);
+        const float x = actor.x + std::cos(actor.aimAngle) * 40.0f;
+        const float y = actor.y + std::sin(actor.aimAngle) * 40.0f;
+        const bool clear = pathFinder_.IsWalkableWorld(x, y) &&
+            visibility_.FirstBulletWallFraction(actor.x, actor.y, x, y) >= 1.0f;
+        DroppedItem item{};
+        item.id = request.weapon;
+        item.x = clear ? x : actor.x;
+        item.y = clear ? y : actor.y;
+        item.magAmmo = def.magazine;
+        item.reserveAmmo = Player::ReserveCapacity(def);
+        item.hasAmmoState = true;
+        item.equipment = receipt;
+        item.autoPickupExcludedActor = actorId;
+        item.pickupDelay = 0.8f;
+        drops_.push_back(item);
+        actor.money -= receipt.paid;
+    } else if (request.kind == Presentation::BuyKind::DefuseKit) {
         actor.kitEquipment = receipt;
         actor.money -= 400;
         actor.hasDefuseKit = true;
@@ -537,6 +595,7 @@ Presentation::BuyResult CS2DSimulation::ExecutePurchaseFor(
     buyEv.y = actor.y;
     buyEv.buyRequest = request;
     buyEv.buyResult = result;
+    buyEv.flagB = dropForTeam;
     if (request.kind == Presentation::BuyKind::Weapon &&
         WeaponDB::Get(request.weapon).cls == WeaponClass::Grenade) {
         buyEv.flagD = true;
@@ -865,6 +924,52 @@ void CS2DSimulation::QuickSwitchWeaponFor(ActorId actorId) {
     SwitchWeaponSlotFor(actorId, slot);
 }
 
+std::array<int, CS2DSimulation::Player::MAX_GRENADES>
+CS2DSimulation::Player::GrenadeSelectionOrder() const {
+    std::array<int, MAX_GRENADES> indices{0, 1, 2, 3};
+    std::stable_sort(indices.begin(), indices.begin() + grenadeCount, [&](int a, int b) {
+        return grenades[a] < grenades[b];
+    });
+    return indices;
+}
+
+void CS2DSimulation::SelectGrenadeFor(ActorId actorId, WeaponId id) {
+    const Player* actor = FindActor(actorId);
+    if (!actor || !actor->alive || id == WeaponId::None) return;
+    if (actor->weaponSlot == 3 && actor->ActiveGrenade() == id) return;
+    for (int i = 0; i < actor->grenadeCount; ++i) {
+        if (actor->grenades[i] != id) continue;
+        SwitchWeaponSlotFor(actorId, 3, i);
+        return;
+    }
+}
+
+void CS2DSimulation::CycleWeaponFor(ActorId actorId, int steps) {
+    const Player* actor = FindActor(actorId);
+    if (!actor || !actor->alive || steps == 0) return;
+    struct Selection { int slot; int grenade; };
+    std::array<Selection, 4 + Player::MAX_GRENADES> choices{};
+    int count = 0;
+    for (int slot = 0; slot < 3; ++slot) {
+        if (actor->weapons[slot] != WeaponId::None) choices[count++] = {slot, -1};
+    }
+    const auto order = actor->GrenadeSelectionOrder();
+    for (int i = 0; i < actor->grenadeCount; ++i) choices[count++] = {3, order[i]};
+    if (ActorCarriesC4(*actor)) choices[count++] = {4, -1};
+    if (count == 0) return;
+
+    int current = steps > 0 ? -1 : 0;
+    for (int i = 0; i < count; ++i) {
+        if (choices[i].slot == actor->weaponSlot &&
+            (choices[i].slot != 3 || choices[i].grenade == actor->grenadeSlot)) {
+            current = i;
+            break;
+        }
+    }
+    const auto next = choices[(current + steps % count + 2 * count) % count];
+    SwitchWeaponSlotFor(actorId, next.slot, next.grenade);
+}
+
 void CS2DSimulation::SwitchWeaponSlotFor(ActorId actorId, int slot, int grenadeIndex) {
     if (slot < 0 || slot > 4) return;
     Player* actorPtr = FindActor(actorId);
@@ -879,8 +984,13 @@ void CS2DSimulation::SwitchWeaponSlotFor(ActorId actorId, int slot, int grenadeI
         actor.equipment[4].epoch = purchaseEpoch_;
     } else if (slot == 3) {
         if (actor.grenadeCount <= 0) return;
-        if (grenadeIndex < 0) grenadeIndex = slot == actor.weaponSlot ?
-            (actor.grenadeSlot + 1) % actor.grenadeCount : actor.grenadeSlot;
+        if (grenadeIndex < 0) {
+            const auto order = actor.GrenadeSelectionOrder();
+            const auto end = order.begin() + actor.grenadeCount;
+            const auto current = std::find(order.begin(), end, actor.grenadeSlot);
+            grenadeIndex = slot == actor.weaponSlot && current != end
+                ? order[(current - order.begin() + 1) % actor.grenadeCount] : order[0];
+        }
         if (grenadeIndex >= actor.grenadeCount) return;
     } else if (actor.weapons[slot] == WeaponId::None) {
         return;
@@ -956,6 +1066,9 @@ void CS2DSimulation::Step(float dt, const std::vector<InputCmd>& cmds) {
     for (const auto& cmd : cmds) {
         Player* actor = FindActor(cmd.actorId);
         if (!actor || !actor->IsHuman()) continue;
+
+        actor->hasLagComp = cmd.hasLagComp;
+        actor->lagCompTargetTick = cmd.lagCompTargetTick;
 
         if (cmd.Has(InputButton::Drop))        DropCurrentWeaponFor(cmd.actorId);
         if (cmd.Has(InputButton::QuickSwitch)) QuickSwitchWeaponFor(cmd.actorId);
@@ -1113,7 +1226,7 @@ void CS2DSimulation::StepActors(float dt, const std::vector<std::pair<ActorId, A
 
     UpdateRoundFlow(dt);
     UpdateTeamContacts(dt);
-    intel_.Update(dt);
+    for (auto& intel : teamIntel_) intel.Update(dt);
 
     const bool frozen  = (mode_ != MatchMode::DeathMatch) && round_.IsFrozen();
     const bool canMove = !frozen;
@@ -1219,6 +1332,7 @@ void CS2DSimulation::ResetFootstepStride() {
 }
 
 void CS2DSimulation::ResetFootstepStride(Player& actor) {
+    actor.lastFootstepTime = -1.f;
     actor.footstepStride = 0.0f;
     actor.footstepLastValid = false;
 }
@@ -1243,12 +1357,15 @@ int CS2DSimulation::AccumulateFootstep(Player& actor, bool positional) {
         actor.footstepStride = 0.0f;
         return 0;
     }
-    if (moved <= 0.0f) return 0;
+    if (moved <= .001f) return 0;
+    if (clockSec_ - actor.lastFootstepTime > .75f || actor.lastFootstepTime > clockSec_)
+        actor.footstepStride = std::max(actor.footstepStride, Tuning::FootstepStride - 3.0f);
     actor.footstepStride += moved;
     if (actor.footstepStride < Tuning::FootstepStride) return 0;
 
     // Discard extra whole strides after a frame hitch to avoid clustered sounds.
     actor.footstepStride = std::fmod(actor.footstepStride, Tuning::FootstepStride);
+    actor.lastFootstepTime = clockSec_;
     ++actor.footstepCount;
     SimEvent ev;
     ev.type = SimEventType::FootstepEvent;
@@ -1411,10 +1528,42 @@ bool CS2DSimulation::ExecuteRefundFor(ActorId actorId, const Presentation::BuyRe
 
 void CS2DSimulation::SetActorTeam(ActorId id, Team team) {
     if (Player* p = FindActor(id)) {
+        if (p->team != team && mode_ == MatchMode::BombDefusal && !bombPlanted_ &&
+            bombCarrier_ == id && team != Team::T) {
+            DropC4(p->x, p->y);
+        }
         p->team = team;
         if (id == localActorId_) {
             desiredPlayerTeam_ = team;
         }
+    }
+}
+
+void CS2DSimulation::ClearActorTransientOnDisconnect(ActorId id, bool dropBomb) {
+    Player* p = FindActor(id);
+    if (!p) return;
+
+    if (dropBomb && mode_ == MatchMode::BombDefusal && !bombPlanted_ && bombCarrier_ == id) {
+        DropC4(p->x, p->y);
+    }
+
+    p->fireHeld = false;
+    p->interactHeld = false;
+    p->prevMouseDown = false;
+    p->stealth = false;
+    p->scoped = false;
+    p->scopeLevel = 0;
+    p->scopeEngagement = 0.0f;
+    p->hasLagComp = false;
+    p->lagCompTargetTick = 0.0f;
+    p->plantProgress = 0.0f;
+    p->defuseProgress = 0.0f;
+    p->aimKick = 0.0f;
+
+    if (activeDefuser_ == id) {
+        activeDefuser_ = kInvalidActorId;
+        defuseProgress_ = 0.0f;
+        defuseRemaining_ = 0.0f;
     }
 }
 
@@ -1424,8 +1573,9 @@ void CS2DSimulation::ApplyNetworkMatchState(
     bool bombPlanted, bool bombDropped, bool bombIntel,
     ActorId bombCarrier, ActorId activeDefuser,
     float bombTimer, float bombX, float bombY,
-    float defuseProgress, float defuseRemaining, float plantProgress) {
+    float defuseProgress, float defuseRemaining, float plantProgress, bool matchOver) {
     teams_.SetScores(scoreT, scoreCT);
+    teams_.SetNetworkFinished(matchOver);
     round_.ApplyNetworkState(phase, roundNumber, lastWinner, phaseRemaining, elapsed);
     prevPhase_ = round_.Phase();
 
@@ -1663,5 +1813,21 @@ void CS2DSimulation::PushNetworkKillFeed(KillFeedEntry entry) {
     killFeed_.insert(killFeed_.begin(), std::move(entry));
     if (killFeed_.size() > 6) {
         killFeed_.resize(6);
+    }
+}
+
+void CS2DSimulation::UpdateNetworkRadarContacts(
+    float dt, Team viewerTeam,
+    const std::vector<std::pair<ActorId, Vec2>>& visibleEnemies) {
+    for (int side = 0; side < 2; ++side) {
+        auto& list = (side == 0) ? contactsT_ : contactsCT_;
+        for (auto& c : list) c.age += dt;
+        list.erase(std::remove_if(list.begin(), list.end(),
+                                  [](const EnemyContact& c) { return c.age > CONTACT_MEMORY; }),
+                   list.end());
+    }
+    if (viewerTeam != Team::T && viewerTeam != Team::CT) return;
+    for (const auto& ve : visibleEnemies) {
+        ReportContact(viewerTeam, ve.first, ve.second.x, ve.second.y);
     }
 }

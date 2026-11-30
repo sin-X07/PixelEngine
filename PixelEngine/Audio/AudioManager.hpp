@@ -75,7 +75,7 @@ private:
     Mix_Chunk* WeaponFireChunk(WeaponId id) const;
     Mix_Chunk* WeaponSwitchChunk(WeaponId id) const;
     int PlayChunkAt(Mix_Chunk* chunk, float sourceX, float sourceY,
-                     float listenerX, float listenerY, int channel = -1);
+                     float listenerX, float listenerY, float range, int channel = -1);
     void PositionChannel(int channel, float sourceX, float sourceY,
                          float listenerX, float listenerY, float fullRange, float maxRange);
 
@@ -101,6 +101,7 @@ public:
     void PauseMusic();
     void ResumeMusic();
     void StopMusic();
+    void StopEffects();
     bool IsMusicPlaying() const {
         return audioInitialized && Mix_PlayingMusic() != 0;
     }
@@ -135,6 +136,7 @@ public:
                           float listenerX, float listenerY) override;
 
     // 切枪：优先使用该武器的独立素材，未配置时使用类别兜底。
+    void PlaySwitchOnChannel(WeaponId,float,float,float,float,bool,int) override;
     void PlayWeaponSwitch(WeaponId id) override;
     void PlayWeaponSwitchAt(WeaponId id, float sourceX, float sourceY,
                             float listenerX, float listenerY) override;

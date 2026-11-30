@@ -102,6 +102,13 @@ std::string CS2DSimulation::GetCoachHudText(Team t) const {
     if (bombDropped_ && t == Team::T) return "C4 已掉落 · 回收炸弹";
     const auto& plan = GetCoachPlan(t);
     if (!plan.valid || (plan.expiresAt > 0 && clockSec_ >= plan.expiresAt)) return {};
+    const auto& coach = CoachFor(t);
+    if (!bombDropped_ && clockSec_ < coach.tacticalOrderUntil) return plan.reason;
+    if (plan.intent == PlanIntent::Default && round_.IsFrozen()) {
+        if (t == Team::CT) return "分守 A/B · 中路机动";
+        if (plan.target == "MID") return "先控中路";
+        if (plan.target.empty()) return "A/B 分路探点";
+    }
     std::string order = IntentName(plan.intent);
     if (plan.intent == PlanIntent::Save && round_.IsFrozen())
         return "经济局 · 节省装备";
@@ -207,13 +214,16 @@ void CS2DSimulation::CoachUpdate(float dt) {
         if (rotateCheckTimer_ >= 0.75f) {
             rotateCheckTimer_ = 0.0f;
             CoachTryRotate(Team::T);
+            CoachTryRotate(Team::CT);
         }
     }
 
     // 转点中止：时间不够或突然少两个以上，撤回原目标（避免送人头）
     for (Team t : {Team::T, Team::CT}) {
         CoachState& st = CoachFor(t);
-        if (!st.plan.valid) continue;
+        if (!st.plan.valid || clockSec_ < st.tacticalOrderUntil) continue;
+        if (st.tacticalOrderUntil > 0.0f && st.plan.createdAt == st.rotateAt &&
+            st.plan.source == "rule") continue;
         const bool rotating = (st.plan.intent == PlanIntent::RotateA ||
                                st.plan.intent == PlanIntent::RotateB);
         if (!rotating) continue;
@@ -313,7 +323,8 @@ void CS2DSimulation::CoachUpdate(float dt) {
     // 只有"沉默"超过 SilentSeconds 才主动重新评估一次（交给规则/LLM 思考下一步）。
     for (Team t : {Team::T, Team::CT}) {
         CoachState& st = CoachFor(t);
-        if (!(st.plan.valid && st.planExpiresAt > 0.0f && clockSec_ > st.planExpiresAt)) continue;
+        if (!(st.plan.valid && st.planExpiresAt > 0.0f && clockSec_ > st.planExpiresAt) ||
+            clockSec_ < st.tacticalOrderUntil) continue;
 
         const bool silentTooLong =
             (clockSec_ - st.plan.createdAt) >= Tuning::ai::SilentSeconds;
@@ -387,6 +398,8 @@ void CS2DSimulation::CoachThink(Team t, const CoachEvent& ev) {
     // P2-2: the last 20s of a round without a plant is as critical as TimeLow --
     // a replan here must rush (T) / hold sites (CT), never drift back to Default.
     const bool lateRound = !bombPlanted_ && round_.IsLive() && GetRoundRemaining() <= 20.0f;
+    if (clockSec_ < st.tacticalOrderUntil && !bombPlanted_ && !bombDropped_ && !lateRound)
+        return;
     const bool criticalEv =
         ev.type == CoachEventType::RoundStart ||
         ev.type == CoachEventType::BombPlanted ||
@@ -555,11 +568,6 @@ void CS2DSimulation::CoachThink(Team t, const CoachEvent& ev) {
     }
 
     CoachApplyPlan(t);
-
-    // 信息驱动转点：规则已出计划，若有充分情报再改打另一侧
-    if (mode_ == MatchMode::BombDefusal && !bombPlanted_ && t == Team::T) {
-        CoachTryRotate(t);
-    }
 
 
     // 规则计划先落地（保证零延迟），再异步向 LLM 要一份更好的
@@ -1006,8 +1014,8 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
         }
     }
     // T15：情报 heat 全量——热侧避开、冷侧主攻。
-    const float heatA = intel_.HeatOfSide(world_.get(), "A");
-    const float heatB = intel_.HeatOfSide(world_.get(), "B");
+    const float heatA = IntelFor(t).HeatOfSide(world_.get(), "A");
+    const float heatB = IntelFor(t).HeatOfSide(world_.get(), "B");
     // T32：分侧敌人数（存活 + 近期接触，区别于 heat）。
     int enemyCountA = 0, enemyCountB = 0;
     for (const auto& b : actors_) {
@@ -1087,13 +1095,13 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
             const float heatMine = (side == 'A') ? heatA : heatB;
             const float heatOther = (side == 'A') ? heatB : heatA;
             // 热差：另一侧明显更热才主攻本侧（有情报时）。
-            if (intel_.ObservationCount() >= 1) s += (heatOther - heatMine) * Tuning::ai::ScoreHeatDelta;
+            if (IntelFor(t).ObservationCount() >= 1) s += (heatOther - heatMine) * Tuning::ai::ScoreHeatDelta;
             return s;
         };
         const float economyBoost = (st.buyPlan == BuyPlan::Full || st.buyPlan == BuyPlan::Half)
                                        ? Tuning::ai::ScoreEconomyMul : 0.0f;
         // 历史连败换点信号（原有逻辑保留）：avoidA/avoidB 直接指定换侧。
-        const bool haveIntel = intel_.ObservationCount() >= 1;
+        const bool haveIntel = IntelFor(t).ObservationCount() >= 1;
         for (char side : {'A', 'B'}) {
             float base = sideScore(side);
             const bool ctrl = (side == 'A') ? controlA : controlB;
@@ -1216,7 +1224,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
             plan.templateDefault = true;
             // T06：时间差打法——「按情报」才设分支（20s 后转 Rush 冷侧）。
             // 无情报不预支 rush：控中换信息就是本回合的完整计划，避免每回合开局都自动冲。
-            if (intel_.ObservationCount() >= 2) {
+            if (IntelFor(t).ObservationCount() >= 2) {
                 plan.hasBranch = true;
                 plan.branchAfterSec = 20.0f;
                 // P2-4: branch varies by signal (see pickBranch); rotate side is the
@@ -1270,7 +1278,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
         }
         // T06：Default 计划设时间差分支——「按情报」才预支 20s 后的 rush
         // （另一侧更热才转；无情报时保持 Default 分兵换信息，不预支）。
-        if (plan.intent == PlanIntent::Default && plan.target.empty() && intel_.ObservationCount() >= 2) {
+        if (plan.intent == PlanIntent::Default && plan.target.empty() && IntelFor(t).ObservationCount() >= 2) {
             plan.hasBranch = true;
             plan.branchAfterSec = 20.0f;
             // P2-4: branch varies by signal (see pickBranch); rotate side is the
@@ -1312,8 +1320,8 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
             if (m1.enemyAttackSide == "B" && m2.enemyAttackSide == "B") enemyRepeatsB = true;
         }
         // 情报热度也作为重防依据：某侧 heat 高 + 观察 ≥1 → 重防该侧（无情报不赌点）。
-        const bool stackA = enemyRepeatsA || (intel_.ObservationCount() >= 1 && heatA - heatB >= 0.4f);
-        const bool stackB = enemyRepeatsB || (intel_.ObservationCount() >= 1 && heatB - heatA >= 0.4f);
+        const bool stackA = enemyRepeatsA || (IntelFor(t).ObservationCount() >= 1 && heatA - heatB >= 0.4f);
+        const bool stackB = enemyRepeatsB || (IntelFor(t).ObservationCount() >= 1 && heatB - heatA >= 0.4f);
 
         if (stackA) {
             plan.intent = PlanIntent::StackA;
@@ -1671,8 +1679,8 @@ void CS2DSimulation::TraceWiring(Team t, const char* guard, const char* sanitize
         o += ",\"utilArea\":\"" + JsonEscape(so.utilArea) + "\"}";
     }
     o += "],\"signals\":{";
-    o += "\"heatA\":" + std::to_string(intel_.HeatOfSide(world_.get(), "A"));
-    o += ",\"heatB\":" + std::to_string(intel_.HeatOfSide(world_.get(), "B"));
+    o += "\"heatA\":" + std::to_string(IntelFor(t).HeatOfSide(world_.get(), "A"));
+    o += ",\"heatB\":" + std::to_string(IntelFor(t).HeatOfSide(world_.get(), "B"));
     // 敌枪构成（五类计数）
     int sniper = 0, rifle = 0, smg = 0, shotgun = 0, pistol = 0;
     for (const auto& b : actors_) {
@@ -1948,9 +1956,9 @@ void CS2DSimulation::SanitizeCoachPlan(Team t, TeamPlan& plan) {
     if (plan.intent == PlanIntent::StackA || plan.intent == PlanIntent::StackB) {
         const std::string side = (plan.intent == PlanIntent::StackA) ? "A" : "B";
         const std::string other = (side == "A") ? "B" : "A";
-        const float heatSide  = intel_.HeatOfSide(world_.get(), side);
-        const float heatOther = intel_.HeatOfSide(world_.get(), other);
-        if (intel_.ObservationCount() < 1 || heatSide - heatOther < 0.4f) {
+        const float heatSide  = IntelFor(t).HeatOfSide(world_.get(), side);
+        const float heatOther = IntelFor(t).HeatOfSide(world_.get(), other);
+        if (IntelFor(t).ObservationCount() < 1 || heatSide - heatOther < 0.4f) {
             reshapeDefault();
             plan.reason += "（无情报不赌点）";
             std::cout << "[Coach] CT 防单点：stack_" << side
@@ -2068,6 +2076,7 @@ void CS2DSimulation::CoachApplyPlan(Team t) {
         const SlotOrder& so = st.plan.slots[si];
         auto& bot = actors_[i];
         auto& ai = AiAt(i);
+        ai.coachSlot = static_cast<int>(si);
 
         switch (so.role) {
             case CoachRole::Entry:  SetBotRole(i, BotRole::Entry);   break;
@@ -2083,8 +2092,15 @@ void CS2DSimulation::CoachApplyPlan(Team t) {
             std::uniform_real_distribution<float> jit(-36.0f, 36.0f);
             cx = bot.x + jit(rng_);
             cy = bot.y + jit(rng_);
-            ai.goalArea = std::string();
+            std::string entrance;
+            Vec2 anchor;
+            if (FindSaveAnchor(i,anchor,entrance)) { cx=anchor.x; cy=anchor.y; }
+            ai.goalArea.clear();
             SetBotGoal(i, cx, cy, BotRuntime::GoalSource::Coach, /*force=*/true);
+            float lx,ly;
+            if (!entrance.empty() && AreaCenterByName(entrance,lx,ly))
+                ai.lookAngle=std::atan2(ly-cy,lx-cx);
+            ai.scanBaseValid=false;
             actorSquad_[i].site = -1;
             ++holdOk;
             detail << " #" << si << "=(save)";
@@ -2257,16 +2273,11 @@ void CS2DSimulation::CoachRecordRound(Team t, bool won) {
     m.plantSite        = (world_ && bombX_ && bombY_) ? world_->FindAreaAt(bombX_, bombY_)
                                                      : std::string();
     m.firstContactArea = st.firstContactArea;
-    // T13：敌方习惯——从对手记忆推导敌方最近主攻侧（本回合对手的主攻 target）。
-    {
-        const CoachState& opp = CoachFor(TeamManager::Opponent(t));
-        const TeamPlan& oppPlan = opp.plan;
-        if (oppPlan.target == "A" || oppPlan.target == "B") {
-            m.enemyAttackSide = oppPlan.target;
-        } else if (!opp.memory.empty()) {
-            const RoundMemo& om = opp.memory.back();
-            if (om.target == "A" || om.target == "B") m.enemyAttackSide = om.target;
-        }
+    if (t == Team::CT) {
+        const char plantedSide = AreaSideOf(m.plantSite);
+        if (plantedSide == 'A' || plantedSide == 'B') m.enemyAttackSide.assign(1, plantedSide);
+        else if (st.peakObserved[0] >= 2 && st.peakObserved[0] > st.peakObserved[1]) m.enemyAttackSide = "A";
+        else if (st.peakObserved[1] >= 2 && st.peakObserved[1] > st.peakObserved[0]) m.enemyAttackSide = "B";
     }
     m.deaths           = st.deaths;
 
@@ -2299,6 +2310,13 @@ void CS2DSimulation::CoachResetRound() {
         st.matchPointFired = false;
         st.llmPending      = false;
         st.llmAnswered     = false;
+        st.rotateAt        = -999.0f;
+        st.rotateFrom.clear();
+        st.rotateTo.clear();
+        st.tacticalOrderUntil = 0.0f;
+        st.pressureSide = '?';
+        st.pressureChecks = 0;
+        st.peakObserved = {};
     }
     for (size_t i = 0; i < actors_.size(); ++i) ClearBotGoal(i);
 }
@@ -2373,7 +2391,7 @@ void CS2DSimulation::SnapshotRoundEconomy() {
 // 队伍平均余额（含玩家）
 bool CS2DSimulation::LowEconomyAverage(Team t) const {
     // 手枪局有自己的节奏，不按 eco 处理；阈值 1800 更接近 CS 的经济线
-    if (round_.RoundNumber() <= 1) return false;
+    if (IsPistolRound()) return false;
     if (mode_ == MatchMode::DeathMatch) return false;
     return GetRoundStartEconomy(t) < 1800;
 }
@@ -2386,7 +2404,7 @@ BuyPlan CS2DSimulation::DecideBuyPlan(Team t) const {
     const int oppAvg = GetRoundStartEconomy(TeamManager::Opponent(t));
 
     // 手枪局：能买甲/雷就花，别按“穷局”直接空手。
-    if (round_.RoundNumber() <= 1) return BuyPlan::Force;
+    if (IsPistolRound()) return BuyPlan::Force;
 
     const CoachState& st = CoachFor(t);
 
@@ -2459,92 +2477,158 @@ bool CS2DSimulation::ShouldSaveNow(Team t) const {
 }
 
 bool CS2DSimulation::CanRotateNow(Team t) const {
-    if (mode_ != MatchMode::BombDefusal) return false;
-    if (bombPlanted_) return false;
-    if (bombDropped_) return false;
-    if (t != Team::T) return false;
-    if (!round_.IsLive()) return false;
-    if (round_.PhaseRemaining() < 30.0f) return false;
-    if (AliveCount(t) + 1 < AliveCount(TeamManager::Opponent(t))) return false;
-    if (clockSec_ - lastRotateAt_ < 8.0f) return false;
-    if (intel_.ObservationCount() < Tuning::ai::RotateMinIntel) return false;
-
-    const CoachState& st = CoachFor(t);
-    if (!st.plan.valid) return false;
-    if (st.plan.intent != PlanIntent::Default) return false;
-    if (clockSec_ - st.plan.createdAt < Tuning::ai::RotateMinPlanAge) return false;
-
-    // 已经有人进包点 / C4 携带者接近包点：优先下包，不转点。
-    if (world_) {
-        for (const auto& b : actors_) {
-            if (!b.IsActive() || !b.alive || b.team != Team::T) continue;
-            if (world_->FindBombSiteAt(b.x, b.y)) return false;
-            if (b.id == bombCarrier_) {
-                for (const auto& s : world_->GetBombSites()) {
-                    const float dx = s.cx - b.x, dy = s.cy - b.y;
-                    if (dx * dx + dy * dy < 280.0f * 280.0f) return false;
-                }
-            }
-        }
-    }
-    return true;
+    if (!world_ || mode_ != MatchMode::BombDefusal || bombPlanted_ || bombDropped_ ||
+        !round_.IsLive() || round_.IsDecided()) return false;
+    const auto& state = CoachFor(t);
+    if (!state.plan.valid || state.plan.intent == PlanIntent::Save ||
+        clockSec_ - state.rotateAt < Tuning::ai::TacticalOrderCooldown) return false;
+    if (t == Team::CT) return round_.PhaseRemaining() >= 12.0f;
+    if (IntelFor(t).ObservationCount() < 2) return false;
+    const auto* carrier = FindActor(bombCarrier_);
+    return carrier && carrier->alive && carrier->team == t && carrier->plantProgress <= 0.0f &&
+           !world_->FindBombSiteAt(carrier->x, carrier->y) && round_.PhaseRemaining() >= 20.0f;
 }
 
 void CS2DSimulation::CoachTryRotate(Team t) {
+    if (!world_ || !round_.IsLive() || round_.IsDecided()) return;
+    auto& state = CoachFor(t);
+    std::array<int, 2> pressure{};
+    for (const auto& contact : ContactsOf(t)) {
+        if (contact.age > Tuning::ai::SiteContactFreshSec) continue;
+        const auto* site = world_->FindBombSiteAt(contact.x, contact.y);
+        const char side = site && !site->name.empty() ? site->name.front()
+                                                    : AreaSideOf(world_->FindAreaAt(contact.x, contact.y));
+        if (side == 'A' || side == 'B') ++pressure[side == 'B' ? 1 : 0];
+    }
+    for (size_t i = 0; i < pressure.size(); ++i)
+        state.peakObserved[i] = std::max(state.peakObserved[i], pressure[i]);
+
     if (!CanRotateNow(t)) return;
+    const bool defending = t == Team::CT;
+    const Player* carrier = FindActor(bombCarrier_);
+    char from = AreaSideOf(state.plan.target);
+    if (state.plan.target == "A" || state.plan.target == "B") from = state.plan.target.front();
+    else if (!defending) {
+        from = AreaSideOf(AiAt(carrier->id).goalArea);
+        if (from != 'A' && from != 'B') from = AreaSideOf(world_->FindAreaAt(carrier->x, carrier->y));
+    }
+    char to = '?';
+    if (defending) {
+        if (pressure[0] >= 2 && pressure[0] > pressure[1] + 1) to = 'A';
+        if (pressure[1] >= 2 && pressure[1] > pressure[0] + 1) to = 'B';
+    } else if (from == 'A' || from == 'B') {
+        const int current = from == 'B' ? 1 : 0;
+        if (pressure[current] >= 2 && pressure[current] > pressure[1 - current] + 1)
+            to = from == 'A' ? 'B' : 'A';
+    }
+    if (to != state.pressureSide) {
+        state.pressureSide = to;
+        state.pressureChecks = 0;
+    }
+    if (to == '?' || ++state.pressureChecks < 2) return;
+    if (defending && !state.rotateTo.empty() && to == state.rotateTo.front() && clockSec_ < state.tacticalOrderUntil) return;
 
-    CoachState& st = CoachFor(t);
-    std::string cur = st.plan.target.empty() ? st.lastAttackSide : st.plan.target;
-    if (cur != "A" && cur != "B") cur = "A";   // 默认分兵时按 A 侧推进，可被转点改写
-    if (cur != "A" && cur != "B") return;
-    const std::string other = (cur == "A") ? "B" : "A";
+    const std::string zone = AreaHint(to == 'A' ? "A_Site" : "B_Site");
+    float x = 0.0f, y = 0.0f;
+    if (!AreaCenterByName(zone, x, y)) return;
 
-    const float heatCur = intel_.HeatOfSide(world_.get(), cur);
-    const float heatOth = intel_.HeatOfSide(world_.get(), other);
-    const std::string curSite = AreaHint(cur == "A" ? "A_Site" : "B_Site");
-    const std::string othSite = AreaHint(other == "A" ? "A_Site" : "B_Site");
+    auto travelTime = [&](const Player& bot) {
+        std::vector<PathFinder::Point> route;
+        if (!pathFinder_.FindPath(bot.x, bot.y, x, y, route)) return 1e6f;
+        float distance = 0.0f;
+        Vec2 previous{bot.x, bot.y};
+        for (const auto& waypoint : route) {
+            distance += std::hypot(waypoint.first - previous.x, waypoint.second - previous.y);
+            previous = {waypoint.first, waypoint.second};
+        }
+        return distance / (Tuning::BotMoveSpeed * 0.7f);
+    };
+    if (!defending && travelTime(*carrier) + 9.0f > round_.PhaseRemaining()) return;
+    const char weak = to == 'A' ? 'B' : 'A';
+    auto actorSide = [&](const Player& bot) {
+        const char current = AreaSideOf(world_->FindAreaAt(bot.x, bot.y));
+        return current == 'A' || current == 'B' || !bot.IsBot()
+            ? current : AreaSideOf(AiAt(bot.id).goalArea);
+    };
+    int weakCount = 0;
+    struct Candidate { size_t index; float travel; char side; };
+    std::vector<Candidate> candidates;
+    for (size_t i = 0; i < actors_.size(); ++i) {
+        const auto& bot = actors_[i];
+        if (!bot.IsActive() || !bot.alive || bot.team != t) continue;
+        const char side = actorSide(bot);
+        if (side == weak && bot.IsBot()) ++weakCount;
+        if (!bot.IsBot() || bot.plantProgress > 0.0f || AiAt(i).defusing) continue;
+        float enemyDistance = 0.0f;
+        if (FindVisibleEnemy(bot, enemyDistance)) continue;
+        if (defending && side == to) continue;
+        const float time = travelTime(bot);
+        if (time + (defending ? 2.0f : 9.0f) < round_.PhaseRemaining())
+            candidates.push_back({i, time, side});
+    }
+    if (!defending && carrier->IsBot() &&
+        std::none_of(candidates.begin(), candidates.end(), [&](const Candidate& c) {
+            return actors_[c.index].id == carrier->id;
+        })) return;
 
-    // 证据门槛：当前目标侧明显更重防才转
-    // P1-3: rotate heat gap lives in Tuning (RotateHeatDelta).
-    if (heatCur - heatOth < Tuning::ai::RotateHeatDelta) return;
+    std::stable_sort(candidates.begin(), candidates.end(), [&](const Candidate& a, const Candidate& b) {
+        if (defending) return a.travel < b.travel;
+        const bool aCarries = actors_[a.index].id == carrier->id;
+        const bool bCarries = actors_[b.index].id == carrier->id;
+        if (aCarries != bCarries) return aCarries;
+        return a.travel < b.travel;
+    });
+    const int maxMoves = defending ? (pressure[to == 'B' ? 1 : 0] >= 3 ? 2 : 1) : 3;
+    int moved = 0;
+    std::vector<std::pair<float, float>> used;
+    for (const Candidate& candidate : candidates) {
+        if (moved >= maxMoves) break;
+        if (defending && candidate.side == weak && weakCount <= 1) continue;
+        auto& ai = AiAt(candidate.index);
+        float gx = x, gy = y;
+        if (!used.empty()) SpreadHoldPoint(x, y, moved, gx, gy, used);
+        used.emplace_back(gx, gy);
+        ai.goalArea = zone;
+        ai.searchArea.clear();
+        ai.utilDone = true;
+        ai.holdStyle = 0;
+        ai.tacticalMoveUntil = clockSec_ + std::max(12.0f, candidate.travel + 2.0f);
+        SetBotGoal(candidate.index, gx, gy, BotRuntime::GoalSource::Coach, true);
+        SetBotRole(candidate.index, defending ? BotRole::Support : BotRole::Entry);
+        actorSquad_[candidate.index].canRotate = false;
+        if (ai.coachSlot >= 0) {
+            auto& slot = state.plan.slots[ai.coachSlot];
+            slot = {defending ? CoachRole::Support : CoachRole::Entry, zone, true, false};
+        }
+        if (candidate.side == weak) --weakCount;
+        ++moved;
+        std::cout << "[Coach] " << TeamName(t) << " #" << actors_[candidate.index].id
+                  << " -> " << zone << std::endl;
+    }
+    if (moved == 0) return;
 
-    TeamPlan plan = st.plan;
-    plan.intent    = (other == "A") ? PlanIntent::RotateA : PlanIntent::RotateB;
-    plan.target    = other;
-    plan.tempo     = Tempo::Fast;
-    plan.reason    = cur + " 点重防，转 " + other;
-    plan.source    = "rule";        // 转点是规则触发，不算 LLM 计划
-    plan.latencyWall = 0.0f;
-    plan.gen       = ++st.gen;
-    plan.createdAt = clockSec_;
-    plan.expiresAt = clockSec_ + 12.0f;
-    plan.valid     = true;
-
-    // 执行：两人先到中路重组，三人转推新点（避免全员拉一条长蛇）
-    const std::string midArea = AreaHint("Mid");
-    plan.slots[0] = { CoachRole::Entry,   othSite, true, false };
-    plan.slots[1] = { CoachRole::Support, othSite, true, false };
-    plan.slots[2] = { CoachRole::Anchor,  othSite, true, false };
-    plan.slots[3] = { CoachRole::Lurk,    midArea, true, true };
-    plan.slots[4] = { CoachRole::Support, midArea, true, false };
-    ApplySlotTemplate(t, plan);
-
-    st.plan        = plan;
-    st.reason      = plan.reason;
-    st.planExpiresAt = plan.expiresAt;
-    st.rotateFrom  = cur;
-    st.rotateTo    = other;
-    st.rotateAt    = clockSec_;
-    st.lastAttackSide = other;
-    lastRotateAt_  = clockSec_;
-
-    std::cout << "[Rotate] " << TeamName(t) << " " << cur << "->" << other
-              << " heat" << cur << "=" << heatCur << " heat" << other << "=" << heatOth
-              << " 剩余=" << static_cast<int>(round_.PhaseRemaining()) << "s"
-              << " 人数=" << AliveCount(t) << "v" << AliveCount(TeamManager::Opponent(t))
-              << std::endl;
-
-    CoachApplyPlan(t);
+    const std::string target(1, to);
+    state.plan.intent = defending ? (to == 'A' ? PlanIntent::StackA : PlanIntent::StackB)
+                                  : (to == 'A' ? PlanIntent::RotateA : PlanIntent::RotateB);
+    state.plan.target = target;
+    state.plan.reason = defending
+        ? target + " 区发现 " + std::to_string(pressure[to == 'B' ? 1 : 0]) + " 人 · " +
+          std::to_string(moved) + " 人补防"
+        : std::string(1, from) + " 点重防 · 后队转 " + target;
+    state.plan.tempo = defending ? Tempo::Normal : Tempo::Fast;
+    state.plan.hasBranch = false;
+    state.plan.source = "rule";
+    state.plan.gen = ++state.gen;
+    state.plan.createdAt = state.rotateAt = clockSec_;
+    state.plan.latencyWall = 0.0f;
+    state.tacticalOrderUntil = clockSec_ + 18.0f;
+    state.planExpiresAt = state.plan.expiresAt = state.tacticalOrderUntil + 1.0f;
+    state.rotateFrom = defending ? "" : std::string(1, from);
+    state.rotateTo = target;
+    state.reason = state.plan.reason;
+    state.stickyLlm = false;
+    ++counters_.intentChanges;
+    ++state.changesThisRound;
+    state.appliedIntent = static_cast<int>(state.plan.intent);
+    TraceCoachPlan(t);
 }
-
-

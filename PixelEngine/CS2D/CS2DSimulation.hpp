@@ -104,6 +104,9 @@ public:
         float vx      = 0.0f;
         float vy      = 0.0f;
         float size    = Tuning::PlayerSize;
+        bool  netVisible = true;       // 联机客户端可见性标记（false 时由服务端迷雾裁剪隐藏，不参与碰撞与渲染）
+        bool  hasLagComp = false;      // 服务端延迟补偿当帧输入上下文
+        float lagCompTargetTick = 0.0f;
         float defuseProgress = 0.0f;
         float plantProgress = 0.0f;
         bool holdingC4 = false;
@@ -111,6 +114,7 @@ public:
         float fireExposure = 0.0f;
         float flashPeak = 0.0f;
         float footstepStride = 0.0f;
+        float lastFootstepTime = -100.0f;
         float footstepLastX = 0.0f;
         float footstepLastY = 0.0f;
         bool  footstepLastValid = false;
@@ -139,16 +143,15 @@ public:
             WeaponId weapon = WeaponId::None;
             unsigned shot = 0;
             float inaccuracy = 0;
-            Vec2 kick{};
+            float recoilAngle = 0;
             void Recover(float dt) {
                 if (weapon == WeaponId::None)
                     return;
                 const float decay =
                     std::exp(-2.302585093f * dt / std::max(.02f, Ballistics::Get(weapon).recovery));
-                kick.x *= decay;
-                kick.y *= decay;
+                recoilAngle *= decay;
                 inaccuracy *= decay;
-                if (std::hypot(kick.x, kick.y) < .0001f && inaccuracy < .0001f)
+                if (std::abs(recoilAngle) < .0001f && inaccuracy < .0001f)
                     *this = {};
             }
         };
@@ -170,7 +173,9 @@ public:
 
         Vec2 BallisticKick() const {
             const auto &state = fireStates[weaponSlot];
-            return state.weapon == CurrentWeapon().id ? state.kick : Vec2{};
+            if (state.weapon != CurrentWeapon().id) return {};
+            return {std::cos(aimAngle+state.recoilAngle)-std::cos(aimAngle),
+                    std::sin(aimAngle+state.recoilAngle)-std::sin(aimAngle)};
         }
         float BallisticInaccuracy() const {
             const auto &state = fireStates[weaponSlot];
@@ -185,13 +190,10 @@ public:
                 state.weapon = id;
             }
             const auto step = Ballistics::Recoil(id, state.shot++, scope);
-            state.kick.x += step.x;
-            state.kick.y += step.y;
-            const float length = std::hypot(state.kick.x, state.kick.y);
-            if (length > .45f) {
-                state.kick.x *= .45f / length;
-                state.kick.y *= .45f / length;
-            }
+            const float degrees = std::hypot(step.x, step.y) / Tuning::DegreesToRadians;
+            const float remaining = std::remainder(-Tuning::Pi*.5f-EffectiveAim(),Tuning::Pi*2.f);
+            const float impulse = std::max(CurrentWeapon().recoilKickDeg,degrees*1.4f)*Tuning::DegreesToRadians;
+            state.recoilAngle = std::remainder(state.recoilAngle+std::copysign(std::min(impulse,std::abs(remaining)),remaining),Tuning::Pi*2.f);
             const auto &p = Ballistics::Get(id);
             state.inaccuracy += p.fire[id == WeaponId::Negev && state.shot >= 8 ? 1 : scope >= .5f ? 1 : 0];
         }
@@ -255,6 +257,8 @@ public:
         std::array<uint8_t, WeaponDB::GrenadeTypes> grenadePurchases{};
         WeaponId  lastGun = WeaponId::None;
         int       grenadeSlot  = 0;
+
+        std::array<int, MAX_GRENADES> GrenadeSelectionOrder() const;
 
         WeaponId ActiveGrenade() const {
             if (grenadeCount <= 0 || grenadeSlot < 0 || grenadeSlot >= MAX_GRENADES) {
@@ -458,6 +462,7 @@ public:
 
         std::vector<HeardSound> heard;
         float alertTimer = 0.0f;
+        ActorId alertSource = kInvalidActorId;
         float alertX = 0.0f, alertY = 0.0f;
         float grenadeCooldown = 0.0f;
         bool  tradePushed     = false;
@@ -467,6 +472,9 @@ public:
         bool  hadTarget       = false;
         float scanPhase       = 0.0f;
         float scanBase        = 0.0f;
+        float watchUntil = 0.0f;
+        float lastCombatAt = -999.0f;
+        float tacticalMoveUntil = 0.0f;
         float wanderX         = 0.0f;
         float wanderY         = 0.0f;
         float wanderTimer     = 0.0f;
@@ -482,6 +490,7 @@ public:
         bool  hasPlanHold = false;
         float planHoldX = 0.0f, planHoldY = 0.0f;
         std::string goalArea;
+        int coachSlot = -1;
 
         int   moveLatch = 0;
         float moveLatchTimer = 0.0f;
@@ -522,6 +531,9 @@ public:
         Team  ownerTeam = Team::None;
         WeaponId weapon = WeaponId::None;
         bool  active   = true;
+        bool  hasLagComp = false;
+        float lagCompTick = 0.0f;
+        std::uint32_t lagCompStepCount = 0;
     };
 
     struct Grenade {
@@ -646,6 +658,19 @@ public:
         int armorLoss = 0;
     };
 
+    // ---- 服务端延迟补偿采样回调（PIX-53）----
+    struct LagActorPose {
+        ActorId id = kInvalidActorId;
+        float x = 0.0f;
+        float y = 0.0f;
+        float size = 16.0f;
+        float aimAngle = 0.0f;
+        float collisionAngle = 0.0f;
+        int animState = 0;
+        float animTimer = 0.0f;
+    };
+    using LagSampleFn = std::function<bool(float targetTick, std::vector<LagActorPose>& outPoses)>;
+
     CS2DSimulation();
     ~CS2DSimulation() = default;
 
@@ -709,6 +734,10 @@ public:
     const Player* FindActor(ActorId id) const;
     ActorId       ActorIdOf(const Player& actor) const;
     ActorId       GetLocalActorId() const { return localActorId_; }
+    bool TakeOverBot(ActorId target);
+    void FinishTakeover();
+    ActorId HomeActorId() const { return takeoverHome_ == kInvalidActorId ? localActorId_ : takeoverHome_; }
+    std::pair<int,int> TakeoverScore() const;
     void          SetLocalActorId(ActorId id);
     Player&       LocalActor() {
         if (auto* p = FindActor(localActorId_)) return *p;
@@ -732,6 +761,7 @@ public:
         float x = 0.0f, y = 0.0f;
         float life = 30.0f;
         float pickupDelay = 0.0f;
+        ActorId autoPickupExcludedActor = kInvalidActorId;
         float rot = 0.0f;
         bool  isGrenade = false;
         int   magAmmo     = 0;
@@ -760,7 +790,8 @@ public:
                                 bool bombPlanted, bool bombDropped, bool bombIntel,
                                 ActorId bombCarrier, ActorId activeDefuser,
                                 float bombTimer, float bombX, float bombY,
-                                float defuseProgress, float defuseRemaining, float plantProgress);
+                                float defuseProgress, float defuseRemaining, float plantProgress,
+                                bool matchOver = false);
     void ReplaceNetworkDynamicObjects(std::vector<Grenade> grenades,
                                       std::vector<SmokeCloud> smokes,
                                       std::vector<FireZone> fires,
@@ -775,6 +806,12 @@ public:
     void RecordNetworkPurchaseForRefund(ActorId actorId, const Presentation::BuyRequest& req, bool isRefund);
     void PredictLocalMovement(float dt, bool moveUp, bool moveLeft, bool moveDown, bool moveRight, bool stealth);
     void PushNetworkKillFeed(KillFeedEntry entry);
+    void UpdateNetworkRadarContacts(float dt, Team viewerTeam,
+                                    const std::vector<std::pair<ActorId, Vec2>>& visibleEnemies);
+    void SetLagCompensation(LagSampleFn sampler, std::uint32_t currentServerTick) {
+        lagSampler_ = std::move(sampler);
+        lagCompServerTick_ = currentServerTick;
+    }
     void SetClockSeconds(float sec) { clockSec_ = sec; }
     std::vector<ScoreRow> BuildScoreboard() const;
 
@@ -812,12 +849,15 @@ public:
     const BotRuntime& AiAt(size_t i) const;
     size_t AiIndexOf(const Player& p) const;
     void   ResetBotAi(size_t i);
+    void UpdateBotWatch(Player& bot, BotRuntime& ai, float dt);
     void   SetBotGoal(size_t i, float x, float y, BotRuntime::GoalSource src, bool force = false);
     void   ClearBotGoal(size_t i);
     void   SpreadHoldPoint(float cx, float cy, int index, float& ox, float& oy,
                            const std::vector<std::pair<float, float>>& used) const;
 
     // ---- 目标物（爆破）----
+    int PredictedBombHealth(const Player& actor) const;
+    void PushBombBlastFx(float x, float y) { blasts_.push_back({x,y,1.15f,1.15f,true}); }
     bool  IsBombPlanted()    const { return bombPlanted_; }
     float GetBombTimer()     const { return bombTimer_; }
     float GetBombX()         const { return bombX_; }
@@ -930,6 +970,7 @@ public:
     void ToggleHoldC4For(ActorId actorId);
     void UpdateBombItem(float dt);
     void DropC4(float x, float y);
+    void ClearActorTransientOnDisconnect(ActorId id, bool dropBomb);
     void EquipFallbackWeaponFor(Player& actor);
     void AssignBombCarrier();
     float GetPlantProgressFor(ActorId actorId) const {
@@ -1003,8 +1044,10 @@ public:
     bool TryBuyArmorFor(ActorId actorId, int tier);
     RefundQuote EvaluateRefundFor(ActorId actorId, const Presentation::BuyRequest& request) const;
     bool ExecuteRefundFor(ActorId actorId, const Presentation::BuyRequest& request);
-    Presentation::BuyCode EvaluatePurchaseFor(ActorId actorId, const Presentation::BuyRequest& request) const;
-    Presentation::BuyResult ExecutePurchaseFor(ActorId actorId, const Presentation::BuyRequest& request);
+    Presentation::BuyCode EvaluatePurchaseFor(ActorId actorId, const Presentation::BuyRequest& request,
+                                              bool dropForTeam = false) const;
+    Presentation::BuyResult ExecutePurchaseFor(ActorId actorId, const Presentation::BuyRequest& request,
+                                               bool dropForTeam = false);
 
     static ArmorDamageResult ResolveArmorDamage(int amount, float armorPen, int armorPoints);
 
@@ -1045,7 +1088,7 @@ public:
     BuyPlan GetBuyPlan(Team t) const;
     BuyPlan DecideBuyPlan(Team t) const;
     static const char* BuyPlanLabel(BuyPlan p);
-    const TacticalIntel& Intel() const { return intel_; }
+    const TacticalIntel& Intel() const { return IntelFor(LocalActor().team); }
     bool CanRotateNow(Team t) const;
     void CoachTryRotate(Team t);
     void CoachDrainLlm();
@@ -1057,6 +1100,8 @@ public:
     bool GetPlayerHelmet() const { return LocalActor().helmet; }
 
     void SwitchWeaponSlotFor(ActorId actorId, int slot, int grenadeIndex = -1);
+    void CycleWeaponFor(ActorId actorId, int steps);
+    void SelectGrenadeFor(ActorId actorId, WeaponId id);
     std::string GetWeaponName() const;
     std::string GetWeaponNameFor(const Player& p) const;
 
@@ -1090,6 +1135,9 @@ protected:
 
     std::vector<Player> actors_;
     ActorId localActorId_ = 0;
+    ActorId takeoverHome_ = kInvalidActorId;
+    int takeoverStartKills_ = 0, takeoverStartDeaths_ = 0;
+    int takeoverKills_ = 0, takeoverDeaths_ = 0;
     int nextBotNameIndex_ = 0;
 
     std::vector<Bullet> bullets_;
@@ -1103,6 +1151,7 @@ protected:
         float x = 0.0f, y = 0.0f;
         float life = 0.0f;
         float total = 1.0f;
+        bool bomb = false;
     };
     std::vector<BlastFx> blasts_;
 
@@ -1135,7 +1184,11 @@ protected:
         std::string lastOrder;
         std::string rotateFrom;
         std::string rotateTo;
-        float       rotateAt = 0.0f;
+        float       rotateAt = -999.0f;
+        float       tacticalOrderUntil = 0.0f;
+        char        pressureSide = '?';
+        int         pressureChecks = 0;
+        std::array<int, 2> peakObserved{};
         std::string lastAttackSide;
 
         float planExpiresAt = 0.0f;
@@ -1201,6 +1254,13 @@ protected:
     int  AccumulateFootstep(Player& actor, bool positional);
 
     bool  bombPlanted_   = false;
+    float BombPathDistance(float x, float y) const;
+    int BombDamageAt(const Player& actor) const;
+    mutable std::vector<float> bombDistances_;
+    mutable std::uint64_t bombFieldRevision_ = 0;
+    mutable Vec2 bombFieldOrigin_{};
+    float bombWaveAge_ = -1.0f;
+    std::vector<bool> bombWaveHit_;
     float bombX_ = 0.0f, bombY_ = 0.0f;
     float bombTimer_     = 0.0f;
     float bombBeepTimer_ = 0.0f;
@@ -1243,8 +1303,9 @@ protected:
     std::vector<SquadOrder> actorSquad_;
     float squadFocusTimer_ = 0.0f;
 
-    TacticalIntel intel_;
-    float lastRotateAt_ = -999.0f;
+    std::array<TacticalIntel, 2> teamIntel_;
+    TacticalIntel& IntelFor(Team t) { return teamIntel_[t == Team::CT ? 1 : 0]; }
+    const TacticalIntel& IntelFor(Team t) const { return teamIntel_[t == Team::CT ? 1 : 0]; }
     float rotateCheckTimer_ = 0.0f;
     std::vector<EnemyContact> contactsT_;
     std::vector<EnemyContact> contactsCT_;
@@ -1254,6 +1315,8 @@ protected:
 
     std::mt19937 rng_;
     std::uniform_real_distribution<float> angleDist_{0.0f, 6.283185f};
+    LagSampleFn lagSampler_{};
+    std::uint32_t lagCompServerTick_ = 0;
 
     int  PurchaseQuantityOf(const Player& actor, const Presentation::BuyRequest& request) const;
     int  PurchasePriceOf(const Presentation::BuyRequest& request) const;
@@ -1280,6 +1343,7 @@ protected:
                         float& outX, float& outY) const;
     bool EnemySpawnCentroid(Team myTeam, float& outX, float& outY) const;
     bool OwnSpawnCentroid(Team myTeam, float& outX, float& outY) const;
+    bool FindSaveAnchor(size_t id, Vec2& pos, std::string& look) const;
     bool SaveGunRetreatPoint(size_t i, float& outX, float& outY) const;
 
     void AssignSquadRoles(bool dynamic = false);
@@ -1362,6 +1426,10 @@ protected:
 
     void UpdateRoundFlow(float dt);
     void BeginNewRound();
+    void PrepareRound();
+    bool IsPistolRound() const {
+        return round_.RoundNumber() == 1 || round_.RoundNumber() == TeamManager::kHalfRounds + 1;
+    }
     void RespawnAllForRound(bool carryWeapons = true);
     void BotBuyLoadout(Player& bot);
     void UpdateBotBuy(float dt);

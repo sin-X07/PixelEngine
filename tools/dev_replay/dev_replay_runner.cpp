@@ -430,7 +430,7 @@ Summary RunOne(const Options& opt, const std::string& map, int seed,
         finalHash = dev_replay::SnapshotTick(game, static_cast<uint64_t>(t));
         if (hashFile) std::fprintf(hashFile, "%d %016" PRIx64 "\n", t, finalHash);
         // 比赛已决出：停止仿真（否则赛后空闲会被算进最后一回合时长）
-        if (game.GetMatchWinner() != Team::None) { lastTick_ = t; break; }
+        if (game.IsMatchOver()) { lastTick_ = t; break; }
         lastTick_ = t;
     }
     // 关键：销毁 CS2DGame 前必须等所有在途 LLM 请求结束。

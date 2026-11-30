@@ -7,6 +7,7 @@
 #include <array>
 #include "../Storage/SaveManager.hpp"
 #include "../Input/InputManager.hpp"
+#include <optional>
 #include <functional>
 #include <string>
 #include <vector>
@@ -24,6 +25,21 @@ public:
     enum class SettingsSection { InputDisplay, VisionScope, Crosshair, AimLine, Radar, Audio, Bindings };
     void DrawDamageDirections(const std::array<Presentation::DamageDirection, 4>& hits);
     void DrawCombatHints(const KeyBindings& bindings);
+    struct NetDiagCtx {
+        bool          isHost           = false;
+        float         rttMs            = 0.0f;
+        float         packetLossPct    = 0.0f;
+        float         uploadKBps       = 0.0f;
+        float         downloadKBps     = 0.0f;
+        float         serverTickMs     = 0.0f;
+        float         interpDelayMs    = 80.0f;
+        std::size_t   bufferedSnaps    = 0;
+        std::uint32_t reconcileCount   = 0;
+        float         lastCorrectionPx = 0.0f;
+        std::uint32_t outOfOrderCount  = 0;
+        std::uint32_t serverTick       = 0;
+    };
+    void DrawNetDiagHud(const NetDiagCtx& ctx);
     struct Actions {
         std::function<void()>              playClick;         // 点击音效
         std::function<void(GameState)>     goState;           // 状态切换
@@ -226,11 +242,12 @@ public:
         int   armor = 0;
         int   grenadeCount = 0;
         int   health = 100;
+        int   blastHealth = 100;
         int   maxHealth = 100;
         bool  helmet = false;
         bool hasDefuseKit = false;
         bool  matchOver = false;
-        bool  matchWinnerIsCT = false;
+        Team  matchWinner = Team::None;
         std::string coachReason;          // 教练本回合计划（HUD 展示）
         bool  coachFlash = false;         // 计划刚变更 → 高亮
 
@@ -282,6 +299,7 @@ public:
     
         // 观察者 / C4 提示
         bool   spectating     = false;
+        bool   canTakeOver = false;
         bool   showSpectatorHints = true;
         int    spectateMode   = 0;      // 0 跟随, 1 自由
         std::string spectateTarget;     // 被观战 BOT 的昵称
@@ -335,6 +353,7 @@ public:
         int  winner = 0;                 // 1=T, 2=CT, 0=平局
         int  roundCount = 0;
         std::vector<InGameCtx::ScoreRowView> rows;
+        int takeoverKills = 0, takeoverDeaths = 0;
         bool playerTeamKnown = false;    // 玩家所属阵营（1=T, 2=CT），0=死斗
         int  playerTeam = 0;
     };
@@ -366,6 +385,10 @@ public:
         bool        scopeSupported = false;
     };
     struct BuyMenuCtx {
+        bool dropModifier = false;
+        std::string dropBinding;
+        std::optional<Presentation::BuyResult> dropResult;
+        std::function<std::optional<Presentation::BuyResult>(const Presentation::BuyRequest&)> buyAndDrop;
         std::function<bool(const Presentation::BuyRequest&)> refund;
 
         std::string closeBinding = "B";
@@ -416,6 +439,7 @@ private:
 
     RadialWheel::WheelState buyWheel_;
     bool        wasBuyMenuOpen_ = false;
+    bool        buyDropOnClick_ = false;
     std::string buyFlashText_;
     float       buyFlashUntil_   = -1.0f;
     float       buyFlashStarted_ = -1.0f;

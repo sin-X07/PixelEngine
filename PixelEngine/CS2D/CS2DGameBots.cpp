@@ -174,9 +174,15 @@ void CS2DSimulation::SetBotGoal(size_t i, float x, float y,
 
     const bool tAttacking = (actors_[i].team == Team::T && !bombPlanted_);
 
-    if (!force && ai.hasPlanHold && !tAttacking &&
+    if (!force && ai.hasPlanHold && (!tAttacking || clockSec_ < ai.tacticalMoveUntil) &&
         static_cast<int>(src) < static_cast<int>(ai.goalSource)) {
         return;   // 教练已指定驻守点，低优先级来源不得覆盖
+    }
+    if (force && (!ai.hasPlanHold || std::hypot(x - ai.planHoldX, y - ai.planHoldY) > 24.0f)) {
+        ai.path.clear();
+        ai.pathIdx = 0;
+        ai.repathTimer = 0.0f;
+        ai.scanBaseValid = false;
     }
     ai.hasPlanHold = true;
     ai.goalSource  = src;
@@ -186,7 +192,9 @@ void CS2DSimulation::SetBotGoal(size_t i, float x, float y,
     // 守点朝向：战术表 [look.<area>] 优先，否则朝敌方出生点质心（避免面壁）
     ai.lookAngle = -99.0f;
     if (!ai.goalArea.empty()) {
-        if (const auto* dirs = tactics_.Look(ai.goalArea); dirs && !dirs->empty()) {
+        const auto* dirs=tactics_.Look((actors_[i].team==Team::T ? "T." : "CT.")+ai.goalArea);
+        if (!dirs) dirs=tactics_.Look(ai.goalArea);
+        if (dirs && !dirs->empty()) {
             ai.lookAngle = (*dirs)[0];
         }
     }
@@ -209,9 +217,65 @@ void CS2DSimulation::ClearBotGoal(size_t i) {
     auto& ai = AiAt(i);
     ai.hasPlanHold = false;
     ai.goalSource  = BotRuntime::GoalSource::None;
+    ai.tacticalMoveUntil = 0.0f;
+    ai.scanBaseValid = false;
     ai.goalArea.clear();
     if (i < actorSquad_.size()) actorSquad_[i].hasHold = false;
 }
+void CS2DSimulation::UpdateBotWatch(Player& bot, BotRuntime& ai, float dt) {
+    float desired = ai.lookAngle > -90.0f ? ai.lookAngle : bot.aimAngle;
+    if (ai.alertTimer > 0.0f) {
+        desired = std::atan2(ai.alertY - bot.y, ai.alertX - bot.x);
+    } else {
+        if (!ai.scanBaseValid || clockSec_ >= ai.watchUntil) {
+            std::vector<float> directions;
+            auto clearance = [&](float angle) {
+                return visibility_.FirstBulletWallFraction(
+                    bot.x, bot.y, bot.x + std::cos(angle) * 180.0f, bot.y + std::sin(angle) * 180.0f);
+            };
+            auto addDirection = [&](float angle) {
+                if (clearance(angle) < 0.28f) return;
+                if (std::none_of(directions.begin(), directions.end(), [&](float old) {
+                    return std::abs(std::remainder(angle - old, 2 * Tuning::Pi)) < 0.35f;
+                })) directions.push_back(angle);
+            };
+            addDirection(desired);
+            if (!ai.saveGun && !ai.goalArea.empty()) {
+                const auto* configured = tactics_.Look((bot.team == Team::CT ? "CT." : "T.") + ai.goalArea);
+                if (!configured) configured = tactics_.Look(ai.goalArea);
+                if (configured) for (float angle : *configured) addDirection(angle);
+            }
+            if (directions.empty()) {
+                float bestScore = -1.0f;
+                float bestAngle = desired;
+                for (int ray = 0; ray < 16; ++ray) {
+                    const float offset = ray * Tuning::Pi / 8.0f;
+                    const float angle = desired + offset;
+                    const float score = clearance(angle) + 0.18f * std::cos(offset);
+                    if (score > bestScore) { bestScore = score; bestAngle = angle; }
+                }
+                directions.push_back(bestAngle);
+            }
+            const bool multiple = directions.size() > 1;
+            if (!ai.scanBaseValid || !multiple) {
+                ai.scanBase = directions.front();
+            } else {
+                directions.erase(std::remove_if(directions.begin(), directions.end(), [&](float angle) {
+                    return std::abs(std::remainder(angle - ai.scanBase, 2 * Tuning::Pi)) < 0.35f;
+                }), directions.end());
+                if (!directions.empty()) ai.scanBase = directions[rng_() % directions.size()];
+            }
+            ai.scanBaseValid = true;
+            ai.watchUntil = clockSec_ + (multiple
+                ? std::uniform_real_distribution<float>(2.5f, 6.0f)(rng_) : 4.0f);
+        }
+        desired = ai.scanBase;
+    }
+    const float delta = std::remainder(desired - bot.aimAngle, 2 * Tuning::Pi);
+    const float maxTurn = Tuning::BotMaxTurnRate * dt;
+    bot.aimAngle += std::clamp(delta, -maxTurn, maxTurn);
+}
+
 bool CS2DSimulation::BotCanSeePlayer(const Player& bot) const {
     const auto& local = LocalActor();
     if (!local.alive || !IsHostile(local, bot)) return false;
@@ -678,31 +742,10 @@ void CS2DSimulation::UpdateBOTs(float dt) {
             }
         }
 
-        // ---- 原地扫描：没有目标时缓慢转身 ----
-        // 视野是 120° 扇形，若不扫描，背对着敌人的 BOT 会永远发现不了对方
-        if (ai.lastHitTimer <= 0.0f && !ai.hadTarget && bot.vx == 0.0f && bot.vy == 0.0f) {
-            if (ai.alertTimer > 0.0f) {
-                // 刚听到敌对声音：朝声源方向小幅扫视（±16°），而不是回到原扫描中心
-                const float ang = std::atan2(ai.alertY - bot.y, ai.alertX - bot.x);
-                ai.scanBase = ang;
-                ai.scanBaseValid = true;
-                bot.aimAngle = ang + std::sin(ai.scanPhase * 3.2f) * 0.28f;
-            } else {
-                // 原地扫视：绕「进入空闲时的朝向」左右 ±60° 摆动。
-                // 中心只在进入空闲时锁定一次，否则 base 会跟着摆角漂移 → 变成整圈旋转。
-                // 原先是 aimAngle += 角速度（360° 连续自转），看起来像原地转圈。
-                if (!ai.scanBaseValid) {
-                    // 守点时优先朝"可能会来人的方向"（战术表 [look] / 敌方出生点质心），
-                    // 而不是机械沿用进入空闲那一刻的朝向（之前会面壁站一整回合）。
-                    ai.scanBase = (ai.lookAngle > -90.0f) ? ai.lookAngle : bot.aimAngle;
-                    ai.scanBaseValid = true;
-                }
-                bot.aimAngle = ai.scanBase +
-                               std::sin(ai.scanPhase * 1.6f) * 1.05f;   // ±60°
-            }
-        } else {
+        if (ai.lastHitTimer <= 0.0f && !ai.hadTarget && !moving)
+            UpdateBotWatch(bot, ai, dt);
+        else if (moving)
             ai.scanBaseValid = false;
-        }
 
         // ---- 补枪（trade）：队友刚在附近阵亡 → 冲过去换人 ----
         if (lastDeathTimer_ > 0.0f && lastDeathTeam_ == bot.team &&
@@ -723,7 +766,6 @@ void CS2DSimulation::UpdateBOTs(float dt) {
         if (ai.retreatTimer > 0.0f && bot.health <= Tuning::RetreatKeepHealth) {
             float covX = 0.0f, covY = 0.0f;
             if (FindCoverPoint(bot, ai.threatX, ai.threatY, covX, covY)) {
-                if (bot.ammo <= 0 && !bot.reloading && bot.reserve > 0) StartReload(bot);
                 if (FollowPathTo(bot, ai, covX, covY, dt)) continue;
             }
         }
@@ -801,8 +843,38 @@ void CS2DSimulation::UpdateBOTs(float dt) {
         const bool pushReload = bReload && dist2Of(hearReload) <=
                                 Tuning::ReloadPushRadius * Tuning::ReloadPushRadius;
         const bool heardPush = !target && !heardSound && !bombPlanted_ &&
+                               clockSec_ >= ai.tacticalMoveUntil &&
                                order.role != BotRole::Anchor &&
                                (pushShot || pushReload);
+
+        const bool immediateThreat = visibleTarget || heardSound || ai.lastHitTimer > 0.0f;
+        if (immediateThreat) ai.lastCombatAt = clockSec_;
+        if (bot.weaponSlot < 2) {
+            const int alternate = 1 - bot.weaponSlot;
+            const bool hasAlternate = bot.weapons[alternate] != WeaponId::None;
+            const bool backupReady = hasAlternate && bot.ammoSlot[alternate] > 0;
+            if (bot.ammo == 0 && backupReady && (immediateThreat || bot.reserve == 0)) {
+                SwitchWeaponSlotFor(bot.id, alternate);
+            } else if (bot.ammo == 0 && bot.reserve == 0) {
+                SwitchWeaponSlotFor(bot.id, hasAlternate && bot.reserveSlot[alternate] > 0 ? alternate : 2);
+            } else if (immediateThreat && bot.reloading && bot.ammo > 0) {
+                bot.reloading = false;
+                bot.reloadTimer = 0.0f;
+                ai.scoped = visibleTarget && bot.CurrentWeapon().scoped;
+            } else if (!immediateThreat && !bot.reloading && bot.reserve > 0 &&
+                       clockSec_ - ai.lastCombatAt >= Tuning::ai::BotReloadQuietSec &&
+                       ai.alertTimer <= 0.0f && !heardPush &&
+                       (bot.ammo == 0 || bot.ammo <= bot.maxAmmo * Tuning::ai::BotReloadFraction)) {
+                StartReload(bot);
+            }
+        } else if (bot.weaponSlot == 2 && !immediateThreat) {
+            for (int slot = 0; slot < 2; ++slot) {
+                if (bot.weapons[slot] != WeaponId::None && (bot.ammoSlot[slot] > 0 || bot.reserveSlot[slot] > 0)) {
+                    SwitchWeaponSlotFor(bot.id, slot);
+                    break;
+                }
+            }
+        }
 
         // A known live hazard is evaluated through the same exposure rules as damage.
         if (bNade) {
@@ -1006,16 +1078,15 @@ void CS2DSimulation::UpdateBOTs(float dt) {
 
         // 听到敌人脚步：只有听见的这只 BOT 去查，不写入团队情报。
         // 优先级高于驻守点，但低于已下包 / C4 掉落等目标。
-        if (!target && bStep && !bombPlanted_ && !bombDropped_) {
+        if (!target && bStep && !bombPlanted_ && !bombDropped_ &&
+            order.role != BotRole::Anchor && clockSec_ >= ai.tacticalMoveUntil) {
             const float hdx = hearStep.x - bot.x;
             const float hdy = hearStep.y - bot.y;
             constexpr float kHearArrive = 28.0f;
             if (hdx * hdx + hdy * hdy <= kHearArrive * kHearArrive) {
-                // 到声源附近：原地压枪警戒，等记忆过期或看到敌人
-                bot.vx = bot.vy = 0.0f;
-                continue;
-            }
-            if (FollowPathTo(bot, ai, hearStep.x, hearStep.y, dt)) {
+                ai.heard.erase(std::remove_if(ai.heard.begin(), ai.heard.end(),
+                    [](const HeardSound& sound) { return sound.type == SoundEventType::Footstep; }), ai.heard.end());
+            } else if (FollowPathTo(bot, ai, hearStep.x, hearStep.y, dt)) {
                 continue;
             }
         }
@@ -1028,9 +1099,11 @@ void CS2DSimulation::UpdateBOTs(float dt) {
             const float pdy = ai.planHoldY - bot.y;
             constexpr float kPlanArrive = 32.0f;
             if (pdx * pdx + pdy * pdy < kPlanArrive * kPlanArrive) {
-                // Arrived at plan point: clear hold so peek/patrol/default goals can resume.
-                std::cout << "[Bot] #" << i << " 到达计划点，解除驻守"
-                          << (ai.goalArea.empty() ? "" : (" " + ai.goalArea)) << std::endl;
+                if (bot.team == Team::CT || order.role == BotRole::Anchor ||
+                    GetCoachPlan(bot.team).intent == PlanIntent::Save) {
+                    bot.vx = bot.vy = 0.0f;
+                    continue;
+                }
                 ai.hasPlanHold = false;
             } else {
                 if (FollowPathTo(bot, ai, ai.planHoldX, ai.planHoldY, dt)) {
@@ -1079,46 +1152,6 @@ void CS2DSimulation::UpdateBOTs(float dt) {
             engageDist = std::sqrt(idx * idx + idy * idy);
         } else {
             engageDist = 1e9f;
-        }
-
-        // ---- 弹药耗尽：主武器弹匣+备弹全空 → 切副武器，再不行切近战 ----
-        // （备弹有限，打光后不能再换弹，必须换枪而不是原地空放）
-        if (!bot.reloading && bot.ammo <= 0 && bot.reserve <= 0) {
-            int fallback = -1;
-            if (bot.weaponSlot != 0 && bot.weapons[0] != WeaponId::None &&
-                (bot.ammoSlot[0] > 0 || bot.reserveSlot[0] > 0)) {
-                fallback = 0;
-            } else if (bot.weaponSlot != 1 && bot.weapons[1] != WeaponId::None &&
-                       (bot.ammoSlot[1] > 0 || bot.reserveSlot[1] > 0)) {
-                fallback = 1;
-            } else if (bot.weaponSlot != 2 && bot.weapons[2] != WeaponId::None) {
-                fallback = 2;   // 近战不耗弹
-            }
-            if (fallback >= 0) {
-                bot.SaveAmmoToSlot();          // 先把当前槽（已空）写回
-                bot.weaponSlot = fallback;
-                bot.LoadAmmoFromSlot();
-                bot.reloading   = false;
-                bot.reloadTimer = 0.0f;
-                EmitSound(SoundEventType::WeaponSwitch, bot.x, bot.y, bot.team, bot.id);
-                {
-                    SimEvent ev{};
-                    ev.type = SimEventType::WeaponSwitched;
-                    ev.actorId = bot.id;
-                    ev.weapon = bot.CurrentWeapon().id;
-                    ev.x = bot.x;
-                    ev.y = bot.y;
-                    EmitSimEvent(std::move(ev));
-                }
-            }
-        }
-
-        // ---- 换弹决策 ----
-        // 脱战就补满；交火中只在弹匣见底（<=25%）才打断射击去换弹
-        // 备弹为 0 时无法换弹，交给上面的换枪逻辑
-        if (!bot.reloading && bot.ammo < bot.maxAmmo && bot.reserve > 0) {
-            const int lowAmmo = static_cast<int>(static_cast<float>(bot.maxAmmo) * Tuning::LowAmmoFraction);
-            if (!canSee || bot.ammo <= lowAmmo) StartReload(bot);
         }
 
         // ---- 手雷：有情报但无直接视野时，向情报点投掷（先校验落点，避免隔着墙扔）----
@@ -1203,10 +1236,20 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                 bot.alive && !ai.saveGun && bot.defuseProgress <= 0.0f) {
                 const int aliveCT = AliveCount(Team::CT);
                 const int aliveT = AliveCount(Team::T);
-                if (aliveCT <= Tuning::SaveGunMaxAliveCT && aliveT >= Tuning::SaveGunMinAliveT) {
+                const float travel = std::hypot(bot.x-bombX_,bot.y-bombY_) / Tuning::BotMoveSpeed;
+                const bool tooLate = bombTimer_ < travel + (bot.hasDefuseKit ? 4.f : 10.f);
+                const bool outnumbered = aliveCT <= Tuning::SaveGunMaxAliveCT && aliveT >= Tuning::SaveGunMinAliveT;
+                if (outnumbered || (tooLate && WeaponDB::Get(bot.weapons[0]).price >= 1200)) {
                     ai.saveGun = true;
                     float x = 0, y = 0;
-                    if (SaveGunRetreatPoint(i, x, y)) ai.saveGunPoint = Vec2{x, y};
+                    Vec2 anchor;
+                    std::string entrance;
+                    if (FindSaveAnchor(i,anchor,entrance)) {
+                        ai.saveGunPoint=anchor;
+                        if (AreaCenterByName(entrance,x,y))
+                            ai.lookAngle=std::atan2(y-anchor.y,x-anchor.x);
+                        ai.scanBaseValid=false;
+                    } else if (SaveGunRetreatPoint(i,x,y)) ai.saveGunPoint=Vec2{x,y};
                     std::cout << "[SaveGun] #" << i << " round " << round_.RoundNumber()
                               << " CT=" << aliveCT << " T=" << aliveT
                               << " bombLeft=" << bombTimer_ << "s, retreating to save gun"
@@ -1291,8 +1334,8 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                         destY = point.y;
                         hasDest = true;
                         destIsObjective = true;
-                        if (!visibleTarget)
-                            ai.lookAngle = std::atan2(bombY_ - bot.y, bombX_ - bot.x);
+                        if (!visibleTarget && ai.lookAngle < -90.f)
+                            ai.lookAngle = std::atan2(bombY_ - point.y, bombX_ - point.x);
                     } else {
                     // 下包后：拆包手去炸弹；掩护手去拆包手附近架枪；其他人去清
                     // 包点附近的情报，没有情报就在炸弹外围架枪，不再全员堆在炸弹上。
@@ -1561,7 +1604,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
 
         const bool mustRetreat = bot.flashTimer > 0.0f ||
                                  hpFrac * 100.0f < Tuning::RetreatHealth ||
-                                 (bot.ammo <= 0 && !bot.reloading && bot.reserve <= 0);
+                                 (bot.weaponSlot < 2 && bot.ammo <= 0);
 
         BotStance stance = BotStance::Defensive;
         if (mustRetreat) {
@@ -1713,11 +1756,10 @@ void CS2DSimulation::UpdateBOTs(float dt) {
         // 交战朝向：可见时直接瞄准目标（带短促摆头，避免完美锁头）
         if (canSee && (ai.lastHitTimer <= 0.0f || Tuning::BotTurnOnHit <= 0.0f)) {
             const float compensation[] = {.25f, .45f, .70f, .90f};
-            const auto kick = bot.BallisticKick();
+            const float kick = bot.RecoilAngle();
             const float amount = compensation[std::clamp(ai.difficulty, 0, 3)];
             const float wobble = (1 - amount) * Tuning::BotScanAmplitudeRad;
-            const float desired = std::atan2(aimY - bot.y - kick.y * engageDist * amount,
-                                             aimX - bot.x - kick.x * engageDist * amount) +
+            const float desired = std::atan2(aimY - bot.y, aimX - bot.x) - kick * amount +
                                   std::sin(ai.scanPhase * 2.2f) * wobble;
             float delta = desired - bot.aimAngle;
             while (delta > 3.14159265f)
@@ -1777,12 +1819,6 @@ void CS2DSimulation::UpdateBOTs(float dt) {
 
             if (bot.shootCooldown <= 0.0f) {
                 if (engageDist < def.range + 400.0f) {
-                    if (bot.ammo <= 0) {
-                        // 还有备弹就换弹；弹匣+备弹都空则本帧不开火（换枪逻辑在上方处理）
-                        if (bot.reserve > 0) StartReload(bot);
-                        continue;
-                    }
-
                     const float speedFraction = std::hypot(bot.vx, bot.vy) /
                                                 std::max(1.0f, Tuning::PlayerBaseSpeed * def.moveSpeedMul);
                     const float scope = ai.scoped ? 1.0f : 0.0f;

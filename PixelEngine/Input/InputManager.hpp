@@ -23,6 +23,8 @@ private:
     int mouseLogicalY = 0;
     // 窗口焦点：SDL_WINDOWEVENT_FOCUS_GAINED/LOST 更新
     bool windowFocused = true;
+    float wheelRemainder_ = 0.0f;
+    int wheelSteps_ = 0;
 
     // 每帧原始事件回调（供 ImGui 等 UI 后端消费）
     std::function<void(const SDL_Event&)> eventCallback;
@@ -41,6 +43,7 @@ public:
     bool gameplayContext = false;
     bool uiConsumesMouse = true;
     bool helpRequested = false;
+    bool netDiagRequested = false;
 
     void SetBindings(const KeyBindings& value) {
         if (bindings.keys != value.keys) { held_.fill(false); pressed_.fill(false); released_.fill(false); }
@@ -77,5 +80,6 @@ public:
     // 契约 v1 第 4 节：右键 down 边沿（只活一帧）与窗口焦点
     bool IsMouseRightDown() const { return IsDown(GameAction::Scope); }
     bool IsMouseRightClicked() const { return WasPressed(GameAction::Scope); }
+    int WeaponWheelSteps() const { return wheelSteps_; }
     bool HasWindowFocus() const { return windowFocused; }
 };

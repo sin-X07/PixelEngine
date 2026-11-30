@@ -3,6 +3,7 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <queue>
 
 // ============================================================================
 // 目标物：爆破（下包/拆包）—— 纯权威仿真，通过 SimEventQueue 发射 BombEvent
@@ -23,7 +24,7 @@ std::vector<CS2DSimulation::ScoreRow> CS2DSimulation::BuildScoreboard() const {
         ScoreRow r;
         r.id        = actor.id;
         r.isHuman   = actor.IsHuman();
-        r.isPlayer  = (actor.id == localActorId_);
+        r.isPlayer  = (actor.id == HomeActorId());
         if (!actor.name.empty()) {
             r.name = actor.name;
         } else if (r.isPlayer) {
@@ -47,7 +48,62 @@ std::vector<CS2DSimulation::ScoreRow> CS2DSimulation::BuildScoreboard() const {
     return rows;
 }
 
+float CS2DSimulation::BombPathDistance(float x, float y) const {
+    const float direct = std::hypot(x-bombX_, y-bombY_);
+    const float radius = Tuning::BombBlastRadius;
+    if (!world_ || direct >= radius) return radius;
+    if (visibility_.HasLineOfSight(bombX_,bombY_,x,y)) return direct;
+    const int w = world_->GetMapWidth(), h = world_->GetMapHeight();
+    const int tw = world_->GetTileWidth(), th = world_->GetTileHeight();
+    int row, col, sourceR, sourceC;
+    world_->WorldToTile(x,y,row,col);
+    world_->WorldToTile(bombX_,bombY_,sourceR,sourceC);
+    auto open = [&](int r, int c) {
+        return r >= 0 && c >= 0 && r < h && c < w && !world_->IsBlockingBullet(r,c);
+    };
+    if (!open(row,col) || !open(sourceR,sourceC)) return radius;
+    if (bombDistances_.empty() || bombFieldRevision_ != world_->Revision() ||
+        bombFieldOrigin_.x != bombX_ || bombFieldOrigin_.y != bombY_) {
+        bombFieldRevision_ = world_->Revision();
+        bombFieldOrigin_ = {bombX_,bombY_};
+        bombDistances_.assign(w*h,radius);
+        using Node = std::pair<float,int>;
+        std::priority_queue<Node,std::vector<Node>,std::greater<Node>> queue;
+        const int source = sourceR*w+sourceC;
+        bombDistances_[source] = std::hypot(bombX_-(sourceC+.5f)*tw,bombY_-(sourceR+.5f)*th);
+        queue.emplace(bombDistances_[source],source);
+        while (!queue.empty()) {
+            const auto [distance,index] = queue.top();
+            queue.pop();
+            if (distance > bombDistances_[index]) continue;
+            const int r = index/w, c = index%w;
+            for (int dy=-1; dy<=1; ++dy) for (int dx=-1; dx<=1; ++dx) {
+                if ((!dx && !dy) || !open(r+dy,c+dx)) continue;
+                if (dx && dy && (!open(r+dy,c) || !open(r,c+dx))) continue;
+                const int next = (r+dy)*w+c+dx;
+                const float cost = distance + std::hypot(float(dx*tw),float(dy*th));
+                if (cost >= bombDistances_[next]) continue;
+                bombDistances_[next] = cost;
+                queue.emplace(cost,next);
+            }
+        }
+    }
+    return std::min(radius,bombDistances_[row*w+col] +
+        std::hypot(x-(col+.5f)*tw,y-(row+.5f)*th));
+}
+
+int CS2DSimulation::BombDamageAt(const Player& actor) const {
+    return static_cast<int>(200.f * (1.f-BombPathDistance(actor.x,actor.y)/Tuning::BombBlastRadius));
+}
+
+int CS2DSimulation::PredictedBombHealth(const Player& actor) const {
+    if (!bombPlanted_ || !actor.alive) return actor.health;
+    return std::max(0,actor.health-ResolveArmorDamage(BombDamageAt(actor), .72f, actor.armor).healthDamage);
+}
+
 void CS2DSimulation::SetupObjective() {
+    bombWaveAge_ = -1.f;
+    bombDistances_.clear();
     c4EquipmentId_ = mode_ == MatchMode::BombDefusal ? nextEquipmentId_++ : 0;
     AssignBombCarrier();
     bombPlanted_   = false;
@@ -80,6 +136,25 @@ void CS2DSimulation::SetupObjective() {
 }
 
 void CS2DSimulation::UpdateObjective(float dt) {
+    if (bombWaveAge_ >= 0.f) {
+        bombWaveAge_ += dt;
+        const float front = Tuning::BombBlastRadius * bombWaveAge_ / .4f;
+        for (size_t i=0;i<actors_.size();++i) {
+            auto& p=actors_[i];
+            if (!p.IsActive() || !p.alive || i>=bombWaveHit_.size() || bombWaveHit_[i]) continue;
+            if (BombPathDistance(p.x,p.y) > front) continue;
+            bombWaveHit_[i] = true;
+            const int damage = BombDamageAt(p);
+            if (damage > 0 && ApplyDamage(p,damage,.72f))
+                OnCombatantKilled(p,DamageOwner(bombPlanter_),WeaponId::C4,c4EquipmentId_,Vec2{bombX_,bombY_});
+        }
+        if (bombWaveAge_ >= .4f) {
+            bombWaveAge_ = -1.f;
+            ApplyRoundResult(Team::T);
+            round_.EndRound(Team::T);
+        }
+        return;
+    }
     if (mode_ != MatchMode::BombDefusal || !round_.IsLive()) {
         for (size_t i = 0; i < actors_.size(); ++i) {
             const bool hadPlant = actors_[i].plantProgress > 0.0f;
@@ -377,18 +452,9 @@ void CS2DSimulation::DetonateBomb() {
     std::cout << "[CS2D] C4 爆炸! T 获胜本回合" << std::endl;
     EmitSound(SoundEventType::Explosion, bombX_, bombY_, Team::T, kEnvironmentActorId, 3200.0f);
 
-    constexpr float RADIUS = Tuning::BombBlastRadius;
-    for (auto& p : actors_) {
-        if (!p.IsActive() || !p.alive) continue;
-        const float dx = p.x - bombX_;
-        const float dy = p.y - bombY_;
-        const float d = std::sqrt(dx * dx + dy * dy);
-        if (d > RADIUS) continue;
-        const float f = 1.0f - d / RADIUS;
-        if (ApplyDamage(p, static_cast<int>(200.0f * f), 1.0f)) {
-            OnCombatantKilled(p, DamageOwner(bombPlanter_), WeaponId::C4, c4EquipmentId_, Vec2{bombX_, bombY_});
-        }
-    }
+    PushBombBlastFx(bombX_,bombY_);
+    bombWaveAge_ = 0.f;
+    bombWaveHit_.assign(actors_.size(),false);
 
     {
         SimEvent stopEv;
@@ -405,8 +471,6 @@ void CS2DSimulation::DetonateBomb() {
         EmitSimEvent(std::move(ev));
     }
 
-    ApplyRoundResult(Team::T);
-    round_.EndRound(Team::T);
 }
 
 void CS2DSimulation::AssignBombCarrier() {

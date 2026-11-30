@@ -509,7 +509,9 @@ void CS2DRenderer::LoadPerimeter(const std::string& imagePath) {
     SDL_Texture* scene = IMG_LoadTexture(renderer_, scenePath.string().c_str());
     SDL_Texture* ground = IMG_LoadTexture(renderer_, groundPath.string().c_str());
     int mapW = 0, mapH = 0, sceneW = 0, sceneH = 0, tileW = 0, tileH = 0;
-    SDL_QueryTexture(backgroundTex_, nullptr, nullptr, &mapW, &mapH);
+    // Perimeter art is authored at map resolution. The playable background can be supersampled.
+    mapW = static_cast<int>(std::lround(world_->GetImageW()));
+    mapH = static_cast<int>(std::lround(world_->GetImageH()));
     const bool valid = scene && ground && mapW > 0 && mapH > 0 &&
         SDL_QueryTexture(scene, nullptr, nullptr, &sceneW, &sceneH) == 0 &&
         SDL_QueryTexture(ground, nullptr, nullptr, &tileW, &tileH) == 0 &&

@@ -20,7 +20,7 @@ struct View {
 // 出生点/区域中心上，只用 rangeX*0.22 的偏移在附近晃，于是每次切换几乎原地不动。
 // 现在改成「黄金比低差异序列」在合法中心矩形里铺点：
 //   相邻 shot 的归一化坐标相差 ~0.618 / ~0.382，落到屏幕上就是地图的两端。
-// 每个 shot 再叠一点极小的往返漂移，保证镜头不是死的。
+// 每个 shot 再叠一点极小的单向漂移，保证镜头不是死的。
 inline View Sample(float seconds, int shot, float mapW, float mapH, float viewW, float viewH,
                    const std::vector<SDL_FPoint> &points) {
     View result;
@@ -61,10 +61,10 @@ inline View Sample(float seconds, int shot, float mapW, float mapH, float viewW,
 
     // 镜头内的缓慢漂移，与结算界面的阅读节奏保持一致。
     const float t = std::clamp(seconds / kShotSeconds, 0.0f, 1.0f);
-    const float cycle = t * 6.2831853f;
+    const float travel = t - .5f;
     const float sway = (shot % 2 == 0) ? 1.0f : -1.0f;
-    const float driftX = std::sin(cycle) * spanX * 0.045f * sway;
-    const float driftY = std::sin(cycle * 2.0f) * spanY * 0.035f;
+    const float driftX = travel * spanX * .09f * sway;
+    const float driftY = travel * spanY * .07f;
 
     result.center = {
         std::clamp(loX + spanX * ux + driftX, loX, hiX),

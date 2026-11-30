@@ -53,6 +53,7 @@ private:
     CS2DOverlay                   cs2dOverlay;
     // LLM 客户端：只服务于教练层（战术计划），不驱动 BOT 行动
     std::unique_ptr<LLMBotController> llmController_;
+    int coachOverride_ = -1;
     bool coachLlmEnabled_ = true;   // --coach=rule 时关闭（用于对比规则教练）
 
     // 输入状态（HandleInput 采集 → Update 消费）
@@ -62,6 +63,7 @@ private:
     float cs2dWorldMouseY = 0.0f;
     bool  cs2dKeyW = false, cs2dKeyA = false, cs2dKeyS = false, cs2dKeyD = false;
     bool  cs2dKeyShift = false, cs2dKeyR = false;
+    bool consumeTakeoverInteract_ = false;
     bool  buyMenuOpen_ = false;   // 买枪菜单开关
     bool  buyMenuOpenedThisFrame_ = false; // 开盘当帧抑制同键导航
     bool  showScoreboard_ = false; // Tab 按住显示记分板
@@ -201,7 +203,6 @@ private:
     std::array<std::string, 8> mapOverlayPaths_;
     std::array<void*, 8> mapOverlayPreviews_{};
     std::array<int, 8> mapOverlayCatalogIndex_{};
-    SDL_Texture* officePreviewTex_ = nullptr;
     SDL_Texture* pendingZoomPreviewTex_ = nullptr;
     void OpenMapOverlay(MatchMode mode);
     void FinalizeSideChoice();
@@ -262,6 +263,7 @@ private:
     Team netPendingTeam_ = Team::CT;
     std::string netStatusText_;
     bool netStatusError_ = false;
+    bool netDiagVisible_ = false;
     std::unique_ptr<ServerSession> netServer_;
     std::unique_ptr<PixelNet::LoopbackTransport> netHostServerLoopback_;
     std::unique_ptr<PixelNet::LoopbackTransport> netHostClientLoopback_;
@@ -286,13 +288,14 @@ public:
     void StopMultiplayerSession();
 
     // --loadout=<武器显示名或 WeaponId 编号>：进入对局后直接装备并给满金钱
+    void SetCoachOverride(bool enabled) { coachOverride_ = enabled ? 1 : 0; }
     void SetDebugLoadout(const std::string& spec) { debugLoadout_ = spec; }
     // --buymenu：进入对局后自动打开一次购买菜单（验收截图用）
     void SetDebugBuyMenu(bool on) { debugBuyMenu_ = on; }
     void SetDebugKillPlayer(bool on) { debugKillPlayer_ = on; }
 
     bool Initialize(const char* title, int width, int height, bool autostart = false,
-                    bool fastRound = false, int startMode = 1, bool coachLlm = true,
+                    bool fastRound = false, int startMode = 1, bool coachLlm = false,
                     const std::string& startMap = std::string(),
                     bool openMapSelect = false, bool openHistory = false,
                     const std::string& side = "", bool openSettings = false);

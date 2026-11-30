@@ -27,12 +27,14 @@
 // ============================================================================
 namespace PixelNet::Protocol {
 
-inline constexpr std::uint16_t kProtocolVersion     = 1;
+inline constexpr std::uint16_t kProtocolVersion     = 2;
 inline constexpr std::uint8_t  kTickRate            = 60;
 inline constexpr std::uint8_t  kSnapshotRate        = 30;
 inline constexpr std::size_t   kInputRedundancyMax  = 3;
 inline constexpr std::size_t   kMaxWorldSnapshotBytes = 900;
 inline constexpr std::size_t   kMaxPacketBytes        = 1200;
+inline constexpr float         kDefaultInterpDelaySec = 0.080f;
+inline constexpr std::uint32_t kMaxLagCompTicks       = 15u; // 250ms @ 60Hz 上限防高 Ping 滥用
 
 enum class MsgType : std::uint8_t {
     ClientHello      = 1,
@@ -65,6 +67,9 @@ enum class ActionKind : std::uint8_t {
     Chat         = 8,
     TacticalPing = 9,
     SetScopeLevel = 10,
+    CycleWeapon  = 11,
+    SelectGrenade = 12,
+    BuyAndDrop   = 13,
 };
 
 /// 读取文件字节并计算 IEEE 802.3 CRC32（用于校验服务端与客户端 .tmj 地图一致性）。
@@ -84,7 +89,7 @@ struct ServerWelcome {
     std::uint8_t  matchMode       = 2; // BombDefusal
     std::uint8_t  tickRate        = kTickRate;
     std::uint8_t  snapshotRate    = kSnapshotRate;
-    std::uint8_t  scoreToWin      = 8;
+    std::uint8_t  scoreToWin      = 13;
     std::uint32_t serverTick      = 0;
     std::uint32_t mapCrc32        = 0;
     std::string   mapId;
@@ -129,6 +134,7 @@ struct ReliableAction {
 
 struct ActorNetState {
     ActorId       id = kInvalidActorId;
+    bool          visible = true; // 服务端迷雾裁剪标记：false 表示不可见敌人（坐标与敏感态已脱敏）
     bool          active = false;
     bool          alive = false;
     bool          isHuman = false;
@@ -210,6 +216,7 @@ struct WorldSnapshot {
     std::uint8_t  scoreCT          = 0;
     Team          lastRoundWinner  = Team::None;
     bool          matchOver        = false;
+    std::string   coachOrder;
     float         roundRemaining   = 0.0f;
     float         roundElapsed     = 0.0f;
 
@@ -224,6 +231,7 @@ struct WorldSnapshot {
     float         defuseProgress   = 0.0f;
     float         defuseRemaining  = 0.0f;
     float         plantProgress    = 0.0f;
+    std::uint16_t visibleActorMask = 0xFFFFu;
 
     std::vector<ActorNetState> actors;
     std::vector<NetGrenade>    grenades;
@@ -266,6 +274,7 @@ struct PingPong {
     std::uint32_t seq             = 0;
     std::uint32_t clientTimestamp = 0;
     std::uint32_t serverTick      = 0;
+    std::uint16_t serverTickUs    = 0;
 };
 
 bool PeekMsgType(const std::vector<std::uint8_t>& packet, MsgType& outType);

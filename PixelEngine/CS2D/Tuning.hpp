@@ -140,7 +140,7 @@ constexpr float SaveGunMinBombDist = 420.0f; // retreat point must be this far f
 constexpr float DefuseCoverRing  = 180.0f;   // CT 拆包时其余人的掩护环半径
 constexpr float DefuseCoverDist  = 110.0f;   // P0-3：掩护手架枪点距炸弹的距离（220px 拆包近点统计内，接替拆包只需一步）
 constexpr float DefuseForceWindow = 12.0f;   // P0-3：强制拆包窗口（秒）：引信剩余 ≤ 此值时不再因看见敌人/挨打而放弃；略大于无钳拆包耗时 10s
-constexpr float NadeBlastFxTime  = 0.35f;   // 爆炸特效持续
+constexpr float NadeBlastFxTime  = 0.65f;   // 爆炸特效持续
 
 // 燃烧弹 / 燃烧瓶：落地后形成一片持续燃烧的火区
 constexpr float FireRadius = 60.0f;
@@ -186,10 +186,10 @@ constexpr float CrosshairBloomContractRate = 18.0f;  // 按下静步/减速：�
 // 声音只按距离传播（墙体 / 烟雾 / 朝向都不阻断）；半径内的单位都会收到一条
 // 听觉信息（HeardSound），由各自的决策树决定反应。
 // 枪声、爆炸明显大于视野半径，体现「先听见、后看见」。
-constexpr float PlantHearRadius  = 600.0f;   // C4 安装声（持续声）可被听到的半径
-constexpr float DefuseHearRadius = 600.0f;   // 拆包声（持续声）可被听到的半径
+constexpr float PlantHearRadius  = 760.0f;   // C4 安装声（持续声）可被听到的半径
+constexpr float DefuseHearRadius = 760.0f;   // 拆包声（持续声）可被听到的半径
 
-constexpr float FootstepHearRadius  = 260.0f; // 普通跑动可被听到的半径
+constexpr float FootstepHearRadius  = 340.0f; // 普通跑动可被听到的半径
 constexpr float HearGunshotPistol   = 1040.0f;
 constexpr float HearGunshotSMG      = 1200.0f;
 constexpr float HearGunshotRifle    = 1520.0f;
@@ -197,8 +197,8 @@ constexpr float HearGunshotShotgun  = 1600.0f;
 constexpr float HearGunshotSniper   = 1900.0f;
 constexpr float HearGunshotMG       = 1640.0f;
 constexpr float HearSuppressedMul   = 0.42f;  // 消音武器（USP-S/M4A1-S/MP5-SD）
-constexpr float HearReloadRadius    = 440.0f;
-constexpr float HearSwitchRadius    = 300.0f;
+constexpr float HearReloadRadius    = 540.0f;
+constexpr float HearSwitchRadius    = 380.0f;
 constexpr float HearKnifeRadius     = 180.0f;
 constexpr float HearThrowRadius     = 480.0f;
 constexpr float HearBounceRadius    = 520.0f;
@@ -269,6 +269,10 @@ constexpr float FocusCoverWeight    = 120.0f; // 掩护偏好权重
 // AI 行为增强（P0–P3）：近战 / 交火机动 / 投掷 / 支援 / 搜点 / 角色 / 指令
 // ---------------------------------------------------------------------------
 namespace ai {
+constexpr float SiteContactFreshSec = 5.0f;
+constexpr float TacticalOrderCooldown = 8.0f;
+constexpr float BotReloadQuietSec = 2.0f;
+constexpr float BotReloadFraction = 0.34f;
 // 近战
 constexpr float MeleeReachBase   = 36.0f;   // 基础挥击距离
 constexpr float MeleeReachPerSize = 0.8f;   // 每个 body size 增加的触及距离

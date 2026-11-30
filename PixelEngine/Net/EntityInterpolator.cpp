@@ -81,7 +81,7 @@ bool EntityInterpolator::Sample(double localNowSec, ActorId localActorId, Interp
         const double aheadSec = std::clamp(targetTime - latest.renderTimestamp, 0.0, 0.040);
         if (aheadSec > 0.0) {
             for (auto& a : out.actors) {
-                if (a.id != localActorId && a.active && a.alive) {
+                if (a.id != localActorId && a.visible && a.active && a.alive) {
                     a.x += a.vx * static_cast<float>(aheadSec);
                     a.y += a.vy * static_cast<float>(aheadSec);
                 }
@@ -124,13 +124,13 @@ bool EntityInterpolator::Sample(double localNowSec, ActorId localActorId, Interp
     const double span = std::max(1e-5, fB.renderTimestamp - fA.renderTimestamp);
     const float alpha = static_cast<float>(std::clamp((targetTime - fA.renderTimestamp) / span, 0.0, 1.0));
 
-    // 默认使用 fB 的状态作为基底，远端存活实体应用双帧插值位姿，本地玩家同步最新权威帧状态
+    // 默认使用 fB 的状态作为基底，远端存活且当前可见的实体应用双帧插值位姿，本地玩家同步最新权威帧状态
     out.actors = fB.snapshot.actors;
     for (auto& dst : out.actors) {
         if (dst.id == localActorId) continue;
-        if (!dst.active || !dst.alive) continue;
+        if (!dst.visible || !dst.active || !dst.alive) continue;
         const auto* srcA = FindActorState(fA.snapshot, dst.id);
-        if (!srcA || !srcA->active || !srcA->alive) continue;
+        if (!srcA || !srcA->visible || !srcA->active || !srcA->alive) continue;
         // 若距离突变过大（如跨回合重生传回出生点），直接落位而不穿墙拉线
         const float dx = dst.x - srcA->x;
         const float dy = dst.y - srcA->y;

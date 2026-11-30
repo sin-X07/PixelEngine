@@ -37,29 +37,7 @@ int main(int argc, char* argv[]) {
     bool autostart = false;
     bool fastRound = false;
     int  startMode = 1;
-    // LLM 教练默认值：自动检测。
-    //   - 检测到 llm_bot 的 llama-server 与模型 → 默认开启（本机/内测包开箱即用）
-    //   - 没有模型/显卡的机器 → 默认关闭，避免每次进图都卡在"加载战术服务器"
-    // 显式参数优先：--coach=llm 强制开，--coach=rule 强制关。
     bool coachLlm = false;
-    bool llmAutoAvailable = false;
-#ifdef _WIN32
-    {
-        const std::string cfgPath = PathUtils::ResolveAppPath("assets/config/llm.ini");
-        const LLMConfig cfg = LLMConfig::FromFile(cfgPath);
-        const std::string exePath = cfg.serverExePath.empty()
-                                        ? std::string()
-                                        : PathUtils::ResolveAppPath(cfg.serverExePath);
-        const std::string modelPath = cfg.modelPath.empty()
-                                          ? std::string()
-                                          : PathUtils::ResolveAppPath(cfg.modelPath);
-        std::error_code ec1, ec2;
-        const bool haveExe = !exePath.empty() && std::filesystem::exists(exePath, ec1);
-        const bool haveModel = !modelPath.empty() && std::filesystem::exists(modelPath, ec2);
-        coachLlm = cfg.autoLaunch && haveExe && haveModel;
-        llmAutoAvailable = coachLlm;
-    }
-#endif
     std::string startMap;   // --map=<id> 指定地图（kMapCatalog 的 id）
     bool openMapSelect = false;  // --mapselect 直接打开地图选择界面（调试）
     bool openHistory = false;    // --history 直接打开历史记录（调试）
@@ -106,16 +84,7 @@ int main(int argc, char* argv[]) {
     }
 
     std::cout << "[Build] " << BuildInfo::Display() << std::endl;
-    if (coachLlm) {
-        std::cout << "[Build] LLM 教练: 开启"
-                  << (coachExplicit ? "（--coach=llm）" : "（自动检测到 llama-server 与模型）")
-                  << std::endl;
-    } else {
-        std::cout << "[Build] LLM 教练: 关闭"
-                  << (coachExplicit ? "（--coach=rule）"
-                                    : "（未检测到 llama-server/模型；可用 --coach=llm 强制开启）")
-                  << std::endl;
-    }
+    if (coachExplicit) engine.SetCoachOverride(coachLlm);
     engine.SetDebugLoadout(loadoutArg);
     engine.SetDebugBuyMenu(openBuyMenu);
     engine.SetDebugKillPlayer(killPlayer);
@@ -123,7 +92,7 @@ int main(int argc, char* argv[]) {
     if (!recordPath.empty()) engine.SetRecordPath(recordPath);
 #endif
 
-    if (engine.Initialize(("CS2D Pixel " + BuildInfo::Display()).c_str(), 800, 600, autostart, fastRound, startMode, coachLlm, startMap, openMapSelect, openHistory, sideArg, openSettings)) {
+    if (engine.Initialize(("CS2D Pixel " + BuildInfo::Display()).c_str(), 800, 600, autostart && hostPort < 0 && connectEndpoint.empty(), fastRound, startMode, coachLlm, startMap, openMapSelect, openHistory, sideArg, openSettings)) {
         if (hostPort >= 0) {
             const Team t = (sideArg == "t" || sideArg == "T") ? Team::T : Team::CT;
             engine.StartListenServerByMapId(startMap.empty() ? "dust_2" : startMap,

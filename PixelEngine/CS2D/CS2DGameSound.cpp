@@ -88,6 +88,7 @@ void CS2DSimulation::EmitSound(SoundEventType type, float x, float y, Team team,
             ai.alertX = x;
             ai.alertY = y;
             ai.alertTimer = Tuning::SoundAlertMemory;
+            ai.alertSource = sourceId;
         }
 
         // 调试日志：只记敌对声音，每只 BOT 每 2 秒最多一行

@@ -46,6 +46,7 @@ public:
     void SetAudioSink(IAudioSink* audio) { audioSink_ = audio; }
     IAudioSink* GetAudioSink() const { return audioSink_; }
     void SetObjectiveAudioPaused(bool paused, IAudioSink* audio = nullptr);
+    void StopActionAudio(IAudioSink* audio);
     void StopObjectiveAudio(IAudioSink* audio = nullptr);
     static SoundEffect ReloadSoundFor(WeaponId id);
 
@@ -158,6 +159,7 @@ private:
         float remaining = 0.0f;
     };
     std::array<PendingBolt, kMaxActors> pendingBolts_{};
+    std::array<bool,kMaxActors> playingReload_{};
     IAudioSink* audioSink_ = nullptr;
     std::array<int, kMaxActors> plantingChannels_{};
     std::array<int, kMaxActors> defuseChannels_{};

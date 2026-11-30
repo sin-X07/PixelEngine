@@ -210,7 +210,7 @@ void CS2DGame::DrawWorldPass(bool lens) {
                local.team != Team::None && actor.team == local.team;
     };
     for (const auto& actor : actors_) {
-        if (!actor.IsActive() || &actor == followed || isTeammate(actor)) continue;
+        if (!actor.IsActive() || !actor.netVisible || &actor == followed || isTeammate(actor)) continue;
         if (!actor.alive && actor.deathTimer > CharacterFrames::CorpseSeconds) continue;
 
         if (&actor == &local) {
@@ -278,14 +278,40 @@ void CS2DGame::DrawWorldPass(bool lens) {
 
     for (const auto &fx : blasts_) {
         const float t = 1 - fx.life / std::max(.001f, fx.total);
-        for (int i = 0; i < 18; ++i) {
-            const float angle = i * 2.399963f;
-            const float d = (3 + t * 16) * (1 + (i % 3) * .2f);
-            const float x = fx.x + std::cos(angle) * d, y = fx.y + std::sin(angle) * d;
-            if (!worldVisible(x, y))
-                continue;
-            renderer_->DrawCircleFilled(x, y, (1 - t) * (2 + i % 3), 255, 185 - i * 4, 90,
-                                        static_cast<Uint8>((1 - t) * 170));
+        const float scale = fx.bomb ? 2.7f : 1.0f;
+        const float expansion = 1.0f - (1.0f-t)*(1.0f-t);
+        const float age=fx.total-fx.life;
+        if (fx.bomb && age<=.4f && std::hypot(fx.x-bombX_,fx.y-bombY_)<1.f) {
+            const float front=Tuning::BombBlastRadius*age/.4f;
+            constexpr int spacing=16;
+            const int reach=static_cast<int>(std::ceil(front/spacing));
+            for (int row=-reach;row<=reach;++row) for (int col=-reach;col<=reach;++col) {
+                const float dx=col*spacing, dy=row*spacing;
+                if (dx*dx+dy*dy>front*front) continue;
+                const float x=fx.x+dx, y=fx.y+dy;
+                const float path=BombPathDistance(x,y);
+                const float behind=front-path;
+                if (path>=Tuning::BombBlastRadius || behind<0 || behind>20 || !worldVisible(x,y)) continue;
+                renderer_->DrawCircleFilled(x,y,9,208,181,146,static_cast<Uint8>(90*(1-behind/20)));
+            }
+        }
+        if (t < .20f && worldVisible(fx.x, fx.y)) {
+            renderer_->DrawCircleFilled(fx.x, fx.y, scale*(6+26*expansion), 255,235,172,
+                static_cast<Uint8>(245*(1-t/.20f)));
+        }
+        for (int i = 0; i < 36; ++i) {
+            const float angle = i * 2.399963f + std::sin(fx.x + fx.y);
+            const bool debris = i >= 24;
+            const float reach = debris ? 70.f : 43.f;
+            const float d = scale * expansion * reach * (.42f + (i % 7)*.09f);
+            const float x = fx.x + std::cos(angle)*d;
+            const float y = fx.y + std::sin(angle)*d - scale*t*(debris ? 0.f : 9.f);
+            if (!worldVisible(x,y) || !visibility_.HasLineOfSight(fx.x,fx.y,x,y)) continue;
+            const float heat = std::max(0.f, 1.f - t*3.f);
+            const float radius = scale * (debris ? 1.3f : (4.f+i%5)*(1.f+expansion));
+            renderer_->DrawCircleFilled(x,y,radius, static_cast<Uint8>(99+156*heat),
+                static_cast<Uint8>(88+93*heat), static_cast<Uint8>(78-24*heat),
+                static_cast<Uint8>((1.f-t)*(debris ? 220.f : 125.f)));
         }
     }
     renderer_->DrawObjectiveMarkers(clockSec_);

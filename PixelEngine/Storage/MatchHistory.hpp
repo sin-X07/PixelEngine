@@ -9,10 +9,20 @@
 #include <string>
 #include <vector>
 
+struct MatchHistoryRow {
+    std::string name;
+    int team = 0, kills = 0, deaths = 0, money = 0;
+    bool alive = false, local = false;
+};
+
 struct MatchRecord {
+    std::vector<MatchHistoryRow> players;
+    int winner = 0, playerTeam = 0;
+    int takeoverKills = 0, takeoverDeaths = 0;
+    bool abandoned = false;
     std::string time;        // 2026-10-23 19:20
     std::string modeId;      // bomb / elim / dm
-    std::string mapId;       // ancient_ruins / dust_2 / office
+    std::string mapId;       // ancient_ruins / dust_2 / mirage
     int         scoreT = 0;
     int         scoreCT = 0;
     std::string result;      // win / lose / draw

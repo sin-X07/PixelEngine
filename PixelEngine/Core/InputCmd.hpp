@@ -34,6 +34,8 @@ struct InputCmd {
     std::uint8_t  buyWeapon    = 0;   // WeaponId 数值，0 = 无
     std::uint8_t  buyArmorTier = 0;   // 0 = 无，1 = 护甲，2 = 护甲+头盔
     bool          buyKit       = false;
+    bool          hasLagComp   = false;       // 服务端延迟补偿本地标记（不进网络包）
+    float         lagCompTargetTick = 0.0f;   // 服务端回滚目标历史 Tick（含亚帧小数）
 
     bool Has(InputButton btn) const {
         return (buttons & static_cast<std::uint16_t>(btn)) != 0;

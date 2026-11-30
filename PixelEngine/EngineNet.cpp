@@ -19,7 +19,6 @@ std::string ResolveMapRelPath(const std::string& mapId) {
     if (const MapEntry* e = FindMapEntryById(mapId)) {
         return e->tmj;
     }
-    if (mapId == "office") return "assets/cs2d/maps/office.tmj";
     return "assets/cs2d/maps/dust_2.tmj";
 }
 
@@ -29,6 +28,16 @@ void Engine::StopMultiplayerSession() {
     netActive_ = false;
     netIsHost_ = false;
     netPendingJoin_ = false;
+    netDiagVisible_ = false;
+    buyMenuOpen_ = false;
+    sidePopupOpen_ = false;
+    sidePopupClosing_ = false;
+    sideChoicePending_ = false;
+    showScoreboard_ = false;
+    if (cs2dGame) {
+        cs2dGame->SetObjectiveAudioPaused(true, audioManager.get());
+        cs2dGame->ClearNetworkRoundFx();
+    }
     if (netClient_) {
         netClient_->Disconnect();
         netClient_.reset();
@@ -56,7 +65,7 @@ void Engine::StopMultiplayerSession() {
 }
 
 void Engine::EnterMultiplayerMatch(const std::string& mapId) {
-    EnsureLlmInitialized();
+    cs2dGame->SetCoachLlmEnabled(false);
     audioManager->StopMusic();
 
     const std::string mapRel = ResolveMapRelPath(mapId);

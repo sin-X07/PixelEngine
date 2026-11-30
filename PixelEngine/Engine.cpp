@@ -26,7 +26,7 @@ constexpr const char* kStartMap = "assets/cs2d/maps/ancient_ruins.tmj";
 // 统一菜单黑场转场的归一化时间点：
 // [0, outEnd) 旧页淡出；[outEnd, inStart) 纯黑且不刷新新页；[inStart, 1] 新页淡入。
 constexpr float kMenuFadeOutEnd  = 0.45f;
-constexpr float kMenuFadeInStart = 0.56f;
+
 
 } // anonymous namespace
 
@@ -104,6 +104,7 @@ GameUI::Actions Engine::BuildActions() {
         }
         if (currentState == SETTINGS) saveManager->Save();
         if (s == MAIN_MENU) {
+            if (currentState == PAUSED || currentState == MATCH_END || currentState == PLAYING) audioManager->StopEffects();
             cs2dGame->StopObjectiveAudio(audioManager.get());
         }
         currentState = s;
@@ -118,13 +119,7 @@ GameUI::Actions Engine::BuildActions() {
             });
             return;
         }
-        if (mode == MatchMode::DeathMatch) {
-            BeginMatchLoad(mode, "assets/cs2d/maps/office.tmj", pendingPlayerTeam_);
-        } else if (mode == MatchMode::TeamElimination) {
-            BeginMatchLoad(mode, "assets/cs2d/maps/ancient_ruins.tmj", pendingPlayerTeam_);
-        } else {
-            StartMatch(mode);
-        }
+        OpenMapOverlay(mode);
     };
     // 选择阵营（爆破模式）：0 = T, 1 = CT, <0 = 随机
     a.chooseSide = [this](int side) {
@@ -454,8 +449,9 @@ bool Engine::Initialize(const char* title, int width, int height, bool autostart
     openMapSelectOnStart_ = openMapSelect;
     openSettingsOnStart_  = openSettings;
 
-    coachLlmEnabled_ = coachLlm;
-    llmInitialized_ = !coachLlmEnabled_;   // --coach=rule 不初始化/拉起 LLM
+    if (coachLlm && coachOverride_ < 0) coachOverride_ = 1;
+    coachLlmEnabled_ = false;
+    llmInitialized_ = false;
     cleaned = false;
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0) {
@@ -925,12 +921,24 @@ void Engine::ToggleFullscreen() {
 // 输入
 // ============================================================================
 
+namespace {
+constexpr std::pair<GameAction, WeaponId> grenadeBindings[] = {
+    {GameAction::GrenadeHE, WeaponId::GrenadeHE},
+    {GameAction::GrenadeFlash, WeaponId::GrenadeFlash},
+    {GameAction::GrenadeSmoke, WeaponId::GrenadeSmoke},
+    {GameAction::GrenadeMolotov, WeaponId::GrenadeMolotov},
+    {GameAction::GrenadeIncendiary, WeaponId::GrenadeIncendiary},
+    {GameAction::GrenadeDecoy, WeaponId::GrenadeDecoy},
+};
+}
+
 void Engine::HandleInput() {
     inputManager->SetBindings(saveManager->GetSettings().bindings);
     if (currentState != SETTINGS) {
         inputManager->CancelCapture();
     }
-    inputManager->gameplayContext = currentState == PLAYING && !buyMenuOpen_ && !sideChoicePending_ && !sidePopupOpen_ && !IsTransitionActive();
+    inputManager->gameplayContext = currentState == PLAYING && !buyMenuOpen_ && !sideChoicePending_ && !sidePopupOpen_ && !IsTransitionActive() &&
+        cs2dGame && cs2dGame->GetPlayer().alive;
     inputManager->SetGameplayTextInputSuppressed(currentState == PLAYING);
     inputManager->uiConsumesMouse = ImGui::IsAnyItemHovered();
     inputManager->ProcessEvents(renderer);
@@ -941,6 +949,9 @@ void Engine::HandleInput() {
     if (inputManager->helpRequested) {
         auto& settings = saveManager->MutableSettings();
         settings.combatHintsVisible = !settings.combatHintsVisible;
+    }
+    if (inputManager->netDiagRequested) {
+        netDiagVisible_ = !netDiagVisible_;
     }
     const bool nativeFullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
     if (nativeFullscreen != isFullscreen) {
@@ -1057,8 +1068,8 @@ void Engine::HandleInput() {
                                  cs2dRenderer->GetCameraX(), cs2dRenderer->GetCameraY(),
                                  logicalW_, logicalH_,
                                  cs2dGame->GetPlayer().x, cs2dGame->GetPlayer().y,
-                                 cs2dWorldMouseX, cs2dWorldMouseY, cs2dGame->GetPlayer().aimKick,
-                                 {playerView.x - cs2dGame->GetPlayer().x, playerView.y - cs2dGame->GetPlayer().y}, cs2dGame->GetPlayer().BallisticKick());
+                                 cs2dWorldMouseX, cs2dWorldMouseY, cs2dGame->GetPlayer().RecoilAngle(),
+                                 {playerView.x - cs2dGame->GetPlayer().x, playerView.y - cs2dGame->GetPlayer().y});
         cs2dGame->SetAimTarget(cs2dWorldMouseX, cs2dWorldMouseY, !cs2dOverlay.ScreenAnchorActive());
         cs2dMouseDown = inputManager->IsMouseLeftDown();
 
@@ -1078,6 +1089,8 @@ void Engine::HandleInput() {
     showScoreboard_ = inputManager->IsDown(GameAction::Scoreboard);
     cs2dOverlay.showScoreboard = showScoreboard_;
     if (!buyMenuOpen_ && cs2dGame->IsSpectating()) {
+        if (!netActive_ && inputManager->WasPressed(GameAction::Interact) && cs2dGame->TakeOverSpectatedBot())
+            consumeTakeoverInteract_ = true;
         if (inputManager->WasPressed(GameAction::Fire)) cs2dGame->SpectatorCycle(-1);
         if (inputManager->WasPressed(GameAction::Scope)) cs2dGame->SpectatorCycle(1);
     }
@@ -1085,6 +1098,18 @@ void Engine::HandleInput() {
     if (!buyMenuOpen_ && inputManager->WasPressed(GameAction::QuickSwitch)) {
         if (netActive_ && netClient_) netClient_->SendQuickSwitch();
         else cs2dGame->QuickSwitchWeapon();
+    }
+
+    if (!cs2dGame->GetPlayer().alive) return;
+    const ActorId localId = cs2dGame->GetLocalActorId();
+    if (const int steps = inputManager->WeaponWheelSteps()) {
+        if (netActive_ && netClient_) netClient_->SendCycleWeapon(steps);
+        else cs2dGame->CycleWeaponFor(localId, steps);
+    }
+    for (const auto& [action, grenade] : grenadeBindings) {
+        if (!inputManager->WasPressed(action)) continue;
+        if (netActive_ && netClient_) netClient_->SendSelectGrenade(grenade);
+        else cs2dGame->SelectGrenadeFor(localId, grenade);
     }
 
     // 武器槽：1=主武器 2=副武器 3=近战 4=投掷物
@@ -1357,26 +1382,9 @@ void Engine::OpenMapOverlay(MatchMode mode) {
         mapOverlayCatalogIndex_[i] = catalogIndex;
     };
 
-    if (mode == MatchMode::BombDefusal) {
-        for (int i = 0; i < kMapCatalogCount; ++i) {
-            add(kMapCatalog[i].name, kMapCatalog[i].tagline, kMapCatalog[i].tmj,
-                mapPreviewTex_[i], i);
-        }
-    } else if (mode == MatchMode::TeamElimination) {
-        for (int i = 0; i < kMapCatalogCount; ++i) {
-            add(kMapCatalog[i].name, kMapCatalog[i].tagline, kMapCatalog[i].tmj,
-                mapPreviewTex_[i], i);
-        }
-    } else {
-        if (!officePreviewTex_) {
-            const std::string preview = PathUtils::ResolveAppPath("assets/cs2d/tilesets/office.png");
-            officePreviewTex_ = IMG_LoadTexture(renderer, preview.c_str());
-            if (officePreviewTex_) {
-                SDL_SetTextureBlendMode(officePreviewTex_, SDL_BLENDMODE_BLEND);
-            }
-        }
-        add("办公室", "近距交火 · 室内攻防 · 快速接敌",
-            "assets/cs2d/maps/office.tmj", officePreviewTex_, -1);
+    for (int i = 0; i < kMapCatalogCount; ++i) {
+        add(kMapCatalog[i].name, kMapCatalog[i].tagline, kMapCatalog[i].tmj,
+            mapPreviewTex_[i], i);
     }
 
     mapOverlayOpen_ = true;
@@ -1424,26 +1432,12 @@ void Engine::RestartCurrentMatch() {
 }
 
 void Engine::StartMatch(MatchMode mode) {
-    // 模式 → 默认地图（爆破模式可由地图选择界面指定）
-    //   死斗         → office（老图，节奏快）
-    //   团队歼灭/爆破 → ancient_ruins（5v5 主战图）
-    // 已经在某张地图里 → 重新开始沿用该地图，而不是回到默认地图
-    if (!currentMapRel_.empty()) {
-        StartMatchWithMap(mode, currentMapRel_, pendingPlayerTeam_);
-        return;
-    }
-
-    const char* mapRel = "assets/cs2d/maps/ancient_ruins.tmj";
-    switch (mode) {
-        case MatchMode::DeathMatch:      mapRel = "assets/cs2d/maps/office.tmj"; break;
-        case MatchMode::TeamElimination:
-        case MatchMode::BombDefusal:     mapRel = "assets/cs2d/maps/ancient_ruins.tmj"; break;
-        default:                         mapRel = "assets/cs2d/maps/ancient_ruins.tmj"; break;
-    }
-    StartMatchWithMap(mode, mapRel, pendingPlayerTeam_);
+    const std::string map = currentMapRel_.empty() ? kMapCatalog[0].tmj : currentMapRel_;
+    StartMatchWithMap(mode, map, pendingPlayerTeam_);
 }
 
 void Engine::StartMatchWithMap(MatchMode mode, const std::string& mapFile, Team playerTeam) {
+    audioManager->StopEffects();
     StopMultiplayerSession();
     EnsureLlmInitialized();
     audioManager->StopMusic();
@@ -1491,11 +1485,6 @@ void Engine::StartMatchWithMap(MatchMode mode, const std::string& mapFile, Team 
             break;
         }
     }
-    // 死斗用的 office 不在可选目录里，单独兜底
-    if (currentMapId_ == "ancient_ruins" &&
-        mapRel.find("office") != std::string::npos) {
-        currentMapId_ = "office";
-    }
     matchStartMs_ = static_cast<long long>(SDL_GetTicks64());
 
     currentState = PLAYING;
@@ -1518,7 +1507,7 @@ void Engine::StartMatchWithMap(MatchMode mode, const std::string& mapFile, Team 
 
     // 教练层接入 LLM（与 BOT 共用同一个客户端，串行请求）
     // 教练层接入 LLM（全场唯一的 LLM 消费方：只产出战术计划，不驱动 BOT 行动）
-    if (llmController_) {
+    if (coachLlmEnabled_ && llmController_) {
         LLMBotController* ctrl = llmController_.get();
         cs2dGame->SetCoachLlm([ctrl](const std::string& sys, const std::string& usr,
                                      int maxTok, const std::string& schema,
@@ -1657,13 +1646,21 @@ void Engine::SyncAimCursor(float dt, bool commitAllowed) {
         cs2dGame->CameraScopeTransitionComplete(), dt, commitAllowed);
     cs2dOverlay.UpdateCursor(0, 0, 0.0f, cs2dRenderer->GetZoom(),
         cs2dRenderer->GetCameraX(), cs2dRenderer->GetCameraY(), logicalW_, logicalH_,
-        player.x, player.y, cs2dWorldMouseX, cs2dWorldMouseY, player.aimKick,
-        {playerView.x - player.x, playerView.y - player.y}, player.BallisticKick());
+        player.x, player.y, cs2dWorldMouseX, cs2dWorldMouseY, player.RecoilAngle(),
+        {playerView.x - player.x, playerView.y - player.y});
     cs2dGame->SetAimTarget(cs2dWorldMouseX, cs2dWorldMouseY, !cs2dOverlay.ScreenAnchorActive());
     cs2dGame->SetCameraDistanceTier(cs2dOverlay.CameraDistanceTier());
 }
 
 void Engine::Update(float dt) {
+    if (llmController_ && (currentState == MAIN_MENU || netActive_ ||
+        (coachOverride_ < 0 && !saveManager->GetSettings().singlePlayerLlm))) {
+        cs2dGame->SetCoachLlm({});
+        cs2dGame->SetCoachLlmEnabled(false);
+        llmController_->Shutdown();
+        llmController_.reset();
+        llmInitialized_ = false;
+    }
     const double nowSec = static_cast<double>(SDL_GetTicks64()) * 0.001;
     if (netPendingJoin_) {
         PollMultiplayerPending(nowSec);
@@ -1705,7 +1702,8 @@ void Engine::Update(float dt) {
     }
 
     // E 键用于拆包（按住）
-    const bool interactHeld = inputManager->IsDown(GameAction::Interact);
+    if (!inputManager->IsDown(GameAction::Interact)) consumeTakeoverInteract_ = false;
+    const bool interactHeld = !consumeTakeoverInteract_ && inputManager->IsDown(GameAction::Interact);
 
     // 调试装备只应用一次（验收截图用；正常启动不会走到这里）
     if (debugLoadoutPending_) {
@@ -1957,7 +1955,7 @@ bool Engine::EnsureSceneTextures(int w, int h) {
 void Engine::BeginTransition(GameState from, GameState to) {
     (void)from;
     (void)to;
-    // 菜单/结算等所有普通页面统一使用同一套黑场软切。
+    // 普通页面在完整帧之间叠化。
     // 地图选择后的加载转场由 MatchLoadPhase 单独处理。
     transitionElapsed_ = 0.0f;
     transitionSlideDir_ = 1;
@@ -1993,28 +1991,8 @@ void Engine::DrawTransition(SDL_Texture* oldTex, SDL_Texture* newTex) {
 
     switch (transitionKind_) {
         case TransitionKind::Fade: {
-            // 先完全压到纯黑并保持一小段，再切到新页面；
-            // 避免“还没黑透就露出下一页”。
-            SDL_Rect full = { 0, 0, W, H };
-
-            if (raw < kMenuFadeOutEnd) {
-                drawScene(oldTex, 1.0f, 1.0f, 0.0f, 0.0f);
-                const float t = raw / kMenuFadeOutEnd;
-                const float a = t * t * (3.0f - 2.0f * t);
-                SDL_SetRenderDrawColor(renderer, 0, 0, 0,
-                    static_cast<Uint8>(std::clamp(a, 0.0f, 1.0f) * 255.0f));
-                SDL_RenderFillRect(renderer, &full);
-            } else if (raw < kMenuFadeInStart) {
-                SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-                SDL_RenderFillRect(renderer, &full);
-            } else {
-                drawScene(newTex, 1.0f, 1.0f, 0.0f, 0.0f);
-                const float t = (raw - kMenuFadeInStart) / (1.0f - kMenuFadeInStart);
-                const float a = 1.0f - t * t * (3.0f - 2.0f * t);
-                SDL_SetRenderDrawColor(renderer, 0, 0, 0,
-                    static_cast<Uint8>(std::clamp(a, 0.0f, 1.0f) * 255.0f));
-                SDL_RenderFillRect(renderer, &full);
-            }
+            drawScene(oldTex, 1.0f, 1.0f, 0.0f, 0.0f);
+            drawScene(newTex, oldTex ? ease : 1.0f, 1.0f, 0.0f, 0.0f);
             break;
         }
         case TransitionKind::Slide: {
@@ -2166,8 +2144,7 @@ void Engine::Render() {
         }
     }
 
-    // 纯黑窗口前不要渲染新页面；旧页面快照继续显示。
-    // 这样新页面的首帧刷新发生在 [kMenuFadeOutEnd, kMenuFadeInStart) 的纯黑阶段。
+    // Stage the team picker during the page transition.
     const float menuProgress = (transitionDuration_ > 0.0f)
         ? std::clamp(transitionElapsed_ / transitionDuration_, 0.0f, 1.0f)
         : 1.0f;
@@ -2183,11 +2160,6 @@ void Engine::Render() {
         SDL_SetRelativeMouseMode(SDL_FALSE);
         SDL_ShowCursor(SDL_ENABLE);
     }
-
-    const bool holdOldPage =
-        (matchLoadPhase_ == MatchLoadPhase::None &&
-         transitionKind_ == TransitionKind::Fade &&
-         menuProgress < kMenuFadeOutEnd);
 
     // 记录本帧实际绘制的是哪个页面；按钮在绘制过程中触发切页时，
     // 下一帧才会用旧页面快照开始转场。
@@ -2235,7 +2207,7 @@ void Engine::Render() {
                                   currentState == MATCH_END ||
                                   currentState == EXIT_CONFIRM);
 
-    if (gameplayVisible && !holdOldPage) {
+    if (gameplayVisible) {
         const bool sideMapPreview = sideChoicePending_ &&
             (sidePhase_ == SidePhase::FullMap ||
              sidePhase_ == SidePhase::ZoomToSpawn ||
@@ -2259,10 +2231,10 @@ void Engine::Render() {
     if (currentState == SETTINGS) RenderSettingsPreviews();
     imGuiUI->BeginFrame();
 
-    if (!holdOldPage) {
     if (matchLoading) {
         const bool llmWaiting =
-            !llmInitialized_ || (llmController_ && !llmController_->IsReady());
+            (coachOverride_ < 0 ? saveManager->GetSettings().singlePlayerLlm : coachOverride_ != 0) &&
+            (!llmInitialized_ || (llmController_ && !llmController_->IsReady()));
         gameUI->DrawLoadingOverlay(
             llmWaiting ? "正在加载战术服务器..." : "正在准备战场...",
             llmWaiting ? "首次启动需要等待模型加载，请稍候"
@@ -2648,25 +2620,25 @@ void Engine::Render() {
             const GameAction action =
                 slot == 4 ? GameAction::C4
                           : static_cast<GameAction>(static_cast<int>(GameAction::Slot1) + slot);
+            auto binding = saveManager->GetSettings().bindings[action];
+            if (slot == 3) {
+                for (const auto& [grenadeAction, grenade] : grenadeBindings) {
+                    if (grenade != id) continue;
+                    binding = saveManager->GetSettings().bindings[grenadeAction];
+                    break;
+                }
+            }
             ictx.equipment.push_back({def.name, def.iconPath,
-                                      saveManager->GetSettings().bindings[action].Label(), count, selected, slot});
+                slot == 3 && binding.device == InputBinding::Device::None ? "" : binding.Label(),
+                count, selected, slot});
         };
         for (int slot = 0; slot < 3; ++slot)
             addEquipment(status.weapons[slot], slot, 1, status.weaponSlot == slot);
+        const auto grenadeOrder = status.GrenadeSelectionOrder();
         for (int i = 0; i < status.grenadeCount; ++i) {
-            bool seen = false;
-            int count = 0;
-            bool selected = false;
-            for (int j = 0; j < status.grenadeCount; ++j) {
-                if (status.grenades[j] != status.grenades[i])
-                    continue;
-                if (j < i)
-                    seen = true;
-                ++count;
-                selected |= status.weaponSlot == 3 && status.grenadeSlot == j;
-            }
-            if (!seen)
-                addEquipment(status.grenades[i], 3, count, selected);
+            const int index = grenadeOrder[i];
+            addEquipment(status.grenades[index], 3, 1,
+                         status.weaponSlot == 3 && status.grenadeSlot == index);
         }
         addEquipment(cs2dGame->ActorHasC4(status) ? WeaponId::C4 : WeaponId::None, 4, 1,
                      status.weaponSlot == 4);
@@ -2674,7 +2646,6 @@ void Engine::Render() {
         ictx.mapName = currentMapRel_;
         for (const auto& map : kMapCatalog)
             if (currentMapRel_ == map.tmj) ictx.mapName = map.name;
-        if (cs2dGame->IsDeathMatch()) ictx.mapName = "办公室";
         ictx.ammo     = status.ammo;
         const auto heldClass=status.CurrentWeapon().cls;
         ictx.magazineSize = heldClass==WeaponClass::Melee || heldClass==WeaponClass::Grenade || heldClass==WeaponClass::Bomb ? 0 : status.maxAmmo;
@@ -2700,12 +2671,14 @@ void Engine::Render() {
         ictx.armor            = status.armor;
         ictx.grenadeCount     = status.grenadeCount;
         ictx.health           = status.health;
+        ictx.blastHealth = cs2dGame->PredictedBombHealth(status);
         ictx.maxHealth        = status.maxHealth;
         ictx.helmet           = status.helmet;
         ictx.hasDefuseKit = status.team == Team::CT && status.hasDefuseKit;
         ictx.matchOver        = cs2dGame->IsMatchOver();
-        ictx.matchWinnerIsCT  = (cs2dGame->GetMatchWinner() == Team::CT);
-        ictx.coachReason      = cs2dGame->GetCoachHudText(status.team);
+        ictx.matchWinner      = cs2dGame->GetMatchWinner();
+        ictx.coachReason      = netActive_ && netClient_
+            ? netClient_->CoachOrder() : cs2dGame->GetCoachHudText(status.team);
         ictx.coachFlash       = cs2dGame->GetCoachPlanAge(status.team) < 1.5f;
 
         // 目标物
@@ -2754,6 +2727,8 @@ void Engine::Render() {
                               ? Team::None : cs2dGame->GetPlayer().team;
         ictx.scope      = cs2dGame->GetScopeView();
         if (ictx.spectating) {
+            ictx.canTakeOver = !netActive_ && currentMatchMode_ != MatchMode::DeathMatch && view &&
+                view->IsBot() && view->team == cs2dGame->GetPlayer().team && !cs2dGame->IsRoundDecided();
             ictx.spectateTarget = cs2dGame->GetSpectatedName();
         }
 
@@ -2782,6 +2757,8 @@ void Engine::Render() {
             mctx.scoreT     = cs2dGame->GetScoreT();
             mctx.scoreCT    = cs2dGame->GetScoreCT();
             mctx.winner     = static_cast<int>(cs2dGame->GetMatchWinner());
+            const auto taken = cs2dGame->TakeoverScore();
+            mctx.takeoverKills = taken.first; mctx.takeoverDeaths = taken.second;
             mctx.roundCount = cs2dGame->GetRoundNumber();
             const Team pt   = cs2dGame->GetPlayer().team;
             mctx.playerTeam = static_cast<int>(pt);
@@ -2823,7 +2800,6 @@ void Engine::Render() {
     if (buyMenuOpen_ && currentState == PLAYING && !sidePopupOpen_ && !sideChoicePending_) {
         RenderBuyMenu();
     }
-    }   // !holdOldPage
 
     if (currentState == PLAYING && cs2dGame->GetPlayer().alive && !sideChoicePending_ && !sidePopupOpen_) {
         gameUI->DrawDamageDirections(cs2dGame->GetDamageDirections());
@@ -2831,6 +2807,24 @@ void Engine::Render() {
     if (saveManager->GetSettings().combatHintsVisible && currentState == PLAYING &&
         cs2dGame->GetPlayer().alive && !buyMenuOpen_ && !sideChoicePending_ && !sidePopupOpen_) {
         gameUI->DrawCombatHints(saveManager->GetSettings().bindings);
+    }
+    if (netDiagVisible_ && netActive_ && netClient_ && currentState == PLAYING) {
+        GameUI::NetDiagCtx dctx;
+        dctx.isHost = netIsHost_;
+        dctx.rttMs = netClient_->RttMs();
+        dctx.packetLossPct = netClient_->PacketLossPercent();
+        dctx.uploadKBps = netClient_->UploadKBps();
+        dctx.downloadKBps = netClient_->DownloadKBps();
+        dctx.serverTickMs = (netIsHost_ && netServer_)
+            ? netServer_->SmoothedTickMs()
+            : netClient_->ServerTickMs();
+        dctx.interpDelayMs = netClient_->InterpDelayMs();
+        dctx.bufferedSnaps = netClient_->BufferedSnapshots();
+        dctx.reconcileCount = netClient_->ReconcileCount();
+        dctx.lastCorrectionPx = netClient_->LastCorrectionPx();
+        dctx.outOfOrderCount = netClient_->OutOfOrderCount();
+        dctx.serverTick = netClient_->Interpolator().LatestServerTick();
+        gameUI->DrawNetDiagHud(dctx);
     }
     imGuiUI->EndFrame();
 
@@ -2881,7 +2875,6 @@ void Engine::Render() {
     if (matchLoadPhase_ == MatchLoadPhase::Loading && !matchLoadMapStarted_) {
         if (matchLoadElapsed_ >= matchLoadMinHold_) {
             matchLoadMapStarted_ = true;
-            EnsureLlmInitialized();
             StartMatchWithMap(currentMatchMode_, pendingMatchMapRel_, pendingPlayerTeam_);
             if (currentState == PLAYING) {
                 matchLoadPhase_ = MatchLoadPhase::FadeIn;
@@ -2992,6 +2985,28 @@ void Engine::CloseBuyMenu() {
 
 void Engine::RenderBuyMenu() {
     GameUI::BuyMenuCtx bctx;
+    const auto dropBinding = inputManager->bindings[GameAction::Drop];
+    if (dropBinding.device != InputBinding::Device::None) bctx.dropBinding = dropBinding.Label();
+    bctx.dropModifier = inputManager->IsDown(GameAction::Drop);
+    if (netActive_ && netClient_) bctx.dropResult = netClient_->TakeBuyAndDropResult();
+    bctx.buyAndDrop = [this](const Presentation::BuyRequest& request)
+        -> std::optional<Presentation::BuyResult> {
+        const ActorId id = cs2dGame->GetLocalActorId();
+        const auto code = cs2dGame->EvaluatePurchaseFor(id, request, true);
+        if (code != Presentation::BuyCode::Ok) {
+            Presentation::BuyResult result{};
+            result.request = request;
+            result.code = code;
+            return result;
+        }
+        if (netActive_ && netClient_) {
+            netClient_->SendBuy(request, true);
+            return std::nullopt;
+        }
+        const auto result = cs2dGame->ExecutePurchaseFor(id, request, true);
+        cs2dGame->FlushEventsToView(audioManager.get());
+        return result;
+    };
     bctx.closeBinding = saveManager->GetSettings().bindings[GameAction::Buy].Label();
     bctx.money  = cs2dGame->GetPlayerMoney();
     bctx.roundNumber = cs2dGame->GetRoundNumber();
@@ -3111,12 +3126,9 @@ void Engine::RenderBuyMenu() {
 }
 
 void Engine::EnsureLlmInitialized() {
-    if (llmInitialized_) return;
+    coachLlmEnabled_ = coachOverride_ < 0 ? saveManager->GetSettings().singlePlayerLlm : coachOverride_ != 0;
     llmInitialized_ = true;
-
-    // --coach=rule 时不需要拉起 LLM，避免白白占用显存/启动时间。
-    if (!coachLlmEnabled_) return;
-
+    if (netActive_ || !coachLlmEnabled_ || llmController_) return;
     InitLLM();
 }
 
@@ -3147,6 +3159,8 @@ void Engine::InitLLM() {
         llmController_->AskRaw("You are a warmup helper.", "ok", 1,
                                [](const std::string&) {});
     } else {
+        llmController_.reset();
+        coachLlmEnabled_ = false;
         std::cout << "[LLM] 不可用, 教练回退规则引擎" << std::endl;
     }
 }
@@ -3184,8 +3198,17 @@ void Engine::RecordMatchHistory(bool abandoned) {
     r.mapId   = currentMapId_;
     r.scoreT  = cs2dGame->GetScoreT();
     r.scoreCT  = cs2dGame->GetScoreCT();
-    r.kills   = cs2dGame->GetPlayerKills();
-    r.deaths  = cs2dGame->GetPlayerDeaths();
+    r.winner = static_cast<int>(cs2dGame->GetMatchWinner());
+    r.abandoned = abandoned;
+    r.playerTeam = static_cast<int>(cs2dGame->GetPlayer().team);
+    const auto takeover = cs2dGame->TakeoverScore();
+    r.takeoverKills = takeover.first;
+    r.takeoverDeaths = takeover.second;
+    for (const auto& actor : cs2dGame->BuildScoreboard()) {
+        r.players.push_back({actor.name, static_cast<int>(actor.team), actor.kills, actor.deaths,
+            actor.money, actor.alive, actor.isPlayer});
+        if (actor.isPlayer) { r.kills=actor.kills; r.deaths=actor.deaths; }
+    }
     r.rounds  = cs2dGame->GetRoundNumber();
 
     const long long nowMs = static_cast<long long>(SDL_GetTicks64());

@@ -1,9 +1,13 @@
 #include "InputManager.hpp"
+#include <algorithm>
 
 void InputManager::ResetPerFrameActions() {
+    wheelSteps_ = 0;
+    if (!gameplayContext) wheelRemainder_ = 0.0f;
     pressed_.fill(false);
     released_.fill(false);
     helpRequested = false;
+    netDiagRequested = false;
 }
 
 void InputManager::ProcessEvents(SDL_Renderer* renderer) {
@@ -25,9 +29,21 @@ void InputManager::ProcessEvents(SDL_Renderer* renderer) {
             if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                 windowFocused = false;
                 held_.fill(false); pressed_.fill(false); released_.fill(false);
+                wheelSteps_ = 0;
+                wheelRemainder_ = 0.0f;
                 CancelCapture();
             }
             UpdateTextInput();
+        }
+        if (event.type == SDL_MOUSEWHEEL) {
+            if (gameplayContext && windowFocused && !captureKey && conflictAction < 0) {
+                const float delta = event.wheel.preciseY != 0.0f ? event.wheel.preciseY : event.wheel.y;
+                wheelRemainder_ += (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? delta : -delta);
+                const int steps = static_cast<int>(wheelRemainder_);
+                wheelRemainder_ -= steps;
+                wheelSteps_ = std::clamp(wheelSteps_ + steps, -32, 32);
+            }
+            continue;
         }
         InputBinding input;
         bool down = false;
@@ -44,6 +60,9 @@ void InputManager::ProcessEvents(SDL_Renderer* renderer) {
             if (down && (captureKey || input == InputBinding(SDL_SCANCODE_ESCAPE))) capturedInput = input;
             held_.fill(false);
             continue;
+        }
+        if (down && input == InputBinding(SDL_SCANCODE_F3)) {
+            netDiagRequested = true;
         }
         // Widget clicks belong to UI. Other mouse buttons still support global
         // actions such as returning from a menu or toggling fullscreen.

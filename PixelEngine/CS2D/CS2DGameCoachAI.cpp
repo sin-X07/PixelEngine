@@ -1126,9 +1126,9 @@ void CS2DSimulation::CoachDrainLlm() {
         // ---- 顾问模式：没有信息优势时只记录、不接管 ----
         const bool advisoryExec = CoachEnvFlag("PE_COACH_ADVISORY_EXEC", false);
         if (CoachEnvFlag("PE_COACH_HYBRID", true) && !advisoryExec) {
-            const float heatA = intel_.HeatOfSide(world_.get(), "A");
-            const float heatB = intel_.HeatOfSide(world_.get(), "B");
-            const bool  hasIntel = intel_.ObservationCount() >= 2 &&
+            const float heatA = IntelFor(r.team).HeatOfSide(world_.get(), "A");
+            const float heatB = IntelFor(r.team).HeatOfSide(world_.get(), "B");
+            const bool  hasIntel = IntelFor(r.team).ObservationCount() >= 2 &&
                                    std::max(heatA, heatB) >= 1.0f;
             const int   gap = GetRoundStartEconomy(r.team) -
                               GetRoundStartEconomy(TeamManager::Opponent(r.team));
@@ -1158,7 +1158,7 @@ void CS2DSimulation::CoachDrainLlm() {
             st.rotateFrom = (previous == "A" || previous == "B")
                 ? previous : (plan.target == "A" ? "B" : "A");
             st.rotateTo = plan.target;
-            st.rotateAt = lastRotateAt_ = clockSec_;
+            st.rotateAt = clockSec_;
             st.lastAttackSide = plan.target;
         }
         st.planExpiresAt = plan.expiresAt;

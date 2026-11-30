@@ -113,7 +113,7 @@ public:
         if (exactMovement_ && !exactRects_.empty()) {
             for (const auto& rect : exactRects_) {
                 if (area.Overlaps({rect.x, rect.y, rect.x + rect.w, rect.y + rect.h}))
-                    visit(rect.x, rect.y, rect.w, rect.h);
+                    visit(rect.x, rect.y, rect.w, rect.h, rect.cornerMask);
             }
             return;
         }
@@ -124,8 +124,13 @@ public:
         const int bottom = std::min(mapHeight_ - 1, static_cast<int>(std::floor(area.bottom / tileHeight_)));
         for (int row = top; row <= bottom; ++row)
             for (int col = left; col <= right; ++col)
-                if (IsBlockingPlayer(row, col))
-                    visit(col * tileWidth_, row * tileHeight_, tileWidth_, tileHeight_);
+                if (IsBlockingPlayer(row, col)) {
+                    const bool topFree=!IsBlockingPlayer(row-1,col), bottomFree=!IsBlockingPlayer(row+1,col);
+                    const bool leftFree=!IsBlockingPlayer(row,col-1), rightFree=!IsBlockingPlayer(row,col+1);
+                    const unsigned mask=(leftFree&&topFree) | ((rightFree&&topFree)<<1) |
+                        ((rightFree&&bottomFree)<<2) | ((leftFree&&bottomFree)<<3);
+                    visit(col*tileWidth_,row*tileHeight_,tileWidth_,tileHeight_,mask);
+                }
     }
 
 private:
@@ -147,7 +152,7 @@ private:
 
     // center 模式：移动碰撞直接用原始矩形（像素级），不再经过 8px 网格。
     // 这样既不会"空气墙"（网格外扩），也不会"人物嵌进墙"（网格内缩）。
-    struct CollisionRect { float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f; };
+    struct CollisionRect { float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f; unsigned cornerMask = 0; };
     std::vector<CollisionRect> exactRects_;
     bool exactMovement_ = false;
     std::vector<int>      damageGrid_;

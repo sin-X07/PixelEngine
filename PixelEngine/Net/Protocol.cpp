@@ -318,7 +318,7 @@ bool DecodeReliableAction(const std::vector<std::uint8_t>& packet, ReliableActio
     out.text = r.ReadString(200);
 
     if (!r.Ok() || !r.AtEnd()) return false;
-    if (kind > static_cast<std::uint8_t>(ActionKind::SetScopeLevel)) return false;
+    if (kind > static_cast<std::uint8_t>(ActionKind::BuyAndDrop)) return false;
     if (buyKind > static_cast<std::uint8_t>(Presentation::BuyKind::DefuseKit)) return false;
     if (teamRaw > static_cast<std::uint8_t>(Team::CT)) return false;
 
@@ -352,6 +352,7 @@ std::vector<std::uint8_t> EncodeWorldSnapshot(const WorldSnapshot& msg) {
     w.WriteU8(roundFlags);
     w.WriteU16(PackCentiSecU16(msg.roundRemaining));
     w.WriteU16(PackCentiSecU16(msg.roundElapsed));
+    w.WriteString(msg.coachOrder, 96);
 
     const std::uint8_t bombFlags =
         (msg.bombPlanted ? 0x01u : 0x00u) |
@@ -368,41 +369,49 @@ std::vector<std::uint8_t> EncodeWorldSnapshot(const WorldSnapshot& msg) {
     w.WriteU8(PackNormU8(msg.plantProgress));
 
     const std::size_t actorCount = std::min<std::size_t>(msg.actors.size(), 16);
+    std::uint16_t visibleMask = 0;
+    for (std::size_t i = 0; i < actorCount; ++i) {
+        if (msg.actors[i].visible) {
+            visibleMask |= static_cast<std::uint16_t>(1u << i);
+        }
+    }
+    w.WriteU16(visibleMask);
     w.WriteU8(static_cast<std::uint8_t>(actorCount));
     for (std::size_t i = 0; i < actorCount; ++i) {
         const auto& a = msg.actors[i];
+        const bool vis = a.visible;
         w.WriteI8(PackActorIdI8(a.id));
-        const std::uint16_t encScope = (a.scopeLevel > 0)
-            ? std::min<std::uint16_t>(a.scopeLevel, 2u)
-            : (a.scoped ? 1u : 0u);
+        const std::uint16_t encScope = !vis ? 0u
+            : ((a.scopeLevel > 0)
+                ? std::min<std::uint16_t>(a.scopeLevel, 2u)
+                : (a.scoped ? 1u : 0u));
         const std::uint16_t flags =
-            (a.active       ? 0x0001u : 0u) |
-            (a.alive        ? 0x0002u : 0u) |
-            (a.isHuman      ? 0x0004u : 0u) |
-            (a.helmet       ? 0x0008u : 0u) |
-            (a.hasDefuseKit ? 0x0010u : 0u) |
-            (a.reloading    ? 0x0020u : 0u) |
-            (a.holdingC4    ? 0x0040u : 0u) |
+            (a.active                ? 0x0001u : 0u) |
+            (a.alive                 ? 0x0002u : 0u) |
+            (a.isHuman               ? 0x0004u : 0u) |
+            ((vis && a.helmet)       ? 0x0008u : 0u) |
+            ((vis && a.hasDefuseKit) ? 0x0010u : 0u) |
+            ((vis && a.reloading)    ? 0x0020u : 0u) |
+            ((vis && a.holdingC4)    ? 0x0040u : 0u) |
             ((static_cast<std::uint16_t>(a.team) & 0x03u) << 7) |
-            ((static_cast<std::uint16_t>(a.animState) & 0x03u) << 9) |
-            ((static_cast<std::uint16_t>(a.weaponSlot) & 0x07u) << 11) |
+            (((vis ? static_cast<std::uint16_t>(a.animState) : 0u) & 0x03u) << 9) |
+            (((vis ? static_cast<std::uint16_t>(a.weaponSlot) : 2u) & 0x07u) << 11) |
             ((encScope & 0x03u) << 14);
         w.WriteU16(flags);
-        w.WriteU16(PackCoordU16(a.x));
-        w.WriteU16(PackCoordU16(a.y));
-        w.WriteI16(PackVelI16(a.vx));
-        w.WriteI16(PackVelI16(a.vy));
-        w.WriteU16(QuantizeAngleU16(a.aimAngle));
-        w.WriteU16(a.health);
-        w.WriteU8(a.armor);
-        w.WriteU8(static_cast<std::uint8_t>(a.weapons[0]));
-        w.WriteU8(static_cast<std::uint8_t>(a.weapons[1]));
-        w.WriteU8(static_cast<std::uint8_t>(a.weapons[2]));
-        std::uint8_t gCount = std::min<std::uint8_t>(a.grenadeCount, 4);
-        if (gCount > 0 && a.grenades[0] == WeaponId::None && a.activeGrenade != WeaponId::None) {
-            // 兼容只填 activeGrenade 的构建方
+        w.WriteU16(PackCoordU16(vis ? a.x : 0.0f));
+        w.WriteU16(PackCoordU16(vis ? a.y : 0.0f));
+        w.WriteI16(PackVelI16(vis ? a.vx : 0.0f));
+        w.WriteI16(PackVelI16(vis ? a.vy : 0.0f));
+        w.WriteU16(QuantizeAngleU16(vis ? a.aimAngle : 0.0f));
+        w.WriteU16(vis ? a.health : 0u);
+        w.WriteU8(vis ? a.armor : 0u);
+        for (int slot = 0; slot < 3; ++slot) {
+            const WeaponId wid = vis ? a.weapons[slot]
+                : (slot == 2 ? WeaponId::Knife : WeaponId::None);
+            w.WriteU8(static_cast<std::uint8_t>(wid));
         }
-        const std::uint8_t gSlot = std::min<std::uint8_t>(a.grenadeSlot, 3);
+        const std::uint8_t gCount = vis ? std::min<std::uint8_t>(a.grenadeCount, 4) : 0u;
+        const std::uint8_t gSlot  = vis ? std::min<std::uint8_t>(a.grenadeSlot, 3) : 0u;
         const std::uint8_t gMeta = static_cast<std::uint8_t>((gCount & 0x0Fu) | ((gSlot & 0x0Fu) << 4));
         w.WriteU8(gMeta);
         for (std::uint8_t gi = 0; gi < gCount; ++gi) {
@@ -410,13 +419,13 @@ std::vector<std::uint8_t> EncodeWorldSnapshot(const WorldSnapshot& msg) {
             if (gid == WeaponId::None && gi == 0) gid = a.activeGrenade;
             w.WriteU8(static_cast<std::uint8_t>(gid));
         }
-        w.WriteU16(a.ammo);
-        w.WriteU16(a.reserve);
-        w.WriteU16(a.money);
+        w.WriteU16(vis ? a.ammo : 0u);
+        w.WriteU16(vis ? a.reserve : 0u);
+        w.WriteU16(vis ? a.money : 0u);
         w.WriteU8(a.kills);
         w.WriteU8(a.deaths);
-        w.WriteU8(a.flashU8);
-        w.WriteU8(a.reloadProgressU8);
+        w.WriteU8(vis ? a.flashU8 : 0u);
+        w.WriteU8(vis ? a.reloadProgressU8 : 0u);
     }
 
     const std::size_t gCount = std::min<std::size_t>(msg.grenades.size(), 12);
@@ -493,6 +502,7 @@ bool DecodeWorldSnapshot(const std::vector<std::uint8_t>& packet, WorldSnapshot&
     out.matchOver = (roundFlags & 0x04u) != 0;
     out.roundRemaining = UnpackCentiSecU16(r.ReadU16());
     out.roundElapsed = UnpackCentiSecU16(r.ReadU16());
+    out.coachOrder = r.ReadString(96);
 
     const std::uint8_t bombFlags = r.ReadU8();
     out.bombPlanted = (bombFlags & 0x01u) != 0;
@@ -507,12 +517,14 @@ bool DecodeWorldSnapshot(const std::vector<std::uint8_t>& packet, WorldSnapshot&
     out.defuseRemaining = UnpackCentiSecU16(r.ReadU16());
     out.plantProgress   = UnpackNormU8(r.ReadU8());
 
+    out.visibleActorMask = r.ReadU16();
     const std::uint8_t actorCount = r.ReadU8();
     if (!r.Ok() || actorCount > 16) return false;
     out.actors.resize(actorCount);
     for (std::size_t i = 0; i < actorCount; ++i) {
         auto& a = out.actors[i];
         a.id = UnpackActorIdI8(r.ReadI8());
+        a.visible = ((out.visibleActorMask & static_cast<std::uint16_t>(1u << i)) != 0);
         const std::uint16_t flags = r.ReadU16();
         a.active       = (flags & 0x0001u) != 0;
         a.alive        = (flags & 0x0002u) != 0;
@@ -830,6 +842,7 @@ std::vector<std::uint8_t> EncodePingPong(const PingPong& msg) {
     w.WriteU32(msg.seq);
     w.WriteU32(msg.clientTimestamp);
     w.WriteU32(msg.serverTick);
+    w.WriteU16(msg.serverTickUs);
     return w.TakeBuffer();
 }
 
@@ -840,6 +853,7 @@ bool DecodePingPong(const std::vector<std::uint8_t>& packet, PingPong& out) {
     out.seq = r.ReadU32();
     out.clientTimestamp = r.ReadU32();
     out.serverTick = r.ReadU32();
+    out.serverTickUs = r.Remaining() >= 2 ? r.ReadU16() : 0;
     return r.Ok() && r.AtEnd();
 }
 
