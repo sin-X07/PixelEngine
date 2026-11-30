@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <vector>
 #include <utility>
 #include <cstdint>
@@ -44,6 +45,9 @@ private:
     float tileW_ = 8.0f, tileH_ = 8.0f;
     float originX_ = 0.0f, originY_ = 0.0f;
     std::vector<uint8_t> walkable_;    // 1 = 可走
+    std::vector<uint8_t> neighborMasks_;
+    std::vector<int> components_;
+    std::array<int, 8> neighborOffsets_{};
 
     // 世界坐标 → 格坐标
     int ColOf(float x) const;

@@ -9,6 +9,8 @@
 // 游戏状态机
 enum GameState {
     MAIN_MENU,      // 主菜单
+    OFFLINE_HUB,    // 离线训练 / 人机对战
+    ONLINE_HUB,     // 联机爆破 / 准备大厅
     LOADOUT,        // 赛前武器配装
     MAP_SELECT,     // 选择地图（爆破模式）
     HISTORY,        // 历史记录

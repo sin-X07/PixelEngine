@@ -1794,6 +1794,317 @@ void TestPix55WeakNetDiagnosticsAndStress() {
     cleanSrv.Shutdown();
 }
 
+void TestPix54LobbyFlowAndPingRoster() {
+    std::printf("\n===== PIX-54 准备大厅配置、选边、准备、踢人与一键开局 =====\n");
+
+    ServerSession server;
+    ServerConfig cfg;
+    cfg.mapArg = "dust_2";
+    cfg.roomName = "测试大厅";
+    cfg.mode = MatchMode::BombDefusal;
+    cfg.botFill = true;
+    cfg.botCount = 8;
+    cfg.botDifficulty = 1;
+    cfg.startInLobby = true;
+    cfg.useLlmCoach = false;
+    Check(server.Init(cfg) && server.InLobby(), "PIX-54 ServerSession starts in lobby state");
+
+    std::unique_ptr<PixelNet::LoopbackTransport> sH, cH, sG1, cG1, sG2, cG2;
+    PixelNet::LoopbackTransport::CreatePair(sH, cH, 64);
+    PixelNet::LoopbackTransport::CreatePair(sG1, cG1, 64);
+    PixelNet::LoopbackTransport::CreatePair(sG2, cG2, 64);
+    Check(sH->StartServer(0, 1) && sG1->StartServer(0, 1) && sG2->StartServer(0, 1),
+          "PIX-54 lobby loopbacks start");
+    server.AttachTransport(sH.get());
+    server.AttachTransport(sG1.get());
+    server.AttachTransport(sG2.get());
+
+    const std::string mapPath = PathUtils::ResolveAppPath("assets/cs2d/maps/dust_2.tmj");
+    PixelNet::ClientSession hostCli, g1Cli, g2Cli;
+    double nowSec = 0.0;
+    Check(hostCli.Connect(cH.get(), "127.0.0.1", 0, "dust_2", mapPath, "HostA", Team::CT, true) &&
+              g1Cli.Connect(cG1.get(), "127.0.0.1", 0, "dust_2", mapPath, "Guest1", Team::CT, true) &&
+              g2Cli.Connect(cG2.get(), "127.0.0.1", 0, "dust_2", mapPath, "Guest2", Team::T, true),
+          "PIX-54 host and two guests connect to lobby");
+    PumpServerAndClients(server, {&hostCli, &g1Cli, &g2Cli}, nowSec, 20);
+
+    Check(hostCli.InLobby() && g1Cli.InLobby() && hostCli.IsHost() && !g1Cli.IsHost(),
+          "PIX-54 lobby role assignment and inLobby state synced");
+
+    hostCli.SendLobbyConfig("爆破高手房", "dust_2", true, 5, 2, true);
+    g1Cli.SendChooseTeam(Team::T);
+    g1Cli.SendReadyToggle(true);
+    PumpServerAndClients(server, {&hostCli, &g1Cli, &g2Cli}, nowSec, 10);
+
+    bool g1ReadyAndT = false;
+    for (const auto& e : hostCli.Roster().entries) {
+        if (e.id == g1Cli.AssignedActorId() && e.team == Team::T && e.ready) {
+            g1ReadyAndT = true;
+        }
+    }
+    Check(g1Cli.Roster().roomName == "爆破高手房" && g1Cli.Roster().botCount == 5 &&
+              g1Cli.Roster().botDifficulty == 2 && g1Cli.Roster().useLlmCoach && g1ReadyAndT,
+          "PIX-54 lobby config, team switch and ready toggle replicate to all peers");
+
+    hostCli.SendKickPlayer(g2Cli.AssignedActorId());
+    PumpServerAndClients(server, {&hostCli, &g1Cli, &g2Cli}, nowSec, 10);
+    Check(!g2Cli.IsConnected() && server.HumanCount() == 2,
+          "PIX-54 host kick cleanly disconnects target client");
+
+    hostCli.SendStartMatch();
+    PumpServerAndClients(server, {&hostCli, &g1Cli}, nowSec, 15);
+    Check(!server.InLobby() && !hostCli.InLobby() && !g1Cli.InLobby(),
+          "PIX-54 host StartMatch transitions all peers from lobby into live match");
+
+    hostCli.Disconnect();
+    g1Cli.Disconnect();
+    server.Shutdown();
+
+    // 回归：CT 房主建房进大厅严格 5v5，大厅内自定义不平衡 BOT（如 1v4）生效，且跳过大厅出生点绝不交叉
+    {
+        ServerSession ctSrv;
+        ServerConfig ctCfg;
+        ctCfg.mapArg = "dust_2";
+        ctCfg.roomName = "CT平衡验证房";
+        ctCfg.mode = MatchMode::BombDefusal;
+        ctCfg.botFill = true;
+        ctCfg.botCount = 9;
+        ctCfg.startInLobby = true;
+        Check(ctSrv.Init(ctCfg), "PIX-54 CT-host lobby initializes");
+
+        std::unique_ptr<PixelNet::LoopbackTransport> sL, cL;
+        PixelNet::LoopbackTransport::CreatePair(sL, cL, 64);
+        Check(sL->StartServer(0, 1), "PIX-54 CT-host loopback starts");
+        ctSrv.AttachTransport(sL.get());
+
+        PixelNet::ClientSession ctHost;
+        double tSec = 0.0;
+        Check(ctHost.Connect(cL.get(), "127.0.0.1", 0, "dust_2", mapPath, "CtHost", Team::CT, true),
+              "PIX-54 CT host connects to lobby");
+        PumpServerAndClients(ctSrv, {&ctHost}, tSec, 15);
+
+        int initCT = 0, initT = 0;
+        for (const auto& e : ctHost.Roster().entries) {
+            if (e.controller == ControllerKind::Empty) continue;
+            if (e.team == Team::CT) ++initCT;
+            else if (e.team == Team::T) ++initT;
+        }
+        Check(initCT == 5 && initT == 5 && ctHost.Roster().ctBotCount == 4 && ctHost.Roster().tBotCount == 5,
+              "PIX-54 CT host joining default lobby produces exact 5v5 (4 CT bots + 5 T bots, never 6v4)");
+
+        // 自定义不平衡阵容：CT=0 BOT（仅房主 1 人），T=4 BOT -> 1v4
+        ctHost.SendLobbyConfig("不平衡练枪房", "dust_2", true, 4, 1, false, 0, 4);
+        PumpServerAndClients(ctSrv, {&ctHost}, tSec, 10);
+        int asymCT = 0, asymT = 0;
+        for (const auto& e : ctHost.Roster().entries) {
+            if (e.controller == ControllerKind::Empty) continue;
+            if (e.team == Team::CT) ++asymCT;
+            else if (e.team == Team::T) ++asymT;
+        }
+        Check(asymCT == 1 && asymT == 4 && ctHost.Roster().ctBotCount == 0 && ctHost.Roster().tBotCount == 4,
+              "PIX-54 host custom asymmetric per-team BOT counts (1v4) apply cleanly in lobby");
+
+        // 双方至少各有 1 人才能开局：把 T 阵营调为 0（1v0），点击开局必须被服务端拒绝
+        ctHost.SendLobbyConfig("禁止空边房", "dust_2", false, 0, 1, false, 0, 0);
+        PumpServerAndClients(ctSrv, {&ctHost}, tSec, 10);
+        ctHost.SendStartMatch();
+        PumpServerAndClients(ctSrv, {&ctHost}, tSec, 10);
+        Check(ctSrv.InLobby() && ctHost.InLobby(),
+              "PIX-54 lobby refuses StartMatch when either CT or T has 0 players/bots");
+
+        ctHost.Disconnect();
+        ctSrv.Shutdown();
+    }
+
+    // 回归：跑图模式（全图购买、金钱始终 $16000、30 分钟时长、无 BOT 干扰）
+    {
+        CS2DSimulation practiceSim;
+        practiceSim.SetMatchMode(MatchMode::Practice);
+        Check(practiceSim.LoadMapHeadless(mapPath, true), "Practice mode map loads cleanly");
+        auto& loc = practiceSim.LocalActor();
+        loc.x = 1200.0f;
+        loc.y = 1200.0f;
+        Check(practiceSim.GetActors().size() == 1 &&
+                  loc.money == 16000 &&
+                  practiceSim.IsActorInBuyZone(loc.id) &&
+                  practiceSim.IsBuyPhase() &&
+                  std::abs(practiceSim.GetRoundRemaining() - 1800.0f) < 1.0f,
+              "Practice mode starts with 1 player, $16000, full-map buy zone and 30-min timer");
+        Check(practiceSim.TryBuyFor(loc.id, WeaponId::M4A4) && loc.money == 16000,
+              "Practice mode allows buying anywhere and keeps money topped at $16000");
+    }
+
+    // 回归：跳过大厅直接开局（botCount=9）所有 CT 与 T 出生点完全按己方阵营分离，无交叉混乱
+    {
+        ServerSession dirSrv;
+        ServerConfig dirCfg;
+        dirCfg.mapArg = "dust_2";
+        dirCfg.mode = MatchMode::BombDefusal;
+        dirCfg.botFill = true;
+        dirCfg.botCount = 9;
+        dirCfg.startInLobby = false;
+        Check(dirSrv.Init(dirCfg), "PIX-54 skip-lobby server initializes");
+
+        const auto ctSpawns = dirSrv.Simulation().GetWorld().SpawnsForTeam(true);
+        const auto tSpawns  = dirSrv.Simulation().GetWorld().SpawnsForTeam(false);
+        auto minDistTo = [](float x, float y, const std::vector<const CS2DWorld::SpawnPoint*>& pts) {
+            float best = 1e9f;
+            for (const auto* p : pts) {
+                if (!p) continue;
+                const float d = std::hypot(x - p->x, y - p->y);
+                if (d < best) best = d;
+            }
+            return best;
+        };
+        bool allSpawnsMatchTeam = !ctSpawns.empty() && !tSpawns.empty();
+        for (const auto& a : dirSrv.Simulation().GetActors()) {
+            if (!a.IsActive()) continue;
+            const float dCt = minDistTo(a.x, a.y, ctSpawns);
+            const float dT  = minDistTo(a.x, a.y, tSpawns);
+            if (a.team == Team::CT && dCt > dT) allSpawnsMatchTeam = false;
+            if (a.team == Team::T  && dT > dCt) allSpawnsMatchTeam = false;
+        }
+        Check(allSpawnsMatchTeam,
+              "PIX-54 skip-lobby direct match spawns every CT at CT spawn and every T at T spawn without mixing");
+        dirSrv.Shutdown();
+    }
+}
+
+void TestPix56ChatPingReconnectAndDropIn() {
+    std::printf("\n===== PIX-56 局内聊天防刷屏隔离、战术标点、2分钟重连与 Drop-in 同步 =====\n");
+
+    ServerSession server;
+    ServerConfig cfg;
+    cfg.mapArg = "dust_2";
+    cfg.mode = MatchMode::BombDefusal;
+    cfg.botFill = true;
+    cfg.useLlmCoach = false;
+    Check(server.Init(cfg), "PIX-56 server initializes");
+
+    RoundConfig rc;
+    rc.freezeTime = 0.0f;
+    rc.buyTime = 0.0f;
+    rc.roundTime = 90.0f;
+    rc.endTime = 4.0f;
+    server.MutableSimulation().SetRoundConfig(rc);
+
+    std::unique_ptr<PixelNet::LoopbackTransport> sCt1, cCt1, sCt2, cCt2, sT1, cT1;
+    PixelNet::LoopbackTransport::CreatePair(sCt1, cCt1, 64);
+    PixelNet::LoopbackTransport::CreatePair(sCt2, cCt2, 64);
+    PixelNet::LoopbackTransport::CreatePair(sT1, cT1, 64);
+    Check(sCt1->StartServer(0, 1) && sCt2->StartServer(0, 1) && sT1->StartServer(0, 1),
+          "PIX-56 loopbacks start");
+    server.AttachTransport(sCt1.get());
+    server.AttachTransport(sCt2.get());
+    server.AttachTransport(sT1.get());
+
+    const std::string mapPath = PathUtils::ResolveAppPath("assets/cs2d/maps/dust_2.tmj");
+    PixelNet::ClientSession ct1, ct2, t1;
+    double nowSec = 0.0;
+    Check(ct1.Connect(cCt1.get(), "127.0.0.1", 0, "dust_2", mapPath, "CT_Alpha", Team::CT, true) &&
+              ct2.Connect(cCt2.get(), "127.0.0.1", 0, "dust_2", mapPath, "CT_Bravo", Team::CT, true) &&
+              t1.Connect(cT1.get(), "127.0.0.1", 0, "dust_2", mapPath, "T_Entry", Team::T, true),
+          "PIX-56 CT1, CT2 and T1 connect");
+    PumpServerAndClients(server, {&ct1, &ct2, &t1}, nowSec, 20);
+
+    // 1. 队伍聊天隔离 + 发言频率防刷屏
+    ct1.SendChatMessage("CT队内加密信息", true);
+    ct1.SendChatMessage("刷屏1", true);
+    ct1.SendChatMessage("刷屏2", true);
+    ct1.SendChatMessage("刷屏3", true);
+    PumpServerAndClients(server, {&ct1, &ct2, &t1}, nowSec, 10);
+    Check(ct1.ChatMessages().size() == 1 && ct2.ChatMessages().size() == 1 &&
+              ct2.ChatMessages().front().text == "CT队内加密信息" &&
+              t1.ChatMessages().empty(),
+          "PIX-56 team chat delivers only to teammates and rate-limits rapid spam");
+
+    // 推进 1.0 秒冷却后发送全局聊天
+    PumpServerAndClients(server, {&ct1, &ct2, &t1}, nowSec, 65);
+    ct1.SendChatMessage("GLHF全局问候", false);
+    PumpServerAndClients(server, {&ct1, &ct2, &t1}, nowSec, 10);
+    Check(t1.ChatMessages().size() == 1 && t1.ChatMessages().front().text == "GLHF全局问候" &&
+              !t1.ChatMessages().front().teamOnly,
+          "PIX-56 global chat reaches both teams after cooldown");
+
+    // 2. 战术标点阵营隔离（T 标点绝不发给 CT）
+    t1.SendTacticalPing(PixelNet::Protocol::TacticalPingKind::AttackPlant, 480.0f, 520.0f);
+    PumpServerAndClients(server, {&ct1, &ct2, &t1}, nowSec, 10);
+    Check(t1.ActiveTacticalPings().size() == 1 &&
+              t1.ActiveTacticalPings().front().kind == PixelNet::Protocol::TacticalPingKind::AttackPlant &&
+              t1.ConsumeNewTacticalPingSound() &&
+              ct1.ActiveTacticalPings().empty() && ct2.ActiveTacticalPings().empty(),
+          "PIX-56 tactical ping syncs with sound to same team only and never leaks to enemy");
+
+    // 3. 断线重连 2 分钟保留原槽位、经济与击杀/死亡战绩
+    const ActorId ct2OrigId = ct2.AssignedActorId();
+    auto& srvActors = server.MutableSimulation().GetActors();
+    srvActors[static_cast<size_t>(ct2OrigId)].money = 4750;
+    srvActors[static_cast<size_t>(ct2OrigId)].kills = 3;
+    srvActors[static_cast<size_t>(ct2OrigId)].deaths = 1;
+
+    ct2.Disconnect();
+    PumpServerAndClients(server, {&ct1, &t1}, nowSec, 15);
+    Check(server.ReservedReconnectCount() == 1,
+          "PIX-56 server reserves disconnected player slot for 2 minutes");
+
+    std::unique_ptr<PixelNet::LoopbackTransport> sCt2Re, cCt2Re;
+    PixelNet::LoopbackTransport::CreatePair(sCt2Re, cCt2Re, 64);
+    Check(sCt2Re->StartServer(0, 1), "PIX-56 reconnect loopback starts");
+    server.AttachTransport(sCt2Re.get());
+
+    PixelNet::ClientSession ct2Re;
+    Check(ct2Re.Connect(cCt2Re.get(), "127.0.0.1", 0, "dust_2", mapPath, "CT_Bravo", Team::CT, true),
+          "PIX-56 CT2 reconnects within 2-minute window");
+    PumpServerAndClients(server, {&ct1, &ct2Re, &t1}, nowSec, 20);
+    const auto& restoredActor = server.Simulation().GetActors()[static_cast<size_t>(ct2OrigId)];
+    Check(ct2Re.IsConnected() && ct2Re.AssignedActorId() == ct2OrigId &&
+              restoredActor.money == 4750 && restoredActor.kills == 3 && restoredActor.deaths == 1 &&
+              server.ReservedReconnectCount() == 0,
+          "PIX-56 reconnect restores original ActorId, economy and K/D stats");
+
+    // 4. 中途新玩家 Drop-in：下发完整 Full Snapshot 同步烟雾、火区、掉落枪支与 C4 状态
+    {
+        std::vector<CS2DSimulation::Grenade> noNades;
+        std::vector<CS2DSimulation::SmokeCloud> smokes(1);
+        smokes[0].x = 410.0f; smokes[0].y = 420.0f; smokes[0].radius = 120.0f; smokes[0].life = 10.0f;
+        std::vector<CS2DSimulation::FireZone> fires(1);
+        fires[0].x = 510.0f; fires[0].y = 520.0f; fires[0].radius = 72.0f; fires[0].life = 5.0f;
+        std::vector<CS2DSimulation::DroppedItem> drops(1);
+        drops[0].id = WeaponId::AK47; drops[0].x = 610.0f; drops[0].y = 620.0f;
+        std::vector<CS2DSimulation::Decoy> noDecoys;
+        server.MutableSimulation().ReplaceNetworkDynamicObjects(
+            std::move(noNades), std::move(smokes), std::move(fires), std::move(drops), std::move(noDecoys));
+    }
+
+    std::unique_ptr<PixelNet::LoopbackTransport> sDropIn, cDropIn;
+    PixelNet::LoopbackTransport::CreatePair(sDropIn, cDropIn, 64);
+    Check(sDropIn->StartServer(0, 1), "PIX-56 drop-in loopback starts");
+    server.AttachTransport(sDropIn.get());
+
+    PixelNet::ClientSession dropInCli;
+    CS2DGame dropInMirror;
+    E2EMockAudio dropInAudio;
+    Check(dropInMirror.LoadMapHeadless(mapPath, true), "PIX-56 drop-in mirror loads dust_2");
+    Check(dropInCli.Connect(cDropIn.get(), "127.0.0.1", 0, "dust_2", mapPath, "NewJoinerT", Team::T, true),
+          "PIX-56 new player connects mid-match (Drop-in)");
+    PumpServerAndClients(server, {&ct1, &ct2Re, &t1, &dropInCli}, nowSec, 20);
+    dropInMirror.SetLocalActorId(dropInCli.AssignedActorId());
+    dropInCli.ApplyToGame(dropInMirror, &dropInAudio, nowSec, 1.0f / 60.0f);
+
+    Check(dropInCli.IsConnected() &&
+              dropInMirror.GetSmokes().size() == 1 &&
+              dropInMirror.GetFires().size() == 1 &&
+              dropInMirror.GetDrops().size() == 1 &&
+              dropInMirror.GetDrops()[0].id == WeaponId::AK47,
+          "PIX-56 mid-match Drop-in immediately receives Full Snapshot (smokes, fires, drops)");
+
+    ct1.Disconnect();
+    ct2Re.Disconnect();
+    t1.Disconnect();
+    dropInCli.Disconnect();
+    server.Shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -1806,6 +2117,8 @@ int main() {
     TestPix52FogCullingAndTeamIsolation();
     TestPix53LagCompensationAndFairness();
     TestPix55WeakNetDiagnosticsAndStress();
+    TestPix54LobbyFlowAndPingRoster();
+    TestPix56ChatPingReconnectAndDropIn();
 
     std::printf("\n===== pixelnet_e2e_test: %d passed, %d failed =====\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

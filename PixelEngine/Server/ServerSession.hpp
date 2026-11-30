@@ -23,10 +23,16 @@
 // ============================================================================
 struct ServerConfig {
     std::string mapArg    = "dust_2";
+    std::string roomName  = "爆破房间";
     MatchMode   mode      = MatchMode::BombDefusal;
     std::size_t maxPlayers = 10;
     bool        botFill   = true;
+    std::uint8_t botCount = 10;
+    std::uint8_t ctBotCount = 255; // 255=自动平衡；0..5=显式指定 CT 阵营 BOT 数
+    std::uint8_t tBotCount  = 255; // 255=自动平衡；0..5=显式指定 T 阵营 BOT 数
+    std::uint8_t botDifficulty = 1;
     bool        useLlmCoach = false;
+    bool        startInLobby = false;
     int         scoreToWin = TeamManager::kScoreToWin;
     std::uint32_t rngSeed = 1;
 };
@@ -49,11 +55,16 @@ public:
     void Tick(float dt = 1.0f / 60.0f);
 
     bool IsInitialized() const { return initialized_; }
+    bool InLobby() const { return inLobby_; }
+    ActorId HostActorId() const { return hostActorId_; }
+    const std::string& RoomName() const { return config_.roomName; }
+    const ServerConfig& Config() const { return config_; }
     std::uint32_t ServerTick() const { return serverTick_; }
     std::uint32_t MapCrc32() const { return mapCrc32_; }
     const std::string& MapId() const { return sim_.GetMapId(); }
     const std::string& ResolvedMapPath() const { return resolvedMapPath_; }
     std::size_t HumanCount() const { return peerToActor_.size(); }
+    std::size_t ReservedReconnectCount() const { return reconnectSlots_.size(); }
     float LastTickMs() const { return static_cast<float>(lastTickUs_) * 0.001f; }
     float SmoothedTickMs() const { return smoothedTickUs_ * 0.001f; }
 
@@ -80,18 +91,39 @@ private:
         std::uint32_t lastAckInputSeq = 0;
         float rttMs = 0.0f;
         std::string name;
+        bool ready = false;
+        bool isHost = false;
+        double lastChatSec = -10.0;
+        std::deque<double> recentChatTimes;
+        double lastPingActionSec = -10.0;
+    };
+    struct ReconnectSlot {
+        ActorId actorId = kInvalidActorId;
+        Team    team    = Team::None;
+        int     money   = 800;
+        int     kills   = 0;
+        int     deaths  = 0;
+        double  expiresAtSec = 0.0;
     };
 
     static constexpr float kFogGraceSeconds = 0.15f;
     static constexpr float kHearingEventMaxDist = 1040.0f;
     static constexpr float kFootstepHearingMaxDist = 340.0f;
+    static constexpr double kReconnectHoldSeconds = 120.0;
+    static constexpr double kChatMinIntervalSec = 0.75;
+    static constexpr double kPingMinIntervalSec = 0.50;
 
     void HandleNetEvent(std::size_t transportIndex, const PixelNet::NetEvent& ev);
     void HandleClientHello(std::size_t transportIndex, PixelNet::PeerId peerId,
                            const PixelNet::Protocol::ClientHello& hello);
-    void HandleDisconnect(PeerKey key);
+    void HandleDisconnect(PeerKey key, bool wasKicked = false);
     void HandleInputBundle(PeerKey key, const PixelNet::Protocol::InputBundle& bundle);
     void HandleReliableAction(PeerKey key, const PixelNet::Protocol::ReliableAction& action);
+    void ApplyLobbyBotAllocation();
+    bool ReloadMapInLobby(const std::string& newMapId);
+    void StartMatchFromLobby();
+    void SendChatToClients(const PixelNet::Protocol::ChatBroadcast& msg);
+    void SendTacticalPingToTeam(const PixelNet::Protocol::TacticalPingBroadcast& msg);
 
     ActorId AllocateActorSlotForHuman(Team preferredTeam, const std::string& name);
     void    ReleaseActorSlot(ActorId actorId);
@@ -110,6 +142,8 @@ private:
     PixelNet::Protocol::WorldSnapshot BuildBaseSnapshot() const;
 
     bool initialized_ = false;
+    bool inLobby_ = false;
+    ActorId hostActorId_ = kInvalidActorId;
     ServerConfig config_{};
     std::string resolvedMapPath_;
     std::uint32_t mapCrc32_ = 0;
@@ -117,11 +151,14 @@ private:
     CS2DSimulation sim_;
     LagHistoryBuffer lagHistory_;
     std::uint32_t serverTick_ = 0;
+    double serverClockSec_ = 0.0;
+    double lastRosterSyncSec_ = 0.0;
     std::uint64_t lastSentBulletVisualId_ = 0;
     std::array<std::array<float, kMaxActors>, 2> teamVisibleGrace_{};
 
     std::vector<PixelNet::ITransport*> transports_;
     std::unordered_map<PeerKey, ConnectedClient, PeerKeyHash> peerToActor_;
+    std::unordered_map<std::string, ReconnectSlot> reconnectSlots_;
     std::unordered_map<ActorId, InputCmd> pendingInputs_;
     std::unordered_map<ActorId, std::deque<InputCmd>> pendingInputQueues_;
     std::uint32_t lastTickUs_ = 0;

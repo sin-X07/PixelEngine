@@ -90,12 +90,15 @@ void ClientSession::Disconnect() {
     outOfOrderCount_ = 0;
     reconcileCount_ = 0;
     lastCorrectionPx_ = 0.0f;
-    roster_.entries.clear();
+    roster_ = {};
     interpolator_.Clear();
     pendingEvents_.clear();
     buyAndDropResult_.reset();
     coachOrder_.clear();
     pendingBulletImpacts_.clear();
+    chatMessages_.clear();
+    activePings_.clear();
+    pendingPingSound_ = false;
 }
 
 float ClientSession::PacketLossPercent() const {
@@ -104,6 +107,10 @@ float ClientSession::PacketLossPercent() const {
 }
 
 void ClientSession::Poll(double nowSec) {
+    activePings_.erase(
+        std::remove_if(activePings_.begin(), activePings_.end(),
+                       [&](const TacticalPingItem& p) { return nowSec >= p.expiresSec; }),
+        activePings_.end());
     if (!transport_ || !transport_->IsRunning()) return;
 
     std::vector<NetEvent> events;
@@ -284,6 +291,45 @@ void ClientSession::HandlePacket(const NetEvent& ev, double nowSec) {
             }
             break;
         }
+        case Protocol::MsgType::ChatBroadcast: {
+            Protocol::ChatBroadcast cb;
+            if (Protocol::DecodeChatBroadcast(ev.payload, cb)) {
+                ChatFeedItem item;
+                item.senderId = cb.senderId;
+                item.senderTeam = cb.senderTeam;
+                item.teamOnly = cb.teamOnly;
+                item.senderName = std::move(cb.senderName);
+                item.text = std::move(cb.text);
+                item.receivedSec = nowSec;
+                chatMessages_.push_back(std::move(item));
+                while (chatMessages_.size() > 32u) {
+                    chatMessages_.pop_front();
+                }
+            }
+            break;
+        }
+        case Protocol::MsgType::TacticalPingBroadcast: {
+            Protocol::TacticalPingBroadcast tp;
+            if (Protocol::DecodeTacticalPingBroadcast(ev.payload, tp)) {
+                TacticalPingItem item;
+                item.senderId = tp.senderId;
+                item.senderTeam = tp.senderTeam;
+                item.kind = tp.kind;
+                item.x = tp.x;
+                item.y = tp.y;
+                item.senderName = std::move(tp.senderName);
+                item.receivedSec = nowSec;
+                item.expiresSec = nowSec + 6.0;
+                // 同一发送者发新标点覆盖旧标点，避免满屏堆叠
+                activePings_.erase(
+                    std::remove_if(activePings_.begin(), activePings_.end(),
+                                   [&](const TacticalPingItem& p) { return p.senderId == item.senderId; }),
+                    activePings_.end());
+                activePings_.push_back(std::move(item));
+                pendingPingSound_ = true;
+            }
+            break;
+        }
         default:
             break;
     }
@@ -388,6 +434,61 @@ void ClientSession::SendSetScopeLevel(int level) {
     act.switchSlot = static_cast<std::int8_t>(std::clamp(level, 0, Presentation::kScopeLevelCount - 1));
     SendReliableAction(act);
     lastSentScopeLevel_ = act.switchSlot;
+}
+
+void ClientSession::SendReadyToggle(bool ready) {
+    Protocol::ReliableAction act;
+    act.kind = Protocol::ActionKind::ReadyToggle;
+    act.ready = ready;
+    SendReliableAction(act);
+}
+
+void ClientSession::SendLobbyConfig(const std::string& roomName, const std::string& mapId,
+                                    bool botFill, std::uint8_t botCount, std::uint8_t botDifficulty,
+                                    bool useLlmCoach,
+                                    std::uint8_t ctBotCount, std::uint8_t tBotCount) {
+    Protocol::ReliableAction act;
+    act.kind = Protocol::ActionKind::LobbyConfig;
+    act.text = roomName.substr(0, 48);
+    act.mapId = mapId;
+    act.botFill = botFill;
+    act.botCount = static_cast<std::uint8_t>(std::clamp<int>(botCount, 0, 10));
+    act.ctBotCount = ctBotCount;
+    act.tBotCount = tBotCount;
+    act.botDifficulty = static_cast<std::uint8_t>(std::clamp<int>(botDifficulty, 0, 3));
+    act.useLlmCoach = useLlmCoach;
+    SendReliableAction(act);
+}
+
+void ClientSession::SendStartMatch() {
+    Protocol::ReliableAction act;
+    act.kind = Protocol::ActionKind::StartMatch;
+    SendReliableAction(act);
+}
+
+void ClientSession::SendKickPlayer(ActorId targetActorId) {
+    Protocol::ReliableAction act;
+    act.kind = Protocol::ActionKind::KickPlayer;
+    act.targetActorId = targetActorId;
+    SendReliableAction(act);
+}
+
+void ClientSession::SendChatMessage(const std::string& text, bool teamOnly) {
+    if (text.empty()) return;
+    Protocol::ReliableAction act;
+    act.kind = Protocol::ActionKind::Chat;
+    act.teamOnly = teamOnly;
+    act.text = text.substr(0, 160);
+    SendReliableAction(act);
+}
+
+void ClientSession::SendTacticalPing(Protocol::TacticalPingKind kind, float worldX, float worldY) {
+    Protocol::ReliableAction act;
+    act.kind = Protocol::ActionKind::TacticalPing;
+    act.pingKind = static_cast<std::uint8_t>(kind);
+    act.pingX = worldX;
+    act.pingY = worldY;
+    SendReliableAction(act);
 }
 
 void ClientSession::ApplyToGame(CS2DGame& game, IAudioSink* audio, double nowSec, float dt,

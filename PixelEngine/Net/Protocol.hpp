@@ -37,15 +37,17 @@ inline constexpr float         kDefaultInterpDelaySec = 0.080f;
 inline constexpr std::uint32_t kMaxLagCompTicks       = 15u; // 250ms @ 60Hz 上限防高 Ping 滥用
 
 enum class MsgType : std::uint8_t {
-    ClientHello      = 1,
-    ServerWelcome    = 2,
-    ServerReject     = 3,
-    InputBundle      = 4,
-    ReliableAction   = 5,
-    WorldSnapshot    = 6,
-    NetSimEventBatch = 7,
-    RosterUpdate     = 8,
-    PingPong         = 9,
+    ClientHello            = 1,
+    ServerWelcome          = 2,
+    ServerReject           = 3,
+    InputBundle            = 4,
+    ReliableAction         = 5,
+    WorldSnapshot          = 6,
+    NetSimEventBatch       = 7,
+    RosterUpdate           = 8,
+    PingPong               = 9,
+    ChatBroadcast          = 10,
+    TacticalPingBroadcast  = 11,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -70,6 +72,16 @@ enum class ActionKind : std::uint8_t {
     CycleWeapon  = 11,
     SelectGrenade = 12,
     BuyAndDrop   = 13,
+    LobbyConfig  = 14,
+    StartMatch   = 15,
+    KickPlayer   = 16,
+};
+
+enum class TacticalPingKind : std::uint8_t {
+    EnemySpotted = 0, // 发现敌人
+    Regroup      = 1, // 集合
+    AttackPlant  = 2, // 进攻下包
+    DefendRetake = 3, // 回防
 };
 
 /// 读取文件字节并计算 IEEE 802.3 CRC32（用于校验服务端与客户端 .tmj 地图一致性）。
@@ -123,13 +135,24 @@ InputCmd UnpackInputSample(const NetInputSample& sample, ActorId actorId,
 struct ReliableAction {
     ActionKind               kind = ActionKind::Buy;
     Presentation::BuyRequest buyRequest{};
-    std::int8_t              switchSlot   = -1;
-    std::int8_t              grenadeIndex = -1;
-    Team                     team         = Team::None;
-    bool                     ready        = false;
-    float                    pingX        = 0.0f;
-    float                    pingY        = 0.0f;
+    std::int8_t              switchSlot    = -1;
+    std::int8_t              grenadeIndex  = -1;
+    Team                     team          = Team::None;
+    bool                     ready         = false;
+    bool                     teamOnly      = false;
+    std::uint8_t             pingKind      = 0;
+    ActorId                  targetActorId = kInvalidActorId;
+    float                    pingX         = 0.0f;
+    float                    pingY         = 0.0f;
     std::string              text;
+    // LobbyConfig 专用字段（仅 kind == LobbyConfig 时编码）
+    std::string              mapId;
+    bool                     botFill       = true;
+    std::uint8_t             botCount      = 9;
+    std::uint8_t             ctBotCount    = 255; // 255=自动平衡；0..5=显式指定 CT 阵营 BOT 数
+    std::uint8_t             tBotCount     = 255; // 255=自动平衡；0..5=显式指定 T 阵营 BOT 数
+    std::uint8_t             botDifficulty = 1;
+    bool                     useLlmCoach   = false;
 };
 
 struct ActorNetState {
@@ -263,10 +286,40 @@ struct RosterEntry {
     ControllerKind controller = ControllerKind::Empty;
     Team           team = Team::None;
     std::string    name;
+    bool           ready = false;
+    bool           isHost = false;
+    std::uint16_t  pingMs = 0;
 };
 
 struct RosterUpdate {
     std::vector<RosterEntry> entries;
+    bool          inLobby       = false;
+    ActorId       hostActorId   = kInvalidActorId;
+    std::string   roomName;
+    std::string   mapId;
+    bool          botFill       = true;
+    std::uint8_t  botCount      = 9;
+    std::uint8_t  ctBotCount    = 0;
+    std::uint8_t  tBotCount     = 0;
+    std::uint8_t  botDifficulty = 1;
+    bool          useLlmCoach   = false;
+};
+
+struct ChatBroadcast {
+    ActorId     senderId   = kInvalidActorId;
+    Team        senderTeam = Team::None;
+    bool        teamOnly   = false;
+    std::string senderName;
+    std::string text;
+};
+
+struct TacticalPingBroadcast {
+    ActorId          senderId   = kInvalidActorId;
+    Team             senderTeam = Team::None;
+    TacticalPingKind kind       = TacticalPingKind::EnemySpotted;
+    float            x          = 0.0f;
+    float            y          = 0.0f;
+    std::string      senderName;
 };
 
 struct PingPong {
@@ -305,5 +358,11 @@ bool DecodeRosterUpdate(const std::vector<std::uint8_t>& packet, RosterUpdate& o
 
 std::vector<std::uint8_t> EncodePingPong(const PingPong& msg);
 bool DecodePingPong(const std::vector<std::uint8_t>& packet, PingPong& out);
+
+std::vector<std::uint8_t> EncodeChatBroadcast(const ChatBroadcast& msg);
+bool DecodeChatBroadcast(const std::vector<std::uint8_t>& packet, ChatBroadcast& out);
+
+std::vector<std::uint8_t> EncodeTacticalPingBroadcast(const TacticalPingBroadcast& msg);
+bool DecodeTacticalPingBroadcast(const std::vector<std::uint8_t>& packet, TacticalPingBroadcast& out);
 
 } // namespace PixelNet::Protocol

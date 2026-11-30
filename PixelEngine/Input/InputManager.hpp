@@ -44,6 +44,9 @@ public:
     bool uiConsumesMouse = true;
     bool helpRequested = false;
     bool netDiagRequested = false;
+    bool chatAllRequested = false;
+    bool chatTeamRequested = false;
+    int  tacticalPingKindRequested = -1;
 
     void SetBindings(const KeyBindings& value) {
         if (bindings.keys != value.keys) { held_.fill(false); pressed_.fill(false); released_.fill(false); }
@@ -52,7 +55,8 @@ public:
     bool IsDown(GameAction action) const { return held_[static_cast<int>(action)]; }
     bool WasPressed(GameAction action) const { return pressed_[static_cast<int>(action)]; }
     bool WasReleased(GameAction action) const { return released_[static_cast<int>(action)]; }
-    void CancelCapture() { captureKey = false; captureAction = conflictAction = -1; capturedInput = {}; pendingInput = {}; }
+    void BeginCapture(int action);
+    void CancelCapture();
     void ProcessEvents(SDL_Renderer* renderer);
     void ResetPerFrameActions();
 

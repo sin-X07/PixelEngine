@@ -1933,9 +1933,11 @@ static void TestHdMapNavigation() {
         int components = 0;
         int largest = 0;
         int total = 0;
+        std::vector<int> representatives;
         for (int start = 0; start < columns * rows; ++start) {
             if (!walkable[start]) continue;
             ++components;
+            representatives.push_back(start);
             std::vector<int> pending{start};
             walkable[start] = 0;
             for (size_t head = 0; head < pending.size(); ++head) {
@@ -1968,6 +1970,15 @@ static void TestHdMapNavigation() {
             total += static_cast<int>(pending.size());
         }
         std::printf("[PIX32 BFS] %s components=%d largest=%d total=%d\n", name, components, largest, total);
+        if (representatives.size() > 1) {
+            const int from = representatives.front(), to = representatives.back();
+            std::vector<PathFinder::Point> disconnected;
+            check(!navigation.FindPath((from % columns + .5f) * navigation.TileW(),
+                                      (from / columns + .5f) * navigation.TileH(),
+                                      (to % columns + .5f) * navigation.TileW(),
+                                      (to / columns + .5f) * navigation.TileH(), disconnected) && disconnected.empty(),
+                  "Navigation rejects disconnected walkable areas without returning a route");
+        }
         const auto& spawns = world.GetSpawnPoints();
         if (spawns.empty()) continue;
         std::vector<PathFinder::Point> pathPoints;
@@ -4925,7 +4936,7 @@ struct CS2DGameTestAccess {
                 sp.weaponId = static_cast<int>(WeaponId::AK47);
                 sp.animState = static_cast<int>(CS2DGame::AnimState::Idle);
                 sp.spriteKey = 1;
-                sp.team = Team::T;
+                sp.hostile = true;
                 sp.alpha = 255;
                 renderer.DrawCharacter(sp);
                 renderer.DrawBackpackC4(sp.x, sp.y, sp.size, sp.aimAngle, 0.5f);
@@ -5272,6 +5283,18 @@ struct CS2DGameTestAccess {
         const Vec2 kick = BodyGeometry::Transform({0.0f, 0.0f}, 100.0f, 200.0f, 14.0f,
                                                         0.7f, 2, 0.0f);
         check(kick.x < idle.x, "PIX-38 the shooting recoil offset is preserved");
+
+        CS2DGame game;
+        game.SetMatchMode(MatchMode::BombDefusal);
+        CS2DGame::Player t, ct;
+        t.team = Team::T;
+        ct.team = Team::CT;
+        game.GetPlayer().team = Team::CT;
+        check(game.MakeActorDrawParams(t).hostile && !game.MakeActorDrawParams(ct).hostile,
+              "A CT player sees T opponents as hostile and CT allies as friendly");
+        game.GetPlayer().team = Team::T;
+        check(!game.MakeActorDrawParams(t).hostile && game.MakeActorDrawParams(ct).hostile,
+              "A T player sees CT opponents as hostile and T allies as friendly");
     }
 
     // 2) 烟雾里的人物：走真实 alpha 路径渐隐（而不是被视线过滤整块剔掉）
@@ -5372,6 +5395,59 @@ struct CS2DGameTestAccess {
               "PIX-38 move bloom and recoil bloom coexist without replacing each other");
     }
 
+    static void TestSustainedRecoil() {
+        CS2DGame game;
+        if (!LoadDeathMatch(game)) return;
+        ClearBots(game);
+        auto& player = game.GetPlayer();
+        const float dt = 1.0f / 60.0f;
+        const float radius = 180.0f;
+        auto arm = [&](WeaponId weapon) {
+            player.SetSlotWeapon(0, weapon);
+            player.weaponSlot = 0;
+            player.LoadAmmoFromSlot();
+            player.fireStates[0] = {};
+            player.shootCooldown = 0.0f;
+        };
+        auto tick = [&](float angle, bool fire) {
+            game.Update(dt, fire, player.x + std::cos(angle) * radius, player.y + std::sin(angle) * radius,
+                        false, false, false, false, false, false, false, nullptr);
+        };
+        for (const float initial : {0.0f, Tuning::Pi, Tuning::Pi * .5f - .02f, Tuning::Pi * .5f + .02f}) {
+            arm(WeaponId::AK47);
+            const int initialAmmo = player.ammo;
+            float previousY = std::sin(initial) * radius;
+            bool sweepsUp = true;
+            bool keepsRadius = true;
+            for (int i = 0; i < 360 && player.ammo > 0; ++i) {
+                tick(initial, true);
+                const float x = game.GetRenderAimX() - player.x;
+                const float y = game.GetRenderAimY() - player.y;
+                sweepsUp &= y <= previousY + .001f;
+                keepsRadius &= std::abs(std::hypot(x, y) - radius) < .001f;
+                previousY = y;
+            }
+            check(initialAmmo == 30 && player.ammo == 0 && sweepsUp && keepsRadius &&
+                      std::abs(player.RecoilAngle()) > 12.0f * Tuning::DegreesToRadians,
+                  "A complete AK burst climbs every shot on the short arc and preserves reticle radius");
+            for (int i = 0; i < 120; ++i) tick(initial, false);
+            check(std::abs(player.RecoilAngle()) < .001f &&
+                      std::abs(game.GetRenderAimY() - player.y - std::sin(initial) * radius) < .15f,
+                  "A full magazine's recoil recovers toward the original reticle target after release");
+        }
+        arm(WeaponId::AK47);
+        const float nearTop = -Tuning::Pi * .5f + .04f;
+        for (int i = 0; i < 100; ++i) tick(nearTop, true);
+        check(std::abs(player.EffectiveAim() + Tuning::Pi * .5f) < .0001f,
+              "The short recoil arc stops at screen-up without rotating past the apex");
+
+        arm(WeaponId::AK47);
+        for (int i = 0; i < 100; ++i) tick(-player.RecoilAngle(), true);
+        check(player.ammo < 20 && std::abs(player.EffectiveAim()) < 2.5f * Tuning::DegreesToRadians &&
+                  std::abs(player.RecoilAngle()) > 4.0f * Tuning::DegreesToRadians,
+              "Counter-steering keeps the reticle near the target without erasing accumulated recoil");
+    }
+
     // 5) 雷达底图带地图边缘延伸（与选阵营界面同一套 perimeter）
     //    实现放在 SpriteAssetReview（它是 CS2DRenderer 的友元，能读到 perimeter 成员）。
     static void TestPix38RadarPerimeterStub() {}
@@ -5442,6 +5518,27 @@ struct CS2DGameTestAccess {
             blasts.clear();
             draw({150, 350, 0}, 218);
             check(red(550, 350) == shadow, "The rendered smoke occlusion returns when the HE effect ends");
+
+            const auto savedSmoke = smoke;
+            smoke.clear();
+            renderer.SetFogOpacityPct(100);
+            const VisibilityQuery::Observer still{150, 350, 0};
+            auto snapshot = [&] {
+                const auto* begin = static_cast<const Uint8*>(surface->pixels);
+                return std::vector<Uint8>(begin, begin + surface->pitch * surface->h);
+            };
+            draw(still, 218);
+            const auto initialFog = snapshot();
+            draw(still, 218);
+            check(snapshot() == initialFog, "Reusing the stationary fog mask produces identical pixels");
+            draw({150, 350, Tuning::Pi}, 218);
+            check(snapshot() != initialFog, "Turning invalidates the stationary fog mask");
+            smoke = savedSmoke;
+            draw(still, 218);
+            check(red(550, 350) == shadow, "Entering smoke bypasses the stationary fog mask");
+            smoke.clear();
+            draw(still, 218);
+            check(snapshot() == initialFog, "Clearing smoke restores the regular fog without reusing smoke pixels");
         }
         SDL_DestroyRenderer(output);
         SDL_FreeSurface(surface);
@@ -5724,6 +5821,7 @@ struct SpriteAssetReview {
                 check(renderer.radarMapTex_ != nullptr,
                       "PIX-38 the radar base texture bakes with the perimeter pass");
                 const auto& world = game.GetWorld();
+                renderer.SetWorld(&world, true);
                 SDL_SetRenderDrawColor(software, 255, 0, 255, 255);
                 SDL_RenderClear(software);
                 renderer.DrawRadarHUD(0, world.GetMapPixelH() / 2, 0, {},
@@ -5732,8 +5830,8 @@ struct SpriteAssetReview {
                 SDL_RenderPresent(software);
                 const auto* row = static_cast<const Uint8*>(surface->pixels) + 120 * surface->pitch;
                 const auto* outerGround = row + 95 * 4;
-                check(outerGround[0] != 255 || outerGround[1] != 0 || outerGround[2] != 255,
-                      "Mirage radar shows outside-map ground within the circle near a map edge");
+                check(outerGround[0] > 20 && outerGround[1] > 20,
+                      "Radar-only Mirage preview includes the actual terrain outside the map");
                 const auto* corner = static_cast<const Uint8*>(surface->pixels) + 31 * surface->pitch + 71 * 4;
                 check(corner[0] == 255 && corner[1] == 0 && corner[2] == 255,
                       "Mirage radar keeps its transparent corners");
@@ -5804,7 +5902,7 @@ struct SpriteAssetReview {
                     actor.x = (150 + col * 300)/12.0f;
                     actor.y = (172 + team * 340)/12.0f;
                     actor.aimAngle = -Tuning::Pi / 2;
-                    actor.team = team == 0 ? Team::CT : Team::T;
+                    actor.hostile = team != 0;
                     actor.spriteKey = team;
                     actor.weaponSlot = std::min(col, 2);
                     const std::array<WeaponId, 3> weapons{WeaponId::M4A4, WeaponId::USP_S, WeaponId::Knife};
@@ -5841,12 +5939,12 @@ struct SpriteAssetReview {
                 }
                 return count;
             };
-            sample.team = Team::CT;
+            sample.hostile = false;
             check(countOutline(sampleFrame(sample), [](int r, int g, int b) { return b - r > 50 && g - r > 25; }) > 50,
-                  "A living CT has a blue outline");
-            sample.team = Team::T;
+                  "A living teammate has a blue outline");
+            sample.hostile = true;
             check(countOutline(sampleFrame(sample), [](int r, int g, int b) { return r - g > 55 && r - b > 55; }) > 50,
-                  "A living T has a red outline even when using the same pose art");
+                  "A living enemy has a red outline even when using the same pose art");
             sample.localPlayer = true;
             check(countOutline(sampleFrame(sample), [](int r, int g, int b) { return r > 175 && g > 175 && b > 175; }) > 50,
                   "The local player has a white outline on either team");
@@ -6048,6 +6146,28 @@ static void TestPix34Input() {
     input.SetGameplayTextInputSuppressed(false);
     check(SDL_IsTextInputActive(), "Leaving the match restores the previous text input state");
     input.gameplayContext = false;
+    input.SetBindings(KeyBindings{});
+    input.BeginCapture(static_cast<int>(GameAction::GrenadeFire));
+    check(!SDL_IsTextInputActive(), "Key capture suspends the Windows text composition path");
+    bool keyForwarded = false;
+    input.SetEventCallback([&](const SDL_Event& event) {
+        keyForwarded |= event.type == SDL_KEYDOWN;
+    });
+    key.key.keysym.scancode = SDL_SCANCODE_Y;
+    SDL_PushEvent(&key);
+    input.ProcessEvents(nullptr);
+    check(input.capturedInput == InputBinding(SDL_SCANCODE_Y) && !keyForwarded,
+          "Settings captures the physical letter even with a different character on the keyboard layout");
+    input.SetEventCallback({});
+    input.bindings.keys[static_cast<int>(GameAction::GrenadeFire)] = input.capturedInput;
+    input.CancelCapture();
+    check(SDL_IsTextInputActive(), "Completing a binding restores the previous text input state");
+    input.gameplayContext = true;
+    SDL_PushEvent(&key);
+    input.ProcessEvents(nullptr);
+    check(input.WasPressed(GameAction::GrenadeFire) && !input.chatAllRequested,
+          "A letter assigned to the unified fire grenade action takes precedence over the default chat shortcut");
+    input.gameplayContext = false;
     input.bindings.keys[static_cast<int>(GameAction::Pause)] = InputBinding::Mouse(SDL_BUTTON_X2);
     mouse.button.button = SDL_BUTTON_X2;
     SDL_PushEvent(&mouse);
@@ -6220,7 +6340,21 @@ static void TestRound2SettingsLayouts() {
                         record.modeId = "bomb";
                         record.mapId = "ancient_ruins";
                         record.result = "win";
-                        record.scoreCT = record.rounds = 8;
+                        record.scoreCT = 13;
+                        record.scoreT = 10;
+                        record.rounds = 23;
+                        record.durationSec = 1480;
+                        record.kills = 22;
+                        record.deaths = 17;
+                        record.winner = record.playerTeam = static_cast<int>(Team::CT);
+                        record.takeoverKills = 2;
+                        record.takeoverDeaths = 1;
+                        for (int i = 0; i < 5; ++i) {
+                            record.players.push_back({std::string("队员 ") + std::to_string(i + 1), 1,
+                                18 - i, 14 + i, 2000 + i * 100, false, false});
+                            record.players.push_back({i == 0 ? "玩家" : std::string("队员 ") + std::to_string(i + 6),
+                                2, 22 - i, 17 + i, 5000 + i * 100, i < 2, i == 0});
+                        }
                     }
                     GameUI::HistoryCtx history;
                     history.records = &records;
@@ -6242,6 +6376,44 @@ static void TestRound2SettingsLayouts() {
                               "round2 long history owns its scrollable clipped drawing list");
                         const std::string path = "build-evidence/pix34-round2/history-"+std::to_string(position)+".png";
                         check(IMG_SavePNG(surface,path.c_str()) == 0, "round2 history scroll evidence saved");
+                    }
+                    if (listWindow) {
+                        int exits = 0;
+                        GameUI::Actions historyActions;
+                        historyActions.goState = [&](GameState state) { exits += state == MAIN_MENU; };
+                        auto drawHistory = [&] {
+                            ui.BeginFrame();
+                            gameUI.DrawHistory(history, historyActions);
+                            ui.EndFrame();
+                            SDL_RenderPresent(output);
+                        };
+                        ImGui::SetScrollY(listWindow, (UI(56) + ImGui::GetStyle().ItemSpacing.y) * 3);
+                        drawHistory();
+                        const auto previousScroll = listWindow->Scroll.y;
+                        auto& io = ImGui::GetIO();
+                        io.AddMousePosEvent(listWindow->Pos.x + UI(90), listWindow->Pos.y + UI(65));
+                        drawHistory();
+                        io.AddMouseButtonEvent(0, true);
+                        drawHistory();
+                        io.AddMouseButtonEvent(0, false);
+                        drawHistory();
+                        drawHistory();
+                        ImGuiWindow* detail = nullptr;
+                        for (auto* candidate : ImGui::GetCurrentContext()->Windows)
+                            if (std::strstr(candidate->Name, "##historyDetail")) detail = candidate;
+                        check(detail && detail->Active && !listWindow->Active && exits == 0,
+                              "A history row opens a dedicated details page inside the history flow");
+                        check(IMG_SavePNG(surface, "build-evidence/pix34-round2/history-detail.png") == 0,
+                              "Dedicated match history details evidence saved");
+                        io.AddKeyEvent(ImGuiKey_Escape, true);
+                        drawHistory();
+                        io.AddKeyEvent(ImGuiKey_Escape, false);
+                        drawHistory();
+                        check(listWindow->Active && listWindow->Scroll.y == previousScroll && exits == 0,
+                              "Escape from history details restores the prior list scroll position");
+                        history.backRequested = true;
+                        drawHistory();
+                        check(exits == 1, "The history list back action returns to the main menu");
                     }
                 }
             }
@@ -6285,26 +6457,35 @@ static void TestRound2RadarRendering() {
         draw(0,false,true,400,400);
         const auto transparent=pixel(70,100);
         check(transparent.r==100 && transparent.g==120 && transparent.b==140,"round2 alpha zero preserves underlying scene");
+        check(pixel(108,108).r==100 && pixel(133,108).r==100,
+              "Radar alpha zero hides both the player and enemy markers");
         const auto corner=pixel(10,10);
         check(corner.r==100 && corner.g==120,"round2 radar clips square corners");
         draw(255,false,true,400,400);
         const auto opaque=pixel(70,100);
         check(opaque.r<100 && opaque.b<140,"round2 opaque radar draws map without RGB alpha modulation");
+        const auto player=pixel(108,108);
+        const auto enemy=pixel(133,108);
+        check(player.r==255 && player.g==255 && player.b==255 && enemy.r>enemy.g*2,
+              "Radar at full opacity shows a white player marker and a red enemy marker");
         draw(128,false,true,400,400);
         const auto half=pixel(70,100);
         check(half.r>opaque.r && half.r<transparent.r,"round2 intermediate radar alpha blends with scene");
-        draw(0,true,true,400,400);
+        check(pixel(108,108).r>100 && pixel(108,108).r<player.r &&
+              pixel(133,108).r>100 && pixel(133,108).r<enemy.r,
+              "Intermediate radar opacity fades both markers against the underlying scene");
+        draw(255,true,true,400,400);
         const auto red=pixel(108,83);
         check(red.r>red.g*2,"round2 rotating radar puts player forward at top");
-        draw(0,false,true,0,0);
+        draw(255,false,true,0,0);
         const auto self=pixel(108,108);
-        check(self.b>self.r,"round2 player stays centered at map corner");
-        draw(0,false,false,0,0);
+        check(self.r==255 && self.b==255,"round2 player stays centered at map corner");
+        draw(255,false,false,0,0);
         const auto center=pixel(108,108);
-        check(center.r==100 && center.g==120,"round2 disabled centering uses map center");
-        draw(0,false,true,400,400,400);
+        check(center.r<100 && center.g<120,"round2 disabled centering uses map center");
+        draw(255,false,true,400,400,400);
         const auto largeSelf=pixel(208,208);
-        check(largeSelf.b>largeSelf.r,"round2 400 unit radar supports centered markers");
+        check(largeSelf.r==255 && largeSelf.b==255,"round2 400 unit radar supports centered markers");
         SDL_SetRenderDrawColor(software,0,0,0,255);
         SDL_RenderClear(software);
         renderer.DrawCrosshair(320,240,255,255,255,255,2,true,12,5);
@@ -6779,14 +6960,80 @@ struct EngineTestAccess {
             engine.weaponIconCache_->Initialize(engine.renderer);
             engine.gameUI->SetWeaponIconCache(engine.weaponIconCache_.get());
             engine.cs2dRenderer->Initialize(engine.renderer,"assets/cs2d/maps",1920,1080);
+            const auto actions=engine.BuildActions();
+            auto& settings=engine.saveManager->MutableSettings();
+            auto readRadarPreview = [&] {
+                std::vector<Uint8> pixels(640 * 240 * 4);
+                auto* previousTarget = SDL_GetRenderTarget(engine.renderer);
+                SDL_SetRenderTarget(engine.renderer, engine.settingsPreviewTex_[2]);
+                const int result = SDL_RenderReadPixels(engine.renderer, nullptr, SDL_PIXELFORMAT_RGBA32,
+                                                        pixels.data(), 640 * 4);
+                SDL_SetRenderTarget(engine.renderer, previousTarget);
+                check(result == 0, "Reads the actual settings radar render target");
+                return pixels;
+            };
+            std::vector<Uint8> previousRadar;
+            actions.setRadarPlayerCentered(true);
+            actions.setRadarRotateWithPlayer(false);
+            actions.setRadarBlendBg(true);
+            actions.setRadarBgAlpha(255);
+            for (int index = 0; index < kMapCatalogCount; ++index) {
+                actions.setSettingsRadarMap(index);
+                engine.RenderSettingsPreviews();
+                auto pixels = readRadarPreview();
+                check(engine.settingsRadarRenderer_ && engine.loadedSettingsRadarMap_ == index &&
+                      engine.cs2dGame->GetWorld().GetMapPixelW() == 0 && pixels != previousRadar,
+                      "Each settings preview map renders independently before starting a match");
+                auto* image = SDL_CreateRGBSurfaceWithFormatFrom(pixels.data(), 640, 240, 32, 640 * 4,
+                                                                 SDL_PIXELFORMAT_RGBA32);
+                const auto path = directory / (std::string("radar-") + kMapCatalog[index].id + ".png");
+                check(image && IMG_SavePNG(image, path.string().c_str()) == 0, "Settings radar preview evidence saved");
+                if (image) SDL_FreeSurface(image);
+                previousRadar = std::move(pixels);
+            }
+            actions.setRadarBgAlpha(0);
+            engine.RenderSettingsPreviews();
+            const auto hiddenRadar = readRadarPreview();
+            const auto centerOffset = (120 * 640 + 320) * 4;
+            check(previousRadar[centerOffset] > 245 && hiddenRadar[centerOffset] == 18 &&
+                  hiddenRadar[centerOffset + 1] == 22 && hiddenRadar[centerOffset + 2] == 28,
+                  "The settings action fades the preview's white player marker live");
+            actions.resetSettingsSection(GameUI::SettingsSection::Radar);
             engine.cs2dGame->SetMatchMode(MatchMode::BombDefusal);
             engine.cs2dGame->LoadMap(MapPath(),engine.cs2dRenderer.get(),true);
             engine.currentState=PLAYING;engine.lastRenderedState_=PLAYING;
             engine.ResizeLogicalViewport(1280,720);
+            {
+                auto& player = engine.cs2dGame->GetPlayer();
+                const Team previousTeam = player.team;
+                settings.bindings.keys[static_cast<int>(GameAction::GrenadeFire)] = SDL_SCANCODE_Y;
+                SDL_Event key{};
+                key.key.keysym.scancode = SDL_SCANCODE_Y;
+                auto selectFireGrenade = [&](Team team, WeaponId fireGrenade) {
+                    player.team = team;
+                    player.grenades[0] = fireGrenade;
+                    player.grenadeCount = 1;
+                    player.SyncActiveGrenade();
+                    engine.cs2dGame->SwitchWeaponSlot(2);
+                    key.type = SDL_KEYDOWN;
+                    SDL_PushEvent(&key);
+                    engine.HandleInput();
+                    const bool selected = player.weaponSlot == 3 && player.ActiveGrenade() == fireGrenade;
+                    key.type = SDL_KEYUP;
+                    SDL_PushEvent(&key);
+                    engine.HandleInput();
+                    return selected;
+                };
+                check(selectFireGrenade(Team::T, WeaponId::GrenadeMolotov) &&
+                      selectFireGrenade(Team::CT, WeaponId::GrenadeIncendiary) &&
+                      selectFireGrenade(Team::CT, WeaponId::GrenadeMolotov),
+                      "The unified shortcut selects either team's fire grenade and a carried opposite-team grenade");
+                player.team = previousTeam;
+                player.grenadeCount = 0;
+                player.SyncActiveGrenade();
+            }
             CS2DGameTestAccess::EquipExperienceActor(*engine.cs2dGame);
             engine.cs2dOverlay.InitializeCursor(0);
-            const auto actions=engine.BuildActions();
-            auto& settings=engine.saveManager->MutableSettings();
             actions.setTargetFPS(165);actions.setVSync(true);
             check(engine.targetFPS_==165 && settings.targetFPS==165 && engine.vsync_,"experience actual Engine actions apply custom FPS and VSync");
             actions.resetSettingsSection(GameUI::SettingsSection::InputDisplay);
@@ -6849,6 +7096,21 @@ struct EngineTestAccess {
             SDL_GetWindowSize(engine.window,&windowWidth,&windowHeight);
             check(!engine.isFullscreen && windowWidth==engine.currentResW_ && windowHeight==engine.currentResH_,
                   "experience leaving fullscreen restores the saved window size");
+            auto& imgui = *ImGui::GetCurrentContext();
+            for (int i = 0; i < imgui.TabBars.GetBufSize(); ++i) {
+                auto* bar = imgui.TabBars.GetByIndex(i);
+                for (auto& tab : bar->Tabs)
+                    if (std::strcmp(ImGui::TabBarGetTabName(bar, &tab), "雷达") == 0)
+                        bar->NextSelectedTabId = tab.ID;
+            }
+            engine.Render();
+            engine.Render();
+            bool radarTabVisible = false;
+            for (auto* candidate : imgui.Windows)
+                if (std::strstr(candidate->Name, "##settingsRadar") && candidate->Active)
+                    radarTabVisible = true;
+            check(radarTabVisible, "The settings radar tab shows the controls and chosen map preview");
+            saveScene("radar-settings.png");
             engine.currentState=PLAYING;engine.lastRenderedState_=PLAYING;
             frame();saveScene("armor-hud.png");
             engine.cs2dGame->SetCameraDistanceTier(1);
@@ -7158,14 +7420,28 @@ static void TestExperienceDisplaySettings() {
     SaveManager settings;
     settings.Load();
     check(settings.GetSettings().bindings[GameAction::GrenadeFlash].device == InputBinding::Device::None,
-          "Older INI files leave the six new shortcuts unbound");
+          "Older INI files leave grenade shortcuts unbound");
+    legacy.SetInt("bindings", "version", 2);
+    legacy.SetInt("bindings", "grenade_incendiary_device", static_cast<int>(InputBinding::Device::Keyboard));
+    legacy.SetInt("bindings", "grenade_incendiary_code", SDL_SCANCODE_I);
+    legacy.Save(filename.string());
+    settings.Load();
+    check(settings.GetSettings().bindings[GameAction::GrenadeFire] == InputBinding(SDL_SCANCODE_I),
+          "Version 2 only-incendiary binding migrates to the unified shortcut");
+    legacy.SetInt("bindings", "grenade_molotov_device", static_cast<int>(InputBinding::Device::Keyboard));
+    legacy.SetInt("bindings", "grenade_molotov_code", SDL_SCANCODE_J);
+    legacy.Save(filename.string());
+    settings.Load();
+    check(settings.GetSettings().bindings[GameAction::GrenadeFire] == InputBinding(SDL_SCANCODE_J),
+          "Version 2 keeps the Molotov setting when both old fire grenade bindings exist");
     settings.MutableSettings().bindings.keys[static_cast<int>(GameAction::GrenadeFlash)] = SDL_SCANCODE_F;
     settings.MutableSettings().bindings.keys[static_cast<int>(GameAction::GrenadeSmoke)] = SDL_SCANCODE_H;
     settings.Save();
     SaveManager rebound;
     rebound.Load();
     check(rebound.GetSettings().bindings[GameAction::GrenadeFlash] == InputBinding(SDL_SCANCODE_F) &&
-          rebound.GetSettings().bindings[GameAction::GrenadeSmoke] == InputBinding(SDL_SCANCODE_H),
+          rebound.GetSettings().bindings[GameAction::GrenadeSmoke] == InputBinding(SDL_SCANCODE_H) &&
+          rebound.GetSettings().bindings[GameAction::GrenadeFire] == InputBinding(SDL_SCANCODE_J),
           "Different grenade bindings survive a settings restart");
     check(settings.GetSettings().targetFPS==165 && !settings.GetSettings().vsync,"experience legacy custom FPS and missing VSync load correctly");
     for (int fps:{0,30,60,75,144,165,240}) {
@@ -7388,6 +7664,7 @@ int main(int argc,char** argv) {
         TestExperienceCameraMotion();
         TestExperienceRendering(false);
         TestExperienceRendering(true);
+        TestRound2SettingsLayouts();
         TestRound3HudLayouts(true);
         CS2DGameTestAccess::TestPix36BulletSpeeds();
         CS2DGameTestAccess::TestPix36HighSpeedHit();
@@ -7408,6 +7685,8 @@ int main(int argc,char** argv) {
         CS2DGameTestAccess::TestPix38SmokeActorAlpha();
         CS2DGameTestAccess::TestFireSpreadTiming();
         CS2DGameTestAccess::TestPix38RecoilCrosshair();
+        CS2DGameTestAccess::TestSustainedRecoil();
+        CS2DGameTestAccess::TestSmokeSightRender();
         SpriteAssetReview::TestPix38RadarPerimeter();
         CS2DGameTestAccess::TestPix38VisualEvidence();
         CS2DGameTestAccess::TestPix38VisualEvidence();
@@ -7499,6 +7778,7 @@ int main(int argc,char** argv) {
     CS2DGameTestAccess::TestPix38SmokeActorAlpha();
     CS2DGameTestAccess::TestFireSpreadTiming();
     CS2DGameTestAccess::TestPix38RecoilCrosshair();
+    CS2DGameTestAccess::TestSustainedRecoil();
     SpriteAssetReview::TestPix38RadarPerimeter();
     CS2DGameTestAccess::TestPix38VisualEvidence();
         CS2DGameTestAccess::TestPix38VisualEvidence();

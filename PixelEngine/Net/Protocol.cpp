@@ -119,7 +119,7 @@ bool PeekMsgType(const std::vector<std::uint8_t>& packet, MsgType& outType) {
     if (packet.empty() || packet.size() > kMaxPacketBytes) return false;
     const std::uint8_t raw = packet[0];
     if (raw < static_cast<std::uint8_t>(MsgType::ClientHello) ||
-        raw > static_cast<std::uint8_t>(MsgType::PingPong)) {
+        raw > static_cast<std::uint8_t>(MsgType::TacticalPingBroadcast)) {
         return false;
     }
     outType = static_cast<MsgType>(raw);
@@ -296,9 +296,21 @@ std::vector<std::uint8_t> EncodeReliableAction(const ReliableAction& msg) {
     w.WriteI8(msg.grenadeIndex);
     w.WriteU8(static_cast<std::uint8_t>(msg.team));
     w.WriteBool(msg.ready);
+    w.WriteBool(msg.teamOnly);
+    w.WriteU8(msg.pingKind);
+    w.WriteI8(PackActorIdI8(msg.targetActorId));
     w.WriteU16(PackCoordU16(msg.pingX));
     w.WriteU16(PackCoordU16(msg.pingY));
     w.WriteString(msg.text, 200);
+    if (msg.kind == ActionKind::LobbyConfig) {
+        w.WriteString(msg.mapId, 48);
+        w.WriteBool(msg.botFill);
+        w.WriteU8(msg.botCount);
+        w.WriteU8(msg.ctBotCount);
+        w.WriteU8(msg.tBotCount);
+        w.WriteU8(msg.botDifficulty);
+        w.WriteBool(msg.useLlmCoach);
+    }
     return w.TakeBuffer();
 }
 
@@ -313,12 +325,32 @@ bool DecodeReliableAction(const std::vector<std::uint8_t>& packet, ReliableActio
     out.grenadeIndex = r.ReadI8();
     const std::uint8_t teamRaw = r.ReadU8();
     out.ready = r.ReadBool();
+    out.teamOnly = r.ReadBool();
+    out.pingKind = r.ReadU8();
+    out.targetActorId = UnpackActorIdI8(r.ReadI8());
     out.pingX = UnpackCoordU16(r.ReadU16());
     out.pingY = UnpackCoordU16(r.ReadU16());
     out.text = r.ReadString(200);
+    if (kind == static_cast<std::uint8_t>(ActionKind::LobbyConfig)) {
+        out.mapId = r.ReadString(48);
+        out.botFill = r.ReadBool();
+        out.botCount = r.ReadU8();
+        out.ctBotCount = r.ReadU8();
+        out.tBotCount = r.ReadU8();
+        out.botDifficulty = r.ReadU8();
+        out.useLlmCoach = r.ReadBool();
+    } else {
+        out.mapId.clear();
+        out.botFill = true;
+        out.botCount = 9;
+        out.ctBotCount = 255;
+        out.tBotCount = 255;
+        out.botDifficulty = 1;
+        out.useLlmCoach = false;
+    }
 
     if (!r.Ok() || !r.AtEnd()) return false;
-    if (kind > static_cast<std::uint8_t>(ActionKind::BuyAndDrop)) return false;
+    if (kind > static_cast<std::uint8_t>(ActionKind::KickPlayer)) return false;
     if (buyKind > static_cast<std::uint8_t>(Presentation::BuyKind::DefuseKit)) return false;
     if (teamRaw > static_cast<std::uint8_t>(Team::CT)) return false;
 
@@ -802,12 +834,27 @@ std::vector<std::uint8_t> EncodeRosterUpdate(const RosterUpdate& msg) {
     const std::size_t count = std::min<std::size_t>(msg.entries.size(), 16);
     ByteWriter w(kMaxPacketBytes);
     w.WriteU8(static_cast<std::uint8_t>(MsgType::RosterUpdate));
+    w.WriteBool(msg.inLobby);
+    w.WriteI8(PackActorIdI8(msg.hostActorId));
+    w.WriteString(msg.roomName, 64);
+    w.WriteString(msg.mapId, 48);
+    w.WriteBool(msg.botFill);
+    w.WriteU8(msg.botCount);
+    w.WriteU8(msg.ctBotCount);
+    w.WriteU8(msg.tBotCount);
+    w.WriteU8(msg.botDifficulty);
+    w.WriteBool(msg.useLlmCoach);
     w.WriteU8(static_cast<std::uint8_t>(count));
     for (std::size_t i = 0; i < count; ++i) {
         const auto& e = msg.entries[i];
         w.WriteI8(PackActorIdI8(e.id));
         w.WriteU8(static_cast<std::uint8_t>(e.controller));
         w.WriteU8(static_cast<std::uint8_t>(e.team));
+        std::uint8_t flags = 0;
+        if (e.ready) flags |= 1u << 0;
+        if (e.isHost) flags |= 1u << 1;
+        w.WriteU8(flags);
+        w.WriteU16(e.pingMs);
         w.WriteString(e.name, 48);
     }
     return w.TakeBuffer();
@@ -816,6 +863,16 @@ std::vector<std::uint8_t> EncodeRosterUpdate(const RosterUpdate& msg) {
 bool DecodeRosterUpdate(const std::vector<std::uint8_t>& packet, RosterUpdate& out) {
     ByteReader r(packet);
     if (!BeginPacketDecode(packet, MsgType::RosterUpdate, r)) return false;
+    out.inLobby = r.ReadBool();
+    out.hostActorId = UnpackActorIdI8(r.ReadI8());
+    out.roomName = r.ReadString(64);
+    out.mapId = r.ReadString(48);
+    out.botFill = r.ReadBool();
+    out.botCount = r.ReadU8();
+    out.ctBotCount = r.ReadU8();
+    out.tBotCount = r.ReadU8();
+    out.botDifficulty = r.ReadU8();
+    out.useLlmCoach = r.ReadBool();
     const std::uint8_t count = r.ReadU8();
     if (!r.Ok() || count > 16) return false;
     out.entries.resize(count);
@@ -824,12 +881,16 @@ bool DecodeRosterUpdate(const std::vector<std::uint8_t>& packet, RosterUpdate& o
         e.id = UnpackActorIdI8(r.ReadI8());
         const std::uint8_t ctrl = r.ReadU8();
         const std::uint8_t tm   = r.ReadU8();
+        const std::uint8_t flags = r.ReadU8();
+        e.pingMs = r.ReadU16();
         if (ctrl > static_cast<std::uint8_t>(ControllerKind::Bot) ||
             tm > static_cast<std::uint8_t>(Team::CT)) {
             return false;
         }
         e.controller = static_cast<ControllerKind>(ctrl);
         e.team = static_cast<Team>(tm);
+        e.ready = (flags & (1u << 0)) != 0;
+        e.isHost = (flags & (1u << 1)) != 0;
         e.name = r.ReadString(48);
     }
     return r.Ok() && r.AtEnd();
@@ -855,6 +916,61 @@ bool DecodePingPong(const std::vector<std::uint8_t>& packet, PingPong& out) {
     out.serverTick = r.ReadU32();
     out.serverTickUs = r.Remaining() >= 2 ? r.ReadU16() : 0;
     return r.Ok() && r.AtEnd();
+}
+
+std::vector<std::uint8_t> EncodeChatBroadcast(const ChatBroadcast& msg) {
+    ByteWriter w(kMaxPacketBytes);
+    w.WriteU8(static_cast<std::uint8_t>(MsgType::ChatBroadcast));
+    w.WriteI8(PackActorIdI8(msg.senderId));
+    w.WriteU8(static_cast<std::uint8_t>(msg.senderTeam));
+    w.WriteBool(msg.teamOnly);
+    w.WriteString(msg.senderName, 48);
+    w.WriteString(msg.text, 200);
+    return w.TakeBuffer();
+}
+
+bool DecodeChatBroadcast(const std::vector<std::uint8_t>& packet, ChatBroadcast& out) {
+    ByteReader r(packet);
+    if (!BeginPacketDecode(packet, MsgType::ChatBroadcast, r)) return false;
+    out.senderId = UnpackActorIdI8(r.ReadI8());
+    const std::uint8_t tm = r.ReadU8();
+    out.teamOnly = r.ReadBool();
+    out.senderName = r.ReadString(48);
+    out.text = r.ReadString(200);
+    if (!r.Ok() || !r.AtEnd() || tm > static_cast<std::uint8_t>(Team::CT)) return false;
+    out.senderTeam = static_cast<Team>(tm);
+    return true;
+}
+
+std::vector<std::uint8_t> EncodeTacticalPingBroadcast(const TacticalPingBroadcast& msg) {
+    ByteWriter w(kMaxPacketBytes);
+    w.WriteU8(static_cast<std::uint8_t>(MsgType::TacticalPingBroadcast));
+    w.WriteI8(PackActorIdI8(msg.senderId));
+    w.WriteU8(static_cast<std::uint8_t>(msg.senderTeam));
+    w.WriteU8(static_cast<std::uint8_t>(msg.kind));
+    w.WriteU16(PackCoordU16(msg.x));
+    w.WriteU16(PackCoordU16(msg.y));
+    w.WriteString(msg.senderName, 48);
+    return w.TakeBuffer();
+}
+
+bool DecodeTacticalPingBroadcast(const std::vector<std::uint8_t>& packet, TacticalPingBroadcast& out) {
+    ByteReader r(packet);
+    if (!BeginPacketDecode(packet, MsgType::TacticalPingBroadcast, r)) return false;
+    out.senderId = UnpackActorIdI8(r.ReadI8());
+    const std::uint8_t tm = r.ReadU8();
+    const std::uint8_t kindRaw = r.ReadU8();
+    out.x = UnpackCoordU16(r.ReadU16());
+    out.y = UnpackCoordU16(r.ReadU16());
+    out.senderName = r.ReadString(48);
+    if (!r.Ok() || !r.AtEnd() ||
+        tm > static_cast<std::uint8_t>(Team::CT) ||
+        kindRaw > static_cast<std::uint8_t>(TacticalPingKind::DefendRetake)) {
+        return false;
+    }
+    out.senderTeam = static_cast<Team>(tm);
+    out.kind = static_cast<TacticalPingKind>(kindRaw);
+    return true;
 }
 
 } // namespace PixelNet::Protocol

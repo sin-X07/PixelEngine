@@ -26,14 +26,21 @@ std::string ResolveMapRelPath(const std::string& mapId) {
 
 void Engine::StopMultiplayerSession() {
     netActive_ = false;
+    netInLobby_ = false;
     netIsHost_ = false;
     netPendingJoin_ = false;
     netDiagVisible_ = false;
+    chatInputOpen_ = false;
+    chatTeamOnly_ = false;
     buyMenuOpen_ = false;
     sidePopupOpen_ = false;
     sidePopupClosing_ = false;
     sideChoicePending_ = false;
     showScoreboard_ = false;
+    if (netLanAdvertiser_) {
+        netLanAdvertiser_->Stop();
+        netLanAdvertiser_.reset();
+    }
     if (cs2dGame) {
         cs2dGame->SetObjectiveAudioPaused(true, audioManager.get());
         cs2dGame->ClearNetworkRoundFx();
@@ -123,21 +130,40 @@ void Engine::EnterMultiplayerMatch(const std::string& mapId) {
 bool Engine::StartListenServer(int mapCatalogIdx, std::uint16_t port, Team team,
                                const std::string& playerName) {
     const int idx = (mapCatalogIdx >= 0 && mapCatalogIdx < kMapCatalogCount) ? mapCatalogIdx : 1;
-    return StartListenServerByMapId(kMapCatalog[idx].id, port, team, playerName);
+    return StartListenServerByMapId(kMapCatalog[idx].id, port, team, playerName, false,
+                                    "爆破房间", true, 10, 1, false);
+}
+
+bool Engine::StartListenLobby(const std::string& roomName, int mapCatalogIdx, std::uint16_t port,
+                              Team team, const std::string& playerName,
+                              bool botFill, int botCount, int botDifficulty, bool useLlmCoach) {
+    const int idx = (mapCatalogIdx >= 0 && mapCatalogIdx < kMapCatalogCount) ? mapCatalogIdx : 1;
+    return StartListenServerByMapId(
+        kMapCatalog[idx].id, port, team, playerName, true,
+        roomName.empty() ? "爆破房间" : roomName,
+        botFill, botCount, botDifficulty, useLlmCoach);
 }
 
 bool Engine::StartListenServerByMapId(const std::string& mapId, std::uint16_t port, Team team,
-                                      const std::string& playerName) {
+                                      const std::string& playerName,
+                                      bool startInLobby,
+                                      const std::string& roomName,
+                                      bool botFill, int botCount,
+                                      int botDifficulty, bool useLlmCoach) {
     StopMultiplayerSession();
     netStatusError_ = false;
-    netStatusText_ = "正在创建 Listen Server 房间...";
+    netStatusText_ = "正在创建联机房间...";
 
     ServerConfig cfg;
     cfg.mapArg = mapId.empty() ? "dust_2" : mapId;
+    cfg.roomName = roomName.empty() ? "爆破房间" : roomName;
     cfg.mode = MatchMode::BombDefusal;
     cfg.maxPlayers = 10;
-    cfg.botFill = true;
-    cfg.useLlmCoach = false;
+    cfg.botFill = botFill;
+    cfg.botCount = static_cast<std::uint8_t>(std::clamp(botCount, 0, 10));
+    cfg.botDifficulty = static_cast<std::uint8_t>(std::clamp(botDifficulty, 0, 3));
+    cfg.useLlmCoach = useLlmCoach;
+    cfg.startInLobby = startInLobby;
 
     netServer_ = std::make_unique<ServerSession>();
     if (!netServer_->Init(cfg)) {
@@ -164,6 +190,9 @@ bool Engine::StartListenServerByMapId(const std::string& mapId, std::uint16_t po
         return false;
     }
     netServer_->AttachTransport(netServerEnet_.get());
+
+    netLanAdvertiser_ = std::make_unique<PixelNet::LanBeaconAdvertiser>();
+    (void)netLanAdvertiser_->Start(PixelNet::kDefaultDiscoveryPort);
 
     netClient_ = std::make_unique<PixelNet::ClientSession>();
     const Team assignTeam = (team == Team::T || team == Team::CT) ? team : Team::CT;
@@ -192,11 +221,21 @@ bool Engine::StartListenServerByMapId(const std::string& mapId, std::uint16_t po
 
     netIsHost_ = true;
     (void)netClient_->ConsumePendingMapLoad();
-    EnterMultiplayerMatch(netServer_->MapId());
-    netClient_->ApplyToGame(*cs2dGame, audioManager.get(), nowSec, 0.0f);
-    std::cout << "[ListenServer] 房间已启动: map=" << netServer_->MapId()
-              << " udp_port=" << netServerEnet_->BoundPort()
-              << " host_actor=" << netClient_->AssignedActorId() << std::endl;
+    if (startInLobby) {
+        netInLobby_ = true;
+        netActive_ = false;
+        netStatusText_.clear();
+        netStatusError_ = false;
+        std::cout << "[ListenServer] 准备大厅已就绪: room=" << cfg.roomName
+                  << " map=" << netServer_->MapId()
+                  << " udp_port=" << netServerEnet_->BoundPort() << std::endl;
+    } else {
+        EnterMultiplayerMatch(netServer_->MapId());
+        netClient_->ApplyToGame(*cs2dGame, audioManager.get(), nowSec, 0.0f);
+        std::cout << "[ListenServer] 房间已启动: map=" << netServer_->MapId()
+                  << " udp_port=" << netServerEnet_->BoundPort()
+                  << " host_actor=" << netClient_->AssignedActorId() << std::endl;
+    }
     return true;
 }
 
@@ -227,16 +266,51 @@ bool Engine::JoinRemoteServer(const std::string& host, std::uint16_t port,
     return true;
 }
 
+void Engine::PollLanAdvertiser(double nowSec) {
+    if (!netIsHost_ || !netServer_ || !netServerEnet_ || !netLanAdvertiser_) return;
+    PixelNet::LanRoomInfo info;
+    info.roomName = netServer_->RoomName();
+    info.mapId = netServer_->MapId();
+    info.gamePort = netServerEnet_->BoundPort();
+    info.humanCount = static_cast<std::uint8_t>(std::min<std::size_t>(netServer_->HumanCount(), 16));
+    info.maxPlayers = static_cast<std::uint8_t>(std::min<std::size_t>(netServer_->Config().maxPlayers, 16));
+    info.botFill = netServer_->Config().botFill;
+    info.botCount = netServer_->Config().botCount;
+    info.botDifficulty = netServer_->Config().botDifficulty;
+    info.useLlmCoach = netServer_->Config().useLlmCoach;
+    info.inLobby = netServer_->InLobby();
+    netLanAdvertiser_->PollAndBroadcast(nowSec, info);
+}
+
+void Engine::RefreshLanRoomBrowser(double nowSec) {
+    if (!netLanBrowser_) {
+        netLanBrowser_ = std::make_unique<PixelNet::LanRoomBrowser>();
+        (void)netLanBrowser_->Start(PixelNet::kDefaultDiscoveryPort);
+    }
+    if (netLanBrowser_ && netLanBrowser_->IsRunning()) {
+        netLanBrowser_->SendProbe(nowSec);
+    }
+}
+
 void Engine::PollMultiplayerPending(double nowSec) {
     if (!netPendingJoin_ || !netClient_) return;
     netClient_->Poll(nowSec);
 
     if (netClient_->IsConnected()) {
         (void)netClient_->ConsumePendingMapLoad();
+        netPendingJoin_ = false;
+        if (netClient_->InLobby()) {
+            netInLobby_ = true;
+            netStatusText_.clear();
+            netStatusError_ = false;
+            std::cout << "[NetClient] 已进入准备大厅: map=" << netClient_->MapId()
+                      << " actor=" << netClient_->AssignedActorId() << std::endl;
+            return;
+        }
         const std::string mapId = netClient_->MapId().empty() ? netPendingMapId_ : netClient_->MapId();
         EnterMultiplayerMatch(mapId);
         netClient_->ApplyToGame(*cs2dGame, audioManager.get(), nowSec, 0.0f);
-        std::cout << "[NetClient] 已加入房间: map=" << mapId
+        std::cout << "[NetClient] 已中途加入对局: map=" << mapId
                   << " actor=" << netClient_->AssignedActorId() << std::endl;
         return;
     }
@@ -248,5 +322,44 @@ void Engine::PollMultiplayerPending(double nowSec) {
             : netClient_->ErrorMessage();
         netStatusError_ = true;
         StopMultiplayerSession();
+    }
+}
+
+void Engine::PollMultiplayerLobby(double nowSec, float dt) {
+    if (currentState == MAIN_MENU && !netActive_ && !netInLobby_) {
+        if (!netLanBrowser_) {
+            netLanBrowser_ = std::make_unique<PixelNet::LanRoomBrowser>();
+            (void)netLanBrowser_->Start(PixelNet::kDefaultDiscoveryPort);
+        }
+        if (netLanBrowser_ && netLanBrowser_->IsRunning()) {
+            netLanBrowser_->Poll(nowSec);
+        }
+    }
+
+    if (!netInLobby_ || !netClient_) return;
+    if (netIsHost_ && netServer_) {
+        netServer_->Tick(dt);
+        PollLanAdvertiser(nowSec);
+    }
+    netClient_->Poll(nowSec);
+
+    if (netClient_->State() == PixelNet::ClientConnState::Disconnected ||
+        netClient_->State() == PixelNet::ClientConnState::Rejected) {
+        netStatusText_ = netClient_->ErrorMessage().empty()
+            ? "已离开准备大厅"
+            : netClient_->ErrorMessage();
+        netStatusError_ = true;
+        StopMultiplayerSession();
+        return;
+    }
+
+    // 房主点击「开始对局」后，服务端将 inLobby 切换为 false，全员同步载图进场
+    if (!netClient_->InLobby()) {
+        netInLobby_ = false;
+        const std::string mapId = !netClient_->Roster().mapId.empty()
+            ? netClient_->Roster().mapId
+            : (netClient_->MapId().empty() ? netPendingMapId_ : netClient_->MapId());
+        EnterMultiplayerMatch(mapId);
+        netClient_->ApplyToGame(*cs2dGame, audioManager.get(), nowSec, 0.0f);
     }
 }

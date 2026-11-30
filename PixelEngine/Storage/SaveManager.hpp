@@ -1,4 +1,5 @@
 #pragma once
+#include "../Core/MenuChickenLimits.hpp"
 #include "../CS2D/AimLineStyle.hpp"
 #include "../CS2D/Tuning.hpp"
 #include "../CS2D/Weapons/WeaponDef.hpp"
@@ -53,12 +54,14 @@ struct GameSettings {
     int   radarHudSize          = Tuning::DefaultRadarHudSize;
     float radarMapZoom          = 1.0f;
 
-    // 主菜单 3D 自定义（索引 0=T, 1=CT, 2..4=三只小鸡）
-    int   menuColor[5]     = { 0, 0, 0, 0, 0 };
-    int   menuPose[5]      = { 0, 0, 0, 0, 0 };
+    // 主菜单 3D 自定义（索引 0=T, 1=CT, 2 起为小鸡）
+    int   menuColor[MenuChickenLimits::ObjectCount] = {};
+    int   menuPose[MenuChickenLimits::ObjectCount] = {};
     int   menuWeapon[2]    = { 0, 0 };
     int   menuScene = 1;
-    int   menuAccessory[5] = { 0, 0, 0, 0, 0 };
+    int   menuChickenCounts[3] = { MenuChickenLimits::DefaultCount, MenuChickenLimits::DefaultCount,
+                                   MenuChickenLimits::DefaultCount };
+    int   menuAccessory[MenuChickenLimits::ObjectCount] = {};
 
     // 赛前武器配装（T / CT 各 15 槽位）
     WeaponDB::MatchLoadouts loadouts = WeaponDB::DefaultMatchLoadouts();

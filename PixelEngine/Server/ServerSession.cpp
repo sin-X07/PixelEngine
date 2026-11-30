@@ -41,26 +41,30 @@ bool ServerSession::Init(const ServerConfig& config) {
     sim_.SetRngSeed(config_.rngSeed);
     sim_.SetScoreToWin(config_.scoreToWin);
     sim_.SetCoachLlmEnabled(config_.useLlmCoach);
+    sim_.SetBotDifficulty(std::clamp<int>(config_.botDifficulty, 0, 3));
 
     if (!sim_.LoadMapHeadless(resolvedMapPath_, true)) {
         std::cerr << "[PixelServer] 地图加载失败: " << resolvedMapPath_ << std::endl;
         return false;
     }
 
-    // 服务端没有预设本地人类客户端；初始全部槽位按 botFill 设为 BOT 或 Empty 等待接入。
-    auto& actors = sim_.GetActors();
-    for (auto& actor : actors) {
-        if (config_.botFill) {
+    // 服务端没有预设本地人类客户端；初始全部槽位按 botFill/botCount 设为 BOT 或 Empty 等待接入。
+    if (config_.startInLobby || !config_.botFill ||
+        config_.ctBotCount != 255 || config_.tBotCount != 255 ||
+        config_.botCount < static_cast<std::uint8_t>(std::min<std::size_t>(sim_.GetActors().size(), config_.maxPlayers))) {
+        ApplyLobbyBotAllocation();
+        if (!config_.startInLobby && sim_.GetMatchMode() == MatchMode::BombDefusal) {
+            sim_.AssignBombCarrier();
+        }
+    } else {
+        auto& actors = sim_.GetActors();
+        for (auto& actor : actors) {
             if (actor.IsHuman()) {
                 const Team keepTeam = actor.team;
                 sim_.SetActorController(actor.id, ControllerKind::Bot, 0,
                                         actor.team == Team::CT ? "哨兵" : "行者");
                 actor.team = keepTeam;
             }
-        } else {
-            sim_.SetActorController(actor.id, ControllerKind::Empty, 0, "");
-            actor.alive = false;
-            actor.health = 0;
         }
     }
 
@@ -71,6 +75,11 @@ bool ServerSession::Init(const ServerConfig& config) {
     }
 
     serverTick_ = 0;
+    serverClockSec_ = 0.0;
+    lastRosterSyncSec_ = 0.0;
+    inLobby_ = config_.startInLobby;
+    hostActorId_ = kInvalidActorId;
+    reconnectSlots_.clear();
     lagHistory_.Clear();
     lagHistory_.Record(serverTick_, sim_);
     teamVisibleGrace_[0].fill(0.0f);
@@ -109,6 +118,7 @@ void ServerSession::Shutdown() {
     }
     transports_.clear();
     peerToActor_.clear();
+    reconnectSlots_.clear();
     pendingInputs_.clear();
     pendingInputQueues_.clear();
     lagHistory_.Clear();
@@ -116,7 +126,11 @@ void ServerSession::Shutdown() {
     teamVisibleGrace_[1].fill(0.0f);
     sim_.SetLagCompensation({}, 0);
     initialized_ = false;
+    inLobby_ = false;
+    hostActorId_ = kInvalidActorId;
     serverTick_ = 0;
+    serverClockSec_ = 0.0;
+    lastRosterSyncSec_ = 0.0;
     lastTickUs_ = 0;
     smoothedTickUs_ = 0.0f;
 }
@@ -131,6 +145,16 @@ void ServerSession::AttachTransport(PixelNet::ITransport* transport) {
 void ServerSession::Tick(float dt) {
     if (!initialized_) return;
     const auto tickStart = std::chrono::steady_clock::now();
+    serverClockSec_ += std::max(0.0f, dt);
+
+    // 清理超时（>120s）的断线槽位保留记录
+    for (auto it = reconnectSlots_.begin(); it != reconnectSlots_.end();) {
+        if (serverClockSec_ >= it->second.expiresAtSec) {
+            it = reconnectSlots_.erase(it);
+        } else {
+            ++it;
+        }
+    }
 
     // 1. 收集并处理所有已挂载传输层的事件
     for (std::size_t ti = 0; ti < transports_.size(); ++ti) {
@@ -141,6 +165,27 @@ void ServerSession::Tick(float dt) {
         for (const auto& ev : events) {
             HandleNetEvent(ti, ev);
         }
+    }
+
+    // 大厅等待阶段：不推进局内战斗仿真，仅定时同步名单与 Ping 延迟
+    if (inLobby_) {
+        if (!peerToActor_.empty() && (serverClockSec_ - lastRosterSyncSec_) >= 1.0) {
+            SendRosterToAll();
+            lastRosterSyncSec_ = serverClockSec_;
+        }
+        for (auto* t : transports_) {
+            if (t && t->IsRunning()) {
+                t->Flush();
+            }
+        }
+        const auto tickEnd = std::chrono::steady_clock::now();
+        const auto elapsedUs = static_cast<std::uint32_t>(std::max<std::int64_t>(
+            0, std::chrono::duration_cast<std::chrono::microseconds>(tickEnd - tickStart).count()));
+        lastTickUs_ = elapsedUs;
+        smoothedTickUs_ = (smoothedTickUs_ <= 0.0f)
+            ? static_cast<float>(elapsedUs)
+            : (smoothedTickUs_ + (static_cast<float>(elapsedUs) - smoothedTickUs_) * 0.15f);
+        return;
     }
 
     // 2. 收集本帧已连接的真人输入（优先消费弱网丢失后补传的关键动作队列），并挂载延迟补偿历史 Tick
@@ -248,6 +293,12 @@ void ServerSession::Tick(float dt) {
         for (const auto& kv : peerToActor_) {
             SendSnapshotToClient(kv.second, baseSnap);
         }
+    }
+
+    // 6. 每 ~1.0s 同步一次 RosterUpdate 刷新所有玩家实时 Ping (ms)
+    if (!peerToActor_.empty() && (serverClockSec_ - lastRosterSyncSec_) >= 1.0) {
+        SendRosterToAll();
+        lastRosterSyncSec_ = serverClockSec_;
     }
 
     for (auto* t : transports_) {
@@ -363,7 +414,33 @@ void ServerSession::HandleClientHello(std::size_t transportIndex, PixelNet::Peer
     const std::string cleanName = hello.playerName.empty()
         ? ("Player#" + std::to_string(peerId))
         : hello.playerName;
-    const ActorId assignedId = AllocateActorSlotForHuman(hello.preferredTeam, cleanName);
+
+    // 优先检查 2 分钟断线重连槽位保留（恢复原 ActorId、经济与击杀/死亡战绩）
+    ActorId assignedId = kInvalidActorId;
+    if (auto rIt = reconnectSlots_.find(cleanName); rIt != reconnectSlots_.end()) {
+        const ReconnectSlot slot = rIt->second;
+        if (serverClockSec_ < slot.expiresAtSec) {
+            if (auto* existing = sim_.FindActor(slot.actorId);
+                existing && !existing->IsHuman()) {
+                if (sim_.SetActorController(slot.actorId, ControllerKind::Human, 0, cleanName)) {
+                    existing->team = slot.team;
+                    existing->spriteKey = (slot.team == Team::CT) ? 0 : 1;
+                    existing->money = slot.money;
+                    existing->kills = std::max(existing->kills, slot.kills);
+                    existing->deaths = std::max(existing->deaths, slot.deaths);
+                    if (!existing->alive && inLobby_) {
+                        sim_.SpawnPlayer(*existing);
+                    }
+                    assignedId = slot.actorId;
+                }
+            }
+        }
+        reconnectSlots_.erase(rIt);
+    }
+
+    if (assignedId == kInvalidActorId) {
+        assignedId = AllocateActorSlotForHuman(hello.preferredTeam, cleanName);
+    }
     if (assignedId == kInvalidActorId) {
         rejectClient(PixelNet::Protocol::RejectReason::ServerFull, "暂无可用角色槽位");
         return;
@@ -374,7 +451,16 @@ void ServerSession::HandleClientHello(std::size_t transportIndex, PixelNet::Peer
     client.actorId = assignedId;
     client.name = cleanName;
     client.lastAckInputSeq = 0;
+    if (hostActorId_ == kInvalidActorId) {
+        hostActorId_ = assignedId;
+        client.isHost = true;
+    }
     peerToActor_[key] = client;
+
+    // 大厅中玩家入房后立即按最新真人阵营重新平衡/适配 BOT，避免出现 CT 6 人 T 4 人
+    if (inLobby_) {
+        ApplyLobbyBotAllocation();
+    }
 
     PixelNet::Protocol::ServerWelcome welcome;
     welcome.protocolVersion = PixelNet::Protocol::kProtocolVersion;
@@ -394,14 +480,39 @@ void ServerSession::HandleClientHello(std::size_t transportIndex, PixelNet::Peer
     t->Flush();
 }
 
-void ServerSession::HandleDisconnect(PeerKey key) {
+void ServerSession::HandleDisconnect(PeerKey key, bool wasKicked) {
     auto it = peerToActor_.find(key);
     if (it == peerToActor_.end()) return;
-    const ActorId released = it->second.actorId;
+    const ConnectedClient departing = it->second;
+    const ActorId released = departing.actorId;
     peerToActor_.erase(it);
     pendingInputs_.erase(released);
     pendingInputQueues_.erase(released);
+
+    // 对局中非踢出断线：保留 2 分钟原槽位（经济/击杀/死亡），由 BOT 暂代或冻结等待重连
+    if (!wasKicked && !inLobby_ && !departing.name.empty()) {
+        if (const auto* actor = sim_.FindActor(released)) {
+            ReconnectSlot rs;
+            rs.actorId = released;
+            rs.team = actor->team;
+            rs.money = actor->money;
+            rs.kills = actor->kills;
+            rs.deaths = actor->deaths;
+            rs.expiresAtSec = serverClockSec_ + kReconnectHoldSeconds;
+            reconnectSlots_[departing.name] = rs;
+        }
+    }
+
     ReleaseActorSlot(released);
+
+    if (hostActorId_ == released) {
+        hostActorId_ = kInvalidActorId;
+        for (auto& kv : peerToActor_) {
+            hostActorId_ = kv.second.actorId;
+            kv.second.isHost = true;
+            break;
+        }
+    }
     SendRosterToAll();
 }
 
@@ -514,6 +625,13 @@ void ServerSession::HandleReliableAction(PeerKey key, const PixelNet::Protocol::
         case PixelNet::Protocol::ActionKind::ChooseTeam:
             if (action.team == Team::T || action.team == Team::CT) {
                 sim_.SetActorTeam(actorId, action.team);
+                if (auto* a = sim_.FindActor(actorId)) {
+                    a->spriteKey = (action.team == Team::CT) ? 0 : 1;
+                }
+                if (inLobby_) {
+                    it->second.ready = false;
+                    ApplyLobbyBotAllocation();
+                }
                 SendRosterToAll();
             }
             break;
@@ -532,16 +650,353 @@ void ServerSession::HandleReliableAction(PeerKey key, const PixelNet::Protocol::
             }
             break;
         }
-        case PixelNet::Protocol::ActionKind::ReadyToggle:
-        case PixelNet::Protocol::ActionKind::Chat:
-        case PixelNet::Protocol::ActionKind::TacticalPing:
+        case PixelNet::Protocol::ActionKind::ReadyToggle: {
+            if (inLobby_) {
+                it->second.ready = action.ready;
+                SendRosterToAll();
+            }
+            break;
+        }
+        case PixelNet::Protocol::ActionKind::LobbyConfig: {
+            if (inLobby_ && it->second.isHost) {
+                if (!action.text.empty()) {
+                    config_.roomName = action.text.substr(0, 48);
+                }
+                config_.ctBotCount = (action.ctBotCount == 255)
+                    ? static_cast<std::uint8_t>(255)
+                    : static_cast<std::uint8_t>(std::clamp<int>(action.ctBotCount, 0, 5));
+                config_.tBotCount = (action.tBotCount == 255)
+                    ? static_cast<std::uint8_t>(255)
+                    : static_cast<std::uint8_t>(std::clamp<int>(action.tBotCount, 0, 5));
+                if (config_.ctBotCount != 255 || config_.tBotCount != 255) {
+                    const int ctB = (config_.ctBotCount == 255) ? 0 : static_cast<int>(config_.ctBotCount);
+                    const int tB  = (config_.tBotCount  == 255) ? 0 : static_cast<int>(config_.tBotCount);
+                    config_.botCount = static_cast<std::uint8_t>(std::clamp(ctB + tB, 0, 10));
+                    config_.botFill = (config_.botCount > 0);
+                } else {
+                    config_.botFill = action.botFill;
+                    config_.botCount = static_cast<std::uint8_t>(std::clamp<int>(action.botCount, 0, 10));
+                }
+                config_.botDifficulty = static_cast<std::uint8_t>(std::clamp<int>(action.botDifficulty, 0, 3));
+                config_.useLlmCoach = action.useLlmCoach;
+                sim_.SetBotDifficulty(config_.botDifficulty);
+                sim_.SetCoachLlmEnabled(config_.useLlmCoach);
+                if (!action.mapId.empty() && action.mapId != sim_.GetMapId()) {
+                    ReloadMapInLobby(action.mapId);
+                }
+                ApplyLobbyBotAllocation();
+                SendRosterToAll();
+            }
+            break;
+        }
+        case PixelNet::Protocol::ActionKind::StartMatch: {
+            if (inLobby_ && it->second.isHost) {
+                StartMatchFromLobby();
+            }
+            break;
+        }
+        case PixelNet::Protocol::ActionKind::KickPlayer: {
+            if (it->second.isHost && action.targetActorId != kInvalidActorId &&
+                action.targetActorId != actorId) {
+                PeerKey victimKey{};
+                bool found = false;
+                for (const auto& kv : peerToActor_) {
+                    if (kv.second.actorId == action.targetActorId) {
+                        victimKey = kv.first;
+                        found = true;
+                        break;
+                    }
+                }
+                if (found) {
+                    if (victimKey.transportIndex < transports_.size() &&
+                        transports_[victimKey.transportIndex]) {
+                        transports_[victimKey.transportIndex]->Disconnect(
+                            victimKey.peerId, PixelNet::DisconnectReason::Kicked);
+                        transports_[victimKey.transportIndex]->Flush();
+                    }
+                    HandleDisconnect(victimKey, true);
+                }
+            }
+            break;
+        }
+        case PixelNet::Protocol::ActionKind::Chat: {
+            std::string trimmed = action.text;
+            while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t' || trimmed.front() == '\r' || trimmed.front() == '\n')) {
+                trimmed.erase(trimmed.begin());
+            }
+            while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t' || trimmed.back() == '\r' || trimmed.back() == '\n')) {
+                trimmed.pop_back();
+            }
+            if (trimmed.empty()) break;
+            if (trimmed.size() > 160) trimmed.resize(160);
+
+            auto& client = it->second;
+            while (!client.recentChatTimes.empty() &&
+                   (serverClockSec_ - client.recentChatTimes.front()) > 5.0) {
+                client.recentChatTimes.pop_front();
+            }
+            if ((serverClockSec_ - client.lastChatSec) < kChatMinIntervalSec ||
+                client.recentChatTimes.size() >= 4u) {
+                break; // 频控防刷屏
+            }
+            client.lastChatSec = serverClockSec_;
+            client.recentChatTimes.push_back(serverClockSec_);
+
+            const auto* sender = sim_.FindActor(actorId);
+            PixelNet::Protocol::ChatBroadcast msg;
+            msg.senderId = actorId;
+            msg.senderTeam = sender ? sender->team : Team::None;
+            msg.teamOnly = action.teamOnly;
+            msg.senderName = client.name;
+            msg.text = std::move(trimmed);
+            SendChatToClients(msg);
+            break;
+        }
+        case PixelNet::Protocol::ActionKind::TacticalPing: {
+            auto& client = it->second;
+            if ((serverClockSec_ - client.lastPingActionSec) < kPingMinIntervalSec) {
+                break; // 标点频控
+            }
+            const auto* sender = sim_.FindActor(actorId);
+            if (!sender || (sender->team != Team::T && sender->team != Team::CT)) break;
+            client.lastPingActionSec = serverClockSec_;
+
+            PixelNet::Protocol::TacticalPingBroadcast msg;
+            msg.senderId = actorId;
+            msg.senderTeam = sender->team;
+            msg.kind = static_cast<PixelNet::Protocol::TacticalPingKind>(
+                std::min<std::uint8_t>(action.pingKind,
+                                       static_cast<std::uint8_t>(PixelNet::Protocol::TacticalPingKind::DefendRetake)));
+            msg.x = std::clamp(action.pingX, 0.0f, 16000.0f);
+            msg.y = std::clamp(action.pingY, 0.0f, 16000.0f);
+            msg.senderName = client.name;
+            SendTacticalPingToTeam(msg);
+            break;
+        }
         default:
             break;
     }
 }
 
+void ServerSession::ApplyLobbyBotAllocation() {
+    auto& actors = sim_.GetActors();
+    auto isConnectedHuman = [&](ActorId id) {
+        for (const auto& kv : peerToActor_) {
+            if (kv.second.actorId == id) return true;
+        }
+        return false;
+    };
+
+    int humanT = 0, humanCT = 0;
+    for (const auto& a : actors) {
+        if (!isConnectedHuman(a.id)) continue;
+        if (a.team == Team::T) ++humanT;
+        else if (a.team == Team::CT) ++humanCT;
+    }
+
+    const int maxSlots = static_cast<int>(std::min<std::size_t>(actors.size(), config_.maxPlayers));
+    const int humanCount = humanT + humanCT;
+    const int freeSlots = std::max(0, maxSlots - humanCount);
+
+    int targetCtBots = 0;
+    int targetTBots = 0;
+    const bool explicitPerTeam = (config_.ctBotCount != 255 || config_.tBotCount != 255);
+    if (explicitPerTeam) {
+        const int maxPerSide = 5;
+        targetCtBots = std::clamp(
+            config_.ctBotCount == 255 ? 0 : static_cast<int>(config_.ctBotCount),
+            0, std::max(0, maxPerSide - humanCT));
+        targetTBots = std::clamp(
+            config_.tBotCount == 255 ? 0 : static_cast<int>(config_.tBotCount),
+            0, std::max(0, maxPerSide - humanT));
+        // 若总 BOT 数超出剩余槽位，按超出量裁剪
+        while (targetCtBots + targetTBots > freeSlots) {
+            if (targetCtBots >= targetTBots && targetCtBots > 0) --targetCtBots;
+            else if (targetTBots > 0) --targetTBots;
+            else break;
+        }
+    } else {
+        const int targetBots = config_.botFill
+            ? std::clamp(static_cast<int>(config_.botCount), 0, freeSlots)
+            : 0;
+        int curCT = humanCT;
+        int curT = humanT;
+        for (int i = 0; i < targetBots; ++i) {
+            if (curCT <= curT) {
+                ++targetCtBots;
+                ++curCT;
+            } else {
+                ++targetTBots;
+                ++curT;
+            }
+        }
+    }
+
+    int remCT = targetCtBots;
+    int remT = targetTBots;
+    for (auto& a : actors) {
+        if (isConnectedHuman(a.id)) continue;
+        if (remCT > 0 || remT > 0) {
+            // 优先保留该槽位原阵营以减少不必要的跨边移动；若原阵营已满则分配另一边
+            Team botTeam = Team::CT;
+            if (a.team == Team::CT && remCT > 0) {
+                botTeam = Team::CT;
+            } else if (a.team == Team::T && remT > 0) {
+                botTeam = Team::T;
+            } else if (remCT > 0) {
+                botTeam = Team::CT;
+            } else {
+                botTeam = Team::T;
+            }
+            if (botTeam == Team::CT) --remCT;
+            else --remT;
+
+            sim_.SetActorController(a.id, ControllerKind::Bot, 0,
+                                    botTeam == Team::CT ? "哨兵" : "行者");
+            a.team = botTeam;
+            if (a.id == sim_.GetLocalActorId()) sim_.SetPlayerTeam(botTeam);
+            a.spriteKey = (botTeam == Team::CT) ? 0 : 1;
+            // 务必把角色放回新阵营对应的出生点，避免 T/CT 出生点交叉混乱
+            sim_.SpawnPlayer(a);
+        } else {
+            sim_.SetActorController(a.id, ControllerKind::Empty, 0, "");
+            a.alive = false;
+            a.health = 0;
+        }
+    }
+}
+
+bool ServerSession::ReloadMapInLobby(const std::string& newMapId) {
+    const std::string newPath = ResolveMapPathFromArg(newMapId);
+    std::uint32_t newCrc = 0;
+    if (!PixelNet::Protocol::ComputeFileCrc32(newPath, newCrc)) {
+        return false;
+    }
+    struct SavedHuman {
+        ActorId id = kInvalidActorId;
+        Team team = Team::CT;
+        std::string name;
+    };
+    std::vector<SavedHuman> humans;
+    for (const auto& kv : peerToActor_) {
+        const auto* a = sim_.FindActor(kv.second.actorId);
+        humans.push_back({kv.second.actorId, a ? a->team : Team::CT, kv.second.name});
+    }
+
+    config_.mapArg = newMapId;
+    resolvedMapPath_ = newPath;
+    mapCrc32_ = newCrc;
+    if (!sim_.LoadMapHeadless(resolvedMapPath_, true)) {
+        return false;
+    }
+    for (auto& a : sim_.GetActors()) {
+        sim_.SetActorController(a.id, ControllerKind::Empty, 0, "");
+        a.alive = false;
+        a.health = 0;
+    }
+    for (const auto& h : humans) {
+        if (auto* a = sim_.FindActor(h.id)) {
+            sim_.SetActorController(a->id, ControllerKind::Human, 0, h.name);
+            a->team = h.team;
+            if (a->id == sim_.GetLocalActorId()) sim_.SetPlayerTeam(h.team);
+            a->spriteKey = (h.team == Team::CT) ? 0 : 1;
+            sim_.SpawnPlayer(*a);
+        }
+    }
+    return true;
+}
+
+void ServerSession::StartMatchFromLobby() {
+    if (!inLobby_) return;
+    ApplyLobbyBotAllocation();
+
+    // 权威校验：CT 与 T 双方均至少存在 1 名玩家或 BOT 才允许开局
+    int activeCT = 0;
+    int activeT  = 0;
+    for (const auto& a : sim_.GetActors()) {
+        if (!a.IsActive()) continue;
+        if (a.team == Team::CT) ++activeCT;
+        else if (a.team == Team::T) ++activeT;
+    }
+    if (activeCT < 1 || activeT < 1) {
+        SendRosterToAll();
+        return;
+    }
+
+    sim_.SetBotDifficulty(std::clamp<int>(config_.botDifficulty, 0, 3));
+    sim_.SetCoachLlmEnabled(config_.useLlmCoach);
+
+    for (auto& a : sim_.GetActors()) {
+        if (!a.IsActive()) continue;
+        a.kills = 0;
+        a.deaths = 0;
+        a.money = 800;
+        if (a.id == sim_.GetLocalActorId()) sim_.SetPlayerTeam(a.team);
+        sim_.SpawnPlayer(a);
+    }
+    if (sim_.GetMatchMode() == MatchMode::BombDefusal) {
+        sim_.AssignBombCarrier();
+    }
+    (void)sim_.DrainEvents();
+    inLobby_ = false;
+    serverTick_ = 0;
+    lagHistory_.Clear();
+    lagHistory_.Record(serverTick_, sim_);
+    teamVisibleGrace_[0].fill(0.0f);
+    teamVisibleGrace_[1].fill(0.0f);
+    UpdateTeamVisibilityGrace(0.0f, true);
+
+    SendRosterToAll();
+    const auto baseSnap = BuildBaseSnapshot();
+    for (const auto& kv : peerToActor_) {
+        SendSnapshotToClient(kv.second, baseSnap);
+    }
+    for (auto* t : transports_) {
+        if (t && t->IsRunning()) t->Flush();
+    }
+}
+
+void ServerSession::SendChatToClients(const PixelNet::Protocol::ChatBroadcast& msg) {
+    const auto packet = PixelNet::Protocol::EncodeChatBroadcast(msg);
+    for (const auto& kv : peerToActor_) {
+        if (msg.teamOnly) {
+            const auto* target = sim_.FindActor(kv.second.actorId);
+            if (!target || target->team != msg.senderTeam) continue;
+        }
+        const auto ti = kv.first.transportIndex;
+        if (ti < transports_.size() && transports_[ti] && transports_[ti]->IsRunning()) {
+            transports_[ti]->Send(kv.first.peerId, PixelNet::Channel::Reliable,
+                                  PixelNet::DeliveryMode::Reliable, packet);
+            transports_[ti]->Flush();
+        }
+    }
+}
+
+void ServerSession::SendTacticalPingToTeam(const PixelNet::Protocol::TacticalPingBroadcast& msg) {
+    const auto packet = PixelNet::Protocol::EncodeTacticalPingBroadcast(msg);
+    for (const auto& kv : peerToActor_) {
+        const auto* target = sim_.FindActor(kv.second.actorId);
+        if (!target || target->team != msg.senderTeam) continue;
+        const auto ti = kv.first.transportIndex;
+        if (ti < transports_.size() && transports_[ti] && transports_[ti]->IsRunning()) {
+            transports_[ti]->Send(kv.first.peerId, PixelNet::Channel::Reliable,
+                                  PixelNet::DeliveryMode::Reliable, packet);
+            transports_[ti]->Flush();
+        }
+    }
+}
+
 ActorId ServerSession::AllocateActorSlotForHuman(Team preferredTeam, const std::string& name) {
     auto& actors = sim_.GetActors();
+
+    auto isReservedSlot = [&](ActorId id) {
+        for (const auto& kv : reconnectSlots_) {
+            if (kv.second.actorId == id && serverClockSec_ < kv.second.expiresAtSec) {
+                return true;
+            }
+        }
+        return false;
+    };
 
     auto balanceTeam = [&]() -> Team {
         if (preferredTeam == Team::T || preferredTeam == Team::CT) return preferredTeam;
@@ -556,9 +1011,11 @@ ActorId ServerSession::AllocateActorSlotForHuman(Team preferredTeam, const std::
 
     const Team assignTeam = balanceTeam();
 
-    // 1. 优先分配空闲 (Empty) 槽位（botFill=false 时）
-    for (auto& a : actors) {
-        if (a.controller == ControllerKind::Empty) {
+    // 1. 优先分配空闲 (Empty) 槽位（跳过 2 分钟重连保留位）
+    for (bool skipReserved : {true, false}) {
+        for (auto& a : actors) {
+            if (a.controller != ControllerKind::Empty) continue;
+            if (skipReserved && isReservedSlot(a.id)) continue;
             if (sim_.SetActorController(a.id, ControllerKind::Human, 0, name)) {
                 a.team = assignTeam;
                 if (a.id == sim_.GetLocalActorId()) sim_.SetPlayerTeam(assignTeam);
@@ -569,27 +1026,30 @@ ActorId ServerSession::AllocateActorSlotForHuman(Team preferredTeam, const std::
         }
     }
 
-    // 2. 优先顶替同阵营 BOT
-    for (bool requireSameTeam : {true, false}) {
-        for (auto& a : actors) {
-            if (!a.IsBot()) continue;
-            if (requireSameTeam && a.team != assignTeam) continue;
-            const Team oldTeam = a.team;
-            const bool hadBomb = (sim_.GetBombCarrierId() == a.id);
-            if (sim_.SetActorController(a.id, ControllerKind::Human, 0, name)) {
-                a.team = assignTeam;
-                if (a.id == sim_.GetLocalActorId()) sim_.SetPlayerTeam(assignTeam);
-                a.spriteKey = (assignTeam == Team::CT) ? 0 : 1;
-                if (oldTeam != assignTeam || sim_.IsFrozen()) {
-                    sim_.SpawnPlayer(a);
-                    if (hadBomb && assignTeam != Team::T) {
-                        sim_.AssignBombCarrier();
+    // 2. 优先顶替同阵营非保留 BOT（Drop-in 中途加入）
+    for (bool skipReserved : {true, false}) {
+        for (bool requireSameTeam : {true, false}) {
+            for (auto& a : actors) {
+                if (!a.IsBot()) continue;
+                if (skipReserved && isReservedSlot(a.id)) continue;
+                if (requireSameTeam && a.team != assignTeam) continue;
+                const Team oldTeam = a.team;
+                const bool hadBomb = (sim_.GetBombCarrierId() == a.id);
+                if (sim_.SetActorController(a.id, ControllerKind::Human, 0, name)) {
+                    a.team = assignTeam;
+                    if (a.id == sim_.GetLocalActorId()) sim_.SetPlayerTeam(assignTeam);
+                    a.spriteKey = (assignTeam == Team::CT) ? 0 : 1;
+                    if (oldTeam != assignTeam || sim_.IsFrozen()) {
+                        sim_.SpawnPlayer(a);
+                        if (hadBomb && assignTeam != Team::T) {
+                            sim_.AssignBombCarrier();
+                        }
                     }
+                    if (sim_.GetBombCarrierId() == a.id && assignTeam == Team::T && !sim_.IsBombPlanted()) {
+                        a.weapons[4] = WeaponId::C4;
+                    }
+                    return a.id;
                 }
-                if (sim_.GetBombCarrierId() == a.id && assignTeam == Team::T && !sim_.IsBombPlanted()) {
-                    a.weapons[4] = WeaponId::C4;
-                }
-                return a.id;
             }
         }
     }
@@ -615,9 +1075,40 @@ void ServerSession::ReleaseActorSlot(ActorId actorId) {
 
 void ServerSession::SendRosterToAll() {
     PixelNet::Protocol::RosterUpdate roster;
+    roster.inLobby = inLobby_;
+    roster.hostActorId = hostActorId_;
+    roster.roomName = config_.roomName;
+    roster.mapId = sim_.GetMapId();
+    roster.botFill = config_.botFill;
+    roster.botCount = config_.botCount;
+    roster.botDifficulty = config_.botDifficulty;
+    roster.useLlmCoach = config_.useLlmCoach;
+
+    std::uint8_t actualCtBots = 0;
+    std::uint8_t actualTBots = 0;
     for (const auto& a : sim_.GetActors()) {
-        roster.entries.push_back({a.id, a.controller, a.team, a.name});
+        if (a.controller == ControllerKind::Bot) {
+            if (a.team == Team::CT) ++actualCtBots;
+            else if (a.team == Team::T) ++actualTBots;
+        }
+        PixelNet::Protocol::RosterEntry entry;
+        entry.id = a.id;
+        entry.controller = a.controller;
+        entry.team = a.team;
+        entry.name = a.name;
+        for (const auto& kv : peerToActor_) {
+            if (kv.second.actorId == a.id) {
+                entry.ready = kv.second.ready;
+                entry.isHost = kv.second.isHost;
+                entry.pingMs = static_cast<std::uint16_t>(
+                    std::clamp<long>(std::lround(kv.second.rttMs), 0l, 999l));
+                break;
+            }
+        }
+        roster.entries.push_back(std::move(entry));
     }
+    roster.ctBotCount = actualCtBots;
+    roster.tBotCount = actualTBots;
     const auto packet = PixelNet::Protocol::EncodeRosterUpdate(roster);
     for (auto* t : transports_) {
         if (t && t->IsRunning()) {

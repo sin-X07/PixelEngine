@@ -556,6 +556,13 @@ void CS2DSimulation::CheckWinConditions() {
             }
             break;
 
+        case MatchMode::Practice:
+            if (round_.IsTimeUp()) {
+                decided = true;
+                winner = LocalActor().team;
+            }
+            break;
+
         case MatchMode::TeamElimination:
         default:
             if (aliveT == 0 || aliveCT == 0) {

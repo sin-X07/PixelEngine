@@ -255,8 +255,19 @@ void CS2DSimulation::ResetToNewMatch() {
     coachCT_ = {};
     coachT_.gen = coachGenT;
     coachCT_.gen = coachGenCT;
-    teams_.SetScoreToWin(TeamManager::kScoreToWin);
-    round_.Reset(RoundConfig{});
+    teams_.SetScoreToWin(mode_ == MatchMode::Practice ? 1 : TeamManager::kScoreToWin);
+    if (mode_ == MatchMode::Practice) {
+        RoundConfig prc{};
+        prc.freezeTime = 0.0f;
+        prc.buyTime    = 0.0f;
+        prc.roundTime  = 1800.0f; // 30 分钟
+        prc.endTime    = 2.0f;
+        round_.Reset(prc);
+        round_.Update(0.01f); // Freeze -> Buy
+        round_.Update(0.01f); // Buy -> Live（立即开始 30:00 倒计时）
+    } else {
+        round_.Reset(RoundConfig{});
+    }
     economy_.Reset();
     prevPhase_ = round_.Phase();
 
@@ -271,22 +282,24 @@ void CS2DSimulation::ResetToNewMatch() {
     local.kills = 0;
     local.teamKills = 0;
     local.deaths = 0;
-    local.money = economy_.StartMoney();
+    local.money = (mode_ == MatchMode::Practice) ? 16000 : economy_.StartMoney();
     EnsureBotAi();
     ResetFootstepStride();
     SpawnPlayer(local);
 
     nextBotNameIndex_ = 0;
-    const Team mySide    = LocalActor().team;
-    const Team enemySide = TeamManager::Opponent(mySide);
-    actors_.reserve(static_cast<size_t>(TOTAL_BOTS + 1));
-    for (int i = 0; i < TOTAL_BOTS; ++i) {
-        const Team t = (i < TEAM_SIZE) ? enemySide : mySide;
-        Player bot;
-        bot.id = static_cast<ActorId>(actors_.size());
-        bot.controller = ControllerKind::Bot;
-        SpawnBOT(bot, t);
-        actors_.push_back(std::move(bot));
+    if (mode_ != MatchMode::Practice) {
+        const Team mySide    = LocalActor().team;
+        const Team enemySide = TeamManager::Opponent(mySide);
+        actors_.reserve(static_cast<size_t>(TOTAL_BOTS + 1));
+        for (int i = 0; i < TOTAL_BOTS; ++i) {
+            const Team t = (i < TEAM_SIZE) ? enemySide : mySide;
+            Player bot;
+            bot.id = static_cast<ActorId>(actors_.size());
+            bot.controller = ControllerKind::Bot;
+            SpawnBOT(bot, t);
+            actors_.push_back(std::move(bot));
+        }
     }
     EnsureBotAi();
     for (size_t i = 0; i < actors_.size(); ++i) {
@@ -332,6 +345,7 @@ void CS2DSimulation::Reset() {
 bool CS2DSimulation::IsActorInBuyZone(ActorId actorId) const {
     const Player* actor = FindActor(actorId);
     if (!actor || !world_) return false;
+    if (mode_ == MatchMode::Practice) return true;
     const auto& zones = world_->GetBuyZones();
     if (zones.empty()) return true;
 
@@ -352,6 +366,7 @@ bool CS2DSimulation::IsActorInBuyZone(ActorId actorId) const {
 }
 
 bool CS2DSimulation::IsBuyWindowOpen() const {
+    if (mode_ == MatchMode::Practice) return !teams_.MatchOver();
     if (mode_ == MatchMode::DeathMatch) return true;
     if (teams_.MatchOver()) return false;
     return round_.Elapsed() <= Tuning::BuyWindowSeconds;
@@ -441,7 +456,8 @@ Presentation::BuyCode CS2DSimulation::EvaluatePurchaseFor(
         if (def.slot == WeaponSlotKind::Grenade) {
             const int index = WeaponDB::GrenadeIndex(request.weapon);
             const int limit = WeaponDB::GrenadeLimit(request.weapon);
-            if (actor.grenadePurchases[index] >= limit || actor.CountGrenade(request.weapon) >= limit)
+            const bool overPurchaseLimit = (mode_ != MatchMode::Practice) && (actor.grenadePurchases[index] >= limit);
+            if (overPurchaseLimit || actor.CountGrenade(request.weapon) >= limit)
                 return BuyCode::ItemLimitReached;
             if (actor.grenadeCount >= Player::MAX_GRENADES) return BuyCode::InventoryFull;
         }
@@ -465,6 +481,9 @@ Presentation::BuyResult CS2DSimulation::ExecutePurchaseFor(
     }
     Player& actor = *actorPtr;
     result.code = EvaluatePurchaseFor(actorId, request, dropForTeam);
+    if (mode_ == MatchMode::Practice) {
+        actor.money = 16000;
+    }
     result.moneyAfter = actor.money;
     result.quantityAfter = PurchaseQuantityOf(actor, request);
 
@@ -585,6 +604,9 @@ Presentation::BuyResult CS2DSimulation::ExecutePurchaseFor(
         }
     }
 
+    if (mode_ == MatchMode::Practice) {
+        actor.money = 16000;
+    }
     result.moneyAfter = actor.money;
     result.quantityAfter = PurchaseQuantityOf(actor, request);
 

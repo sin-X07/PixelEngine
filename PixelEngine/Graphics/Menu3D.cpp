@@ -716,8 +716,8 @@ constexpr float kMainLookY = 0.95f;
 constexpr float kFocusCamY = 2.00f;
 constexpr float kFocusCamZ = 8.6f;
 constexpr float kFocusLookY = 1.90f;
-constexpr float kChickenMinZ = -2.0f;
-constexpr float kChickenMaxZ = 5.5f;
+constexpr float kChickenMinZ = -2.25f;
+constexpr float kChickenMaxZ = 5.8f;
 
 // ============================================================================
 // 主菜单自定义：调色板 / 姿势 / 武器 / 配件选项
@@ -746,7 +746,7 @@ const char* kCharPoseNames[]  = { "待机", "下蹲", "叉腰", "抱拳" };
 // kCharPoseAnims（Idle/Crouch/HandsOnHips/FistPalm）已随 T/CT 移除，2026-11-25
 constexpr int kCharPoseCount = 4;
 
-const char* kChickenPoseNames[] = { "散步", "待机", "张望", "休息" };
+const char* kChickenPoseNames[] = { "散步", "拍翅", "张望", "休息" };
 const char* kChickenPoseAnims[] = { "Menu_Walk", "Menu_Idle", "Menu_Look", "Menu_Rest" };
 constexpr int kChickenPoseCount = 4;
 
@@ -832,22 +832,6 @@ void DrawChicken(float x, float z, float phase) {
     DrawCube(x, y + 0.02f, z + 0.22f, 0.10f, 0.18f, 0.08f, 0.75f, 0.58f, 0.22f);
 }
 
-void DrawShadow(float x, float z, float rx, float rz, float alpha) {
-    glDisable(GL_LIGHTING);
-    glDepthMask(GL_FALSE);   // 影子不写深度，避免把脚底裁掉
-    glColor4f(0.0f, 0.0f, 0.0f, alpha);
-    glBegin(GL_TRIANGLE_FAN);
-    glVertex3f(x, 0.010f, z);
-    constexpr int kSegments = 24;
-    for (int i = 0; i <= kSegments; ++i) {
-        const float a = 2.0f * kPi * static_cast<float>(i) / kSegments;
-        glVertex3f(x + std::cos(a) * rx, 0.010f, z + std::sin(a) * rz);
-    }
-    glEnd();
-    glDepthMask(GL_TRUE);
-    glEnable(GL_LIGHTING);
-}
-
 void ApplyLookAt(const float eye[3], const float target[3], const float up[3]) {
     float fx = target[0] - eye[0];
     float fy = target[1] - eye[1];
@@ -899,17 +883,35 @@ void ApplyMainCamera(float timeSec, float outEye[3] = nullptr, float outTarget[3
     ApplyLookAt(eye, target, up);
 }
 
-void ApplyFocusCamera(float progress, float outEye[3] = nullptr, float outTarget[3] = nullptr) {
+void ApplyFocusCamera(float progress, float outEye[3] = nullptr, float outTarget[3] = nullptr,
+                      bool hasSubject = false, float subjectX = 0.0f, float subjectZ = 0.0f,
+                      float subjectHeight = 1.0f) {
     const float p = std::clamp(progress, 0.0f, 1.0f);
+    float endEyeX = 0.0f;
+    float endEyeY = kFocusCamY;
+    float endEyeZ = kFocusCamZ;
+    float endTargetX = 0.0f;
+    float endTargetY = kFocusLookY;
+    float endTargetZ = 0.0f;
+    if (hasSubject) {
+        const float h = std::max(0.35f, subjectHeight);
+        // 镜头平滑移至原地小鸡正前方偏右，使小鸡自然落在画面左侧黄金构图位，右侧完整留给定制轮盘
+        endTargetX = subjectX + h * 0.82f;
+        endTargetY = h * 0.52f;
+        endTargetZ = subjectZ;
+        endEyeX    = subjectX + h * 0.82f;
+        endEyeY    = h * 0.64f + 0.14f;
+        endEyeZ    = subjectZ + std::max(1.85f, h * 2.85f);
+    }
     const float eye[3] = {
-        0.0f,
-        kMainCamY + (kFocusCamY - kMainCamY) * p,
-        kMainCamZ + (kFocusCamZ - kMainCamZ) * p
+        endEyeX * p,
+        kMainCamY + (endEyeY - kMainCamY) * p,
+        kMainCamZ + (endEyeZ - kMainCamZ) * p
     };
     const float target[3] = {
-        0.0f,
-        kMainLookY + (kFocusLookY - kMainLookY) * p,
-        0.0f
+        endTargetX * p,
+        kMainLookY + (endTargetY - kMainLookY) * p,
+        endTargetZ * p
     };
     if (outEye) std::memcpy(outEye, eye, sizeof(eye));
     if (outTarget) std::memcpy(outTarget, target, sizeof(target));
@@ -1421,28 +1423,7 @@ bool Menu3D::LoadModels() {
     // T/CT 角色已移除（2026-11-25）：主菜单不再加载 t.glb / ct.glb，
     // 两个模型文件留在磁盘上，需要时可随时恢复加载。
     chickens_.clear();
-    for (int i = 0; i < 3; ++i) {
-        auto chicken = std::make_unique<Menu3DModel>();
-        if (!chicken->Load("assets/models/menu/chicken.glb", "Menu_Walk")) {
-            std::cerr << "[Menu3D] 小鸡模型加载失败: " << chicken->LastError() << std::endl;
-            chickens_.clear();
-            break;
-        }
-        // Every selectable persistent clip must exist in the exported model.
-        for (int p = 0; p < kChickenPoseCount; ++p) {
-            if (!chicken->PlayAnimation(kChickenPoseAnims[p])) {
-                std::cerr << "[Menu3D] 小鸡动画缺失: '" << kChickenPoseAnims[p]
-                          << "'" << std::endl;
-            }
-        }
-        if (!chicken->PlayAnimation("Menu_Walk")) {
-            std::cerr << "[Menu3D] 小鸡基础动画不可用，当前动画="
-                      << chicken->AnimationName() << std::endl;
-        }
-        // 错开三只鸡的动画相位
-        chicken->Update(0.37f * static_cast<float>(i));
-        chickens_.push_back(std::move(chicken));
-    }
+    LoadChickens(chickenCount_);
     if (!chickens_.empty()) {
         std::cout << "[Menu3D] 小鸡已就绪: " << chickens_.size()
                   << " 只, 动画=" << chickens_[0]->AnimationName()
@@ -1465,20 +1446,52 @@ bool Menu3D::LoadModels() {
         focusWeapons_.push_back(std::move(weapon));
     }
 
-    ApplyAllCustomization();
-
     std::cout << "[Menu3D] glTF 角色已加载: 小鸡=" << chickens_.size() << std::endl;
     InitChickenState();
     return !chickens_.empty();
 }
 
+void Menu3D::LoadChickens(int count) {
+    for (int i = static_cast<int>(chickens_.size()); i < count; ++i) {
+        auto chicken = std::make_unique<Menu3DModel>();
+        if (!chicken->Load("assets/models/menu/chicken.glb", "Menu_Walk")) {
+            std::cerr << "[Menu3D] 小鸡模型加载失败: " << chicken->LastError() << std::endl;
+            break;
+        }
+        // Every selectable persistent clip must exist in the exported model.
+        for (int p = 0; i == 0 && p < kChickenPoseCount; ++p) {
+            if (!chicken->PlayAnimation(kChickenPoseAnims[p])) {
+                std::cerr << "[Menu3D] 小鸡动画缺失: '" << kChickenPoseAnims[p]
+                          << "'" << std::endl;
+            }
+        }
+        if (!chicken->PlayAnimation("Menu_Walk")) {
+            std::cerr << "[Menu3D] 小鸡基础动画不可用，当前动画="
+                      << chicken->AnimationName() << std::endl;
+        }
+        chickens_.push_back(std::move(chicken));
+        ApplyCustomizationColor(i + 2);
+        ApplyCustomizationAccessory(i + 2);
+        ApplyCustomizationPose(i + 2);
+        chickens_.back()->Update(0.37f * static_cast<float>(i));
+    }
+}
+
 void Menu3D::InitChickenState() {
     const float xs[3] = { -2.35f, 0.0f, 2.25f };
     const float zs[3] = { 3.2f, 5.4f, 3.0f };
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < MenuChickenLimits::MaxCount; ++i) {
         ChickenState& s = chickenState_[i];
-        s.x = xs[i];
-        s.z = zs[i];
+        if (i < MenuChickenLimits::DefaultCount) {
+            s.x = xs[i];
+            s.z = zs[i];
+        } else {
+            const int slot = i - MenuChickenLimits::DefaultCount;
+            constexpr int columns = 8;
+            s.z = -2.1f + 1.32f * (slot / columns);
+            const float column = (slot % columns + .5f) / columns;
+            s.x = (2.0f * column - 1.0f) * ChickenHalfWidth(i, s.z);
+        }
         s.yaw = 0.0f;
         s.targetYaw = 0.0f;
         // 透视补偿：世界速度按距离缩放，屏幕上三只鸡的行走速度接近；
@@ -1488,7 +1501,7 @@ void Menu3D::InitChickenState() {
         s.speed = kChickenBaseSpeed * (dist / 6.0f) * variance;
         s.movementSpeed = s.speed;
     }
-    for (int i = 0; i < 3; ++i) PickChickenTarget(i);
+    for (int i = 0; i < ActiveChickenCount(); ++i) PickChickenTarget(i);
 }
 
 float Menu3D::ChickenWorldScale(const ChickenState& s) const {
@@ -1516,7 +1529,7 @@ std::vector<Menu3D::GroundObstacle> Menu3D::ChickenObstacles(int index) const {
     std::vector<GroundObstacle> obstacles;
     // Keep room for every menu loadout as well as the currently visible meshes.
     // T/CT 的站位障碍已随角色移除（2026-11-25），小鸡可跑满整个舞台。
-    for (int other = 0; other < static_cast<int>(chickens_.size()) && other < 3; ++other) {
+    for (int other = 0; other < ActiveChickenCount(); ++other) {
         if (other == index) continue;
         const auto& state = chickenState_[other];
         obstacles.push_back({state.x, state.z, ChickenRadius(other, state.z), other});
@@ -1524,11 +1537,18 @@ std::vector<Menu3D::GroundObstacle> Menu3D::ChickenObstacles(int index) const {
     return obstacles;
 }
 
+float Menu3D::ChickenHalfWidth(int index, float z) const {
+    // The courtyard ends at the scenery. The presentation aspect accounts for the final crop.
+    const float radius = ChickenRadius(index, z);
+    const float visible = std::tan(28.0f * kPi / 180.0f) * presentationAspect_ * (kMainCamZ - z);
+    const float courtyard = displayedScene_ == 1 ? 5.9f : 6.2f;
+    return std::max(0.0f, std::min(courtyard, visible - .12f) - radius);
+}
+
 bool Menu3D::ChickenPathClear(int index, float fromX, float fromZ, float toX, float toZ) const {
     const float radius = std::max(ChickenRadius(index, fromZ), ChickenRadius(index, toZ));
-    const float aspect = static_cast<float>(width_) / static_cast<float>(height_);
-    const float halfWidth = std::min(5.5f, std::tan(28.0f * kPi / 180.0f) * aspect * (kMainCamZ - toZ));
-    if (toZ < kChickenMinZ || toZ > kChickenMaxZ || std::abs(toX) > halfWidth - radius - .12f) return false;
+    if (toZ < kChickenMinZ || toZ > kChickenMaxZ || std::abs(toX) > ChickenHalfWidth(index, toZ))
+        return false;
     const float dx = toX - fromX, dz = toZ - fromZ;
     const float squared = dx * dx + dz * dz;
     for (const auto& obstacle : ChickenObstacles(index)) {
@@ -1544,7 +1564,7 @@ bool Menu3D::ChickenPathClear(int index, float fromX, float fromZ, float toX, fl
 
 void Menu3D::SeparateChickens() {
     for (int pass = 0; pass < 8; ++pass) {
-        for (int index = 0; index < static_cast<int>(chickens_.size()) && index < 3; ++index) {
+        for (int index = 0; index < ActiveChickenCount(); ++index) {
             auto& state = chickenState_[index];
             for (const auto& obstacle : ChickenObstacles(index)) {
                 if (custom_.pose[index + 2] != 0 && obstacle.chickenIndex >= 0 &&
@@ -1559,7 +1579,9 @@ void Menu3D::SeparateChickens() {
                     distance = 1.0f;
                 }
                 state.x = obstacle.x + dx / distance * clearance;
-                state.z = obstacle.z + dz / distance * clearance;
+                state.z = std::clamp(obstacle.z + dz / distance * clearance, kChickenMinZ, kChickenMaxZ);
+                const float width = ChickenHalfWidth(index, state.z);
+                state.x = std::clamp(state.x, -width, width);
             }
         }
     }
@@ -1575,24 +1597,28 @@ void Menu3D::PickChickenTarget(int index) {
     s.targetZ = s.z;
     for (int attempt = 0; attempt < 32; ++attempt) {
         const float z = kChickenMinZ + (kChickenMaxZ - kChickenMinZ) * dist01(chickenRng_);
-        const float aspect = static_cast<float>(width_) / static_cast<float>(height_);
-        const float width = std::max(0.0f, std::min(5.5f,
-            std::tan(28.0f * kPi / 180.0f) * aspect * (kMainCamZ - z)) - ChickenRadius(index, z) - .12f);
+        const float width = ChickenHalfWidth(index, z);
         const float x = -width + 2.0f * width * dist01(chickenRng_);
         if (!ChickenPathClear(index, x, z, x, z)) continue;
         s.targetX = x;
         s.targetZ = z;
         break;
     }
-    s.repathTimer = 1.2f + 2.8f * dist01(chickenRng_);
+    s.repathTimer = 5.0f + 9.0f * dist01(chickenRng_);
 }
 
 void Menu3D::UpdateChickens(float dt) {
     if (dt <= 0) return;
-    SeparateChickens();
-    for (int i = 0; i < static_cast<int>(chickens_.size()) && i < 3; ++i) {
+    for (int i = 0; i < ActiveChickenCount(); ++i) {
+        auto& state = chickenState_[i];
+        const float width = ChickenHalfWidth(i, state.z);
+        state.x = std::clamp(state.x, -width, width);
+    }
+    if (focusedObject_ < 2) SeparateChickens();
+    for (int i = 0; i < ActiveChickenCount(); ++i) {
         ChickenState& s = chickenState_[i];
         s.movementSpeed = 0;
+        if (focusedObject_ == i + 2) continue;
         if (custom_.pose[i + 2] != 0) continue;
         s.repathTimer -= dt;
         if (s.repathTimer <= 0.0f) PickChickenTarget(i);
@@ -1655,7 +1681,7 @@ float Menu3D::ActorStageX(int actor) const {
 void Menu3D::DrawChickens(bool depthOnly) {
     const bool focus = focusedObject_ >= 2;
     const float t = focus ? focusProgress_ * focusProgress_ * (3.f - 2.f * focusProgress_) : 0.f;
-    for (int i = 0; i < static_cast<int>(chickens_.size()); ++i) {
+    for (int i = 0; i < ActiveChickenCount(); ++i) {
         const auto& state = chickenState_[i];
         const bool selected = focus && focusedObject_ == i + 2;
         const float opacity = selected ? 1.f : 1.f - t;
@@ -1664,9 +1690,11 @@ void Menu3D::DrawChickens(bool depthOnly) {
         float x = state.x, z = state.z, yaw = state.yaw;
         float scale = ChickenWorldScale(state);
         if (selected) {
-            FocusCurrentPosition(x, z);
-            scale += (2.3f - scale) * t;
-            yaw = 0;
+            // 不移动也不强行放大被选中的小鸡，保持原地不动，仅由镜头拉近聚焦
+            float deltaYaw = -yaw;
+            while (deltaYaw > 180.0f) deltaYaw -= 360.0f;
+            while (deltaYaw < -180.0f) deltaYaw += 360.0f;
+            yaw += deltaYaw * t;
         }
         const auto& model = *chickens_[i];
         if (!depthOnly && (selected || (!focus && hoveredObject_ == i + 2))) {
@@ -1701,7 +1729,7 @@ void Menu3D::ObjectWorldPosition(int index, float& x, float& y, float& z) const 
     x = 0.0f; y = 1.2f; z = 0.0f;
     if (index == 0) { x = ActorStageX(0); }
     else if (index == 1) { x = ActorStageX(1); }
-    else if (index >= 2 && index < 5 && index - 2 < static_cast<int>(chickenState_.size())) {
+    else if (index >= 2 && index < 2 + ActiveChickenCount()) {
         const ChickenState& s = chickenState_[index - 2];
         x = s.x; y = 0.7f; z = s.z;
     }
@@ -1718,8 +1746,8 @@ void Menu3D::FocusCurrentPosition(float& x, float& z) const {
         z = 0.0f;
     } else if (focusedObject_ >= 2 && focusedObject_ - 2 < static_cast<int>(chickenState_.size())) {
         const ChickenState& s = chickenState_[focusedObject_ - 2];
-        x = s.x + (focusTargetX_ - s.x) * t;
-        z = s.z + (focusTargetZ_ - s.z) * t;
+        x = s.x;
+        z = s.z;
     } else {
         x = focusTargetX_;
         z = focusTargetZ_;
@@ -1739,7 +1767,7 @@ void Menu3D::SetOverlayMouse(float u, float v, bool active) {
 }
 
 void Menu3D::SetFocusedObject(int index) {
-    if (index < -1 || index >= kObjectCount) index = -1;
+    if (index < -1 || index >= 2 + ActiveChickenCount()) index = -1;
     if (index >= 0 && index < 2) index = -1;  // T/CT 已移除，不可聚焦
     if (focusedObject_ == index) return;
     focusedObject_ = index;
@@ -1917,8 +1945,7 @@ void Menu3D::UpdateObjectScreenPositions() {
         return true;
     };
 
-    for (int i = 0; i < kObjectCount; ++i) {
-        if (i < 2) continue;  // T/CT 已移除（2026-11-25），0/1 号槽位不再投影
+    for (int i = 2; i < 2 + ActiveChickenCount(); ++i) {
         float x, y, z;
         ObjectWorldPosition(i, x, y, z);
         const float bottomY = 0.0f;
@@ -1942,10 +1969,10 @@ void Menu3D::UpdateObjectScreenPositions() {
 }
 
 int Menu3D::HitTestNormalized(float u, float v) const {
-    // T/CT 已移除（2026-11-25），只有 2/3/4 号小鸡可命中。
+    // T/CT 已移除（2026-11-25），仅检测当前场景显示的小鸡。
     int bestChicken = -1;
     float bestChickenD = 1e9f;
-    for (int i = 2; i < kObjectCount; ++i) {
+    for (int i = 2; i < 2 + ActiveChickenCount(); ++i) {
         const float rx = std::max(screenRU_[i], 0.005f);
         const float ry = std::max(screenRV_[i], 0.005f);
         const float dx = (u - screenU_[i]) / rx;
@@ -1998,13 +2025,8 @@ void Menu3D::UpdateSpotlight(float dt) {
                              : (targetIndex < 2) ? 1.05f : 0.34f;
     float targetY = 0.05f;
     if (!overlaySpotlightActive_ && targetIndex >= 2 && targetIndex < kObjectCount) {
-        // Aim through the body at its displayed scale, including the focus enlargement.
-        // A fixed world height sends the beam over the smaller, nearby chickens.
-        float scale = ChickenWorldScale(chickenState_[targetIndex - 2]);
-        if (focusedObject_ == targetIndex) {
-            const float t = focusProgress_ * focusProgress_ * (3.f - 2.f * focusProgress_);
-            scale += (2.3f - scale) * t;
-        }
+        // 小鸡原地不动，光束始终按小鸡当前世界缩放高度瞄准
+        const float scale = ChickenWorldScale(chickenState_[targetIndex - 2]);
         targetY = 0.55f * kChickenModelHeight * scale;
     }
     // 光柱落点半径逐帧插值，恢复 T/CT 大圈与小鸡小圈之间的平滑过渡。
@@ -2372,6 +2394,17 @@ void Menu3D::DrawWeaponProp(float x, float y, float z) {
         DrawCube(x - 0.30f, y, z, 0.16f, 0.10f, 0.08f, 0.20f, 0.16f, 0.10f);
     }
     glEnable(GL_LIGHTING);
+}
+
+void Menu3D::SetChickenCount(int count) {
+    const int previous = ActiveChickenCount();
+    chickenCount_ = std::clamp(count, 0, MenuChickenLimits::MaxCount);
+    if (previous != ActiveChickenCount() || chickenCount_ > static_cast<int>(chickens_.size())) {
+        LoadChickens(chickenCount_);
+        for (int i = previous; i < ActiveChickenCount(); ++i) PickChickenTarget(i);
+    }
+    SetHoveredObject(hoveredObject_);
+    SetFocusedObject(focusedObject_);
 }
 
 void Menu3D::SetScene(int index, bool immediate) {
@@ -3063,12 +3096,18 @@ void Menu3D::DrawFocusScene() {
     glLoadIdentity();
     glFrustum(-right, right, -top, top, nearZ, 40.0f);
 
-    // 相机从主菜单正面视角平滑过渡到聚焦视角，和模型移动/放大同步
+    // 相机从主菜单正面视角平滑移动到原地小鸡的合适聚焦机位（不移动小鸡）
     const float focusRaw = std::clamp(focusProgress_, 0.0f, 1.0f);
     const float focusT = focusRaw * focusRaw * (3.0f - 2.0f * focusRaw);
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
-    ApplyFocusCamera(focusT, cameraPos_.data(), cameraTarget_.data());
+    if (focusedObject_ >= 2 && focusedObject_ - 2 < static_cast<int>(chickenState_.size())) {
+        const ChickenState& s = chickenState_[focusedObject_ - 2];
+        const float h = kChickenModelHeight * ChickenWorldScale(s);
+        ApplyFocusCamera(focusT, cameraPos_.data(), cameraTarget_.data(), true, s.x, s.z, h);
+    } else {
+        ApplyFocusCamera(focusT, cameraPos_.data(), cameraTarget_.data());
+    }
     cameraUpY_ = 1.0f;
     cameraUpZ_ = 0.0f;
 
@@ -3112,7 +3151,7 @@ void Menu3D::Render(float dt) {
     sceneTransition_ = std::min(.5f, sceneTransition_ + animDt);
     displayedScene_ = sceneIndex_;
     if (environments_[displayedScene_]) environments_[displayedScene_]->Update(animDt);
-    for (int i = 0; i < static_cast<int>(chickens_.size()) && i < 3; ++i) {
+    for (int i = 0; i < ActiveChickenCount(); ++i) {
         // Match the baked walking stride to world movement.
         const std::string& anim = chickens_[i]->AnimationName();
         float rate = 1.0f;
@@ -3189,18 +3228,13 @@ void Menu3D::DrawScene(float timeSec) {
     if (!previewCapture_) {
         if (!surfaceProgram_) DrawLegacySpotlight();
 
-        if (chickens_.size() == 3) {
-            for (size_t i = 0; i < chickens_.size(); ++i) {
-                const auto& state = chickenState_[i];
-                const float size = std::max(0.04f, (8.6f - state.z) / 6.f);
-                DrawShadow(state.x, state.z, 0.20f * size, 0.15f * size, 0.34f);
-            }
+        if (!chickens_.empty()) {
             DrawChickens(false);
         } else {
-            // 小鸡模型加载失败时的程序化替身；T/CT 已移除，不再画替身角色
-            DrawChicken(-1.6f, 2.2f, timeSec * 2.4f);
-            DrawChicken( 0.0f, 2.8f, timeSec * 2.4f + 1.7f);
-            DrawChicken( 1.55f, 2.1f, timeSec * 2.4f + 3.4f);
+            for (int i = 0; i < chickenCount_; ++i) {
+                const auto& state = chickenState_[i];
+                DrawChicken(state.x, state.z, timeSec * 2.4f + i * 1.7f);
+            }
         }
 
         DrawSpotlightLens();

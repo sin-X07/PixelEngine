@@ -150,6 +150,8 @@ set(PIXEL_NET_SOURCES
     Net/LoopbackTransport.cpp
     Net/EnetTransport.hpp
     Net/EnetTransport.cpp
+    Net/LanDiscovery.hpp
+    Net/LanDiscovery.cpp
     Net/Protocol.hpp
     Net/Protocol.cpp
 )

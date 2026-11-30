@@ -76,6 +76,7 @@ void CS2DRenderer::CreateVisionTexture() {
         visionTex_ = nullptr;
     }
     visionPixels_.clear();
+    cachedFogObservers_.clear();
 
     if (!renderer_ || viewW_ <= 0 || viewH_ <= 0) return;
 
@@ -97,6 +98,8 @@ void CS2DRenderer::SetViewportSize(int w, int h) {
     viewW_ = w;
     viewH_ = h;
     CreateVisionTexture();
+    if (visibilityFilter_)
+        visibilityRows_[static_cast<size_t>(visibilityLayer_)].Reset(w, h);
 }
 
 void CS2DRenderer::DrawDroppedKit(float x, float y) {
@@ -144,6 +147,8 @@ void CS2DRenderer::Clean() {
 
     if (visionTex_) { SDL_DestroyTexture(visionTex_); visionTex_ = nullptr; }
     visionPixels_.clear();
+    cachedFogObservers_.clear();
+    SetVisibilityFilter({});
 
     world_ = nullptr;
 }
@@ -152,7 +157,7 @@ void CS2DRenderer::Clean() {
 // 资源加载
 // ============================================================================
 
-void CS2DRenderer::SetWorld(const CS2DWorld* world) {
+void CS2DRenderer::SetWorld(const CS2DWorld* world, bool radarOnly) {
     cameraInitialized_ = false;
     Clean();
     world_ = world;
@@ -189,6 +194,15 @@ void CS2DRenderer::SetWorld(const CS2DWorld* world) {
             std::cout << "[CS2DRenderer] 背景图加载成功: " << imgRel << std::endl;
             LoadPerimeter(imgPath);
         }
+    }
+
+    if (radarOnly) {
+        BuildRadarTexture();
+        for (auto** texture : {&backgroundTex_, &perimeterTex_, &perimeterGroundTex_}) {
+            if (*texture) SDL_DestroyTexture(*texture);
+            *texture = nullptr;
+        }
+        return;
     }
 
     // ---- 加载 tileset 贴图 ----
@@ -683,6 +697,32 @@ void CS2DRenderer::DrawOverlay() {
 //   主武器 → 第1行第1列；副武器 → 第2行第2列；近战 → 第2行第1列
 // ============================================================================
 
+void CS2DRenderer::VisibilityRows::Reset(int width, int height) {
+    pixels.resize(static_cast<size_t>(width) * height);
+    rowVersions.resize(height);
+    if (++version == 0) {
+        std::fill(rowVersions.begin(), rowVersions.end(), 0);
+        ++version;
+    }
+}
+
+std::int8_t* CS2DRenderer::VisibilityRows::Row(int y, int width) {
+    auto* row = pixels.data() + static_cast<size_t>(y) * width;
+    if (rowVersions[y] != version) {
+        std::fill_n(row, width, static_cast<std::int8_t>(-1));
+        rowVersions[y] = version;
+    }
+    return row;
+}
+
+void CS2DRenderer::SetVisibilityFilter(std::function<bool(float,float)> filter,
+                                       VisibilityLayer layer, bool reuse) {
+    visibilityFilter_ = std::move(filter);
+    visibilityLayer_ = layer;
+    if (visibilityFilter_ && !reuse)
+        visibilityRows_[static_cast<size_t>(layer)].Reset(viewW_, viewH_);
+}
+
 void CS2DRenderer::MaskedCopy(SDL_Texture *texture, const SDL_Rect *source, const SDL_FRect &dst,
                               float angle) {
     if (!renderer_ || !texture || dst.w <= 0 || dst.h <= 0)
@@ -702,8 +742,10 @@ void CS2DRenderer::MaskedCopy(SDL_Texture *texture, const SDL_Rect *source, cons
     Uint8 red = 255, green = 255, blue = 255, alpha = 255;
     SDL_GetTextureColorMod(texture, &red, &green, &blue);
     SDL_GetTextureAlphaMod(texture, &alpha);
-    std::vector<SDL_Vertex> vertices;
-    std::vector<int> indices;
+    auto& vertices = maskedVertices_;
+    auto& indices = maskedIndices_;
+    vertices.clear();
+    indices.clear();
     auto uv = [&](float x, float y) {
         const float u = ((x - cx) * c + (y - cy) * s) / dst.w + .5f;
         const float v = (-(x - cx) * s + (y - cy) * c) / dst.h + .5f;
@@ -711,26 +753,28 @@ void CS2DRenderer::MaskedCopy(SDL_Texture *texture, const SDL_Rect *source, cons
     };
     const int left = std::max(0, static_cast<int>(cx - ex));
     const int right = std::min(viewW_, static_cast<int>(std::ceil(cx + ex)));
-    auto visible = [&](int x, int y) {
-        const auto point = uv(x + .5f, y + .5f);
-        if (point.x < static_cast<float>(src.x) / tw || point.y < static_cast<float>(src.y) / th ||
-            point.x >= static_cast<float>(src.x + src.w) / tw ||
-            point.y >= static_cast<float>(src.y + src.h) / th)
-            return false;
-        auto &cached = (visibilityObserver_ ? observerVisibilityPixels_ : visibilityPixels_)[static_cast<size_t>(y) * viewW_ + x];
-        if (cached < 0)
-            cached = visibilityFilter_(cameraX_ + (x + .5f) / zoom_, cameraY_ + (y + .5f) / zoom_) ? 1 : 0;
-        return cached != 0;
-    };
+    auto& rows = visibilityRows_[static_cast<size_t>(visibilityLayer_)];
     // Each contiguous visible row is one textured quad, with pixel-exact clipping.
     for (int y = std::max(0, static_cast<int>(cy - ey));
          y < std::min(viewH_, static_cast<int>(std::ceil(cy + ey))); ++y) {
+        auto* row = rows.Row(y, viewW_);
+        const float worldY = cameraY_ + (y + .5f) / zoom_;
+        auto visible = [&](int x) {
+            const auto point = uv(x + .5f, y + .5f);
+            if (point.x < static_cast<float>(src.x) / tw || point.y < static_cast<float>(src.y) / th ||
+                point.x >= static_cast<float>(src.x + src.w) / tw ||
+                point.y >= static_cast<float>(src.y + src.h) / th)
+                return false;
+            auto& cached = row[x];
+            if (cached < 0) cached = visibilityFilter_(cameraX_ + (x + .5f) / zoom_, worldY) ? 1 : 0;
+            return cached != 0;
+        };
         int x = left;
         while (x < right) {
-            while (x < right && !visible(x, y))
+            while (x < right && !visible(x))
                 ++x;
             const int start = x;
-            while (x < right && visible(x, y))
+            while (x < right && visible(x))
                 ++x;
             if (start == x)
                 continue;
@@ -791,13 +835,13 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
     const float charAngle = p.aimAngle / Tuning::DegreesToRadians + 90.0f;
 
     // ---- 敌我轮廓素材（紧贴角色剪影）----
-    // CT 蓝、T 红、本地玩家白。阵亡姿势跳过描边。
+    // 敌人红、队友蓝、本地玩家白。阵亡姿势跳过描边。
     // 先画轮廓再画角色，轮廓被本体盖住内侧，只剩贴边的一圈。
     {
         const auto* outline = &outlineSheet_;
 
         const SDL_Color outlineColor = p.localPlayer ? SDL_Color{240, 244, 250, 255} :
-            (p.team == Team::CT ? SDL_Color{88, 168, 245, 255} : SDL_Color{236, 88, 78, 255});
+            (p.hostile ? SDL_Color{236, 88, 78, 255} : SDL_Color{88, 168, 245, 255});
 
         if (outline->tex && !dead) {
 #if SDL_VERSION_ATLEAST(2, 0, 12)
@@ -809,6 +853,7 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
             SDL_SetTextureAlphaMod(outline->tex, static_cast<Uint8>(alpha * 0.82f));
             // 轮廓素材本身就是外扩一圈，绘制框与本体相同即可贴合
             const auto characterVisibility = visibilityFilter_;
+            const auto characterLayer = visibilityLayer_;
             if (characterVisibility)
                 SetVisibilityFilter([this, p, characterVisibility](float x, float y) {
                     if (!characterVisibility(x, y))
@@ -823,10 +868,10 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
                                 return true;
                         }
                     return false;
-                });
+                }, VisibilityLayer::Outline);
             MaskedCopy(outline->tex, &src, dst, charAngle);
             if (characterVisibility)
-                SetVisibilityFilter(characterVisibility);
+                SetVisibilityFilter(characterVisibility, characterLayer, true);
             SDL_SetTextureColorMod(outline->tex, 255, 255, 255);
             SDL_SetTextureAlphaMod(outline->tex, 255);
         }
@@ -1802,12 +1847,27 @@ void CS2DRenderer::DrawVisionFogUnion(const VisibilityQuery::Observer* observers
     if (!visionTex_ || visionPixels_.empty() || !world_ || !observers || count == 0) return;
 
     const float fogOpacity = EffectiveFogAlpha() / 255.0f;
+    const bool clearAir = smoke.empty();
+    if (clearAir && fogOpacity <= 0.0f) return;
+    const std::array<float, 6> fogView = {
+        cameraX_, cameraY_, zoom_, vis_.VisionRadius(), vis_.ConeAngleDeg(), fogOpacity
+    };
+    const SDL_Rect viewport = {0, 0, viewW_, viewH_};
+    // In clear air only the camera, observer and fog settings affect the mask.
+    if (clearAir && cachedFogView_ == fogView && cachedFogObservers_.size() == count &&
+        std::equal(cachedFogObservers_.begin(), cachedFogObservers_.end(), observers,
+            [](const auto& a, const auto& b) { return a.x == b.x && a.y == b.y && a.angle == b.angle; })) {
+        SDL_RenderCopy(renderer_, visionTex_, nullptr, &viewport);
+        lastFogMs_ = static_cast<float>((SDL_GetPerformanceCounter() - fogStart) * 1000.0 / SDL_GetPerformanceFrequency());
+        return;
+    }
+    cachedFogObservers_.clear();
     for (int y = 0; y < maskH_; ++y) {
+        const float worldY = cameraY_ + (y + 0.5f) * VISION_MASK_SCALE / zoom_;
         for (int x = 0; x < maskW_; ++x) {
             const float worldX = cameraX_ + (x + 0.5f) * VISION_MASK_SCALE / zoom_;
-            const float worldY = cameraY_ + (y + 0.5f) * VISION_MASK_SCALE / zoom_;
             const size_t idx = (static_cast<size_t>(y) * maskW_ + x) * 4;
-            if (smoke.empty()) {
+            if (clearAir) {
                 const float visible = vis_.ComputeVisibilityUnion(observers, count, worldX, worldY);
                 visionPixels_[idx]     = VISION_FOG_R;
                 visionPixels_[idx + 1] = VISION_FOG_G;
@@ -1841,8 +1901,10 @@ void CS2DRenderer::DrawVisionFogUnion(const VisibilityQuery::Observer* observers
         }
     }
 
-    SDL_UpdateTexture(visionTex_, nullptr, visionPixels_.data(), maskW_ * 4);
-    SDL_Rect viewport = {0, 0, viewW_, viewH_};
+    if (SDL_UpdateTexture(visionTex_, nullptr, visionPixels_.data(), maskW_ * 4) == 0 && clearAir) {
+        cachedFogView_ = fogView;
+        cachedFogObservers_.assign(observers, observers + count);
+    }
     SDL_RenderCopy(renderer_, visionTex_, nullptr, &viewport);
     lastFogMs_ = static_cast<float>((SDL_GetPerformanceCounter() - fogStart) * 1000.0 / SDL_GetPerformanceFrequency());
 }
@@ -1918,7 +1980,7 @@ void CS2DRenderer::DrawRadarHUD(float playerX, float playerY, float playerAngle,
     };
     SDL_Texture* mapTexture = previewMap ? previewMap : radarMapTex_;
     if (mapTexture) {
-        const SDL_Color color{255,255,255,static_cast<Uint8>(blendBg ? std::clamp(bgAlpha,0,255) : 255)};
+        const SDL_Color color{255,255,255,255};
         const SDL_FRect bounds = previewMap ? SDL_FRect{0, 0, mapW, mapH} : radarWorldRect_;
         const float right = bounds.x + bounds.w, bottom = bounds.y + bounds.h;
         const SDL_Vertex vertices[] = {{point(bounds.x,bounds.y),color,{0,0}},
@@ -1948,14 +2010,29 @@ void CS2DRenderer::DrawRadarHUD(float playerX, float playerY, float playerAngle,
     };
     const float dotRadius = std::clamp(1.5f+.5f*(zoom-1),1.5f,4.5f) * std::max(.7f,hudScale);
     const auto self = point(playerX,playerY);
-    dot(self,dotRadius+2,{220,240,255,255});
+    dot(self,dotRadius+2,{255,255,255,255});
     dot(self,dotRadius+1,{8,12,16,255});
-    dot(self,dotRadius,{110,215,255,255});
+    dot(self,dotRadius,{255,255,255,255});
     for (const auto& d : dots) {
         const auto p = point(d.x,d.y);
         if (d.shape == RadarDot::Shape::Circle) {
             dot(p,dotRadius+1,{8,12,16,d.alpha});
             dot(p,dotRadius,{d.r,d.g,d.b,d.alpha});
+            continue;
+        }
+        if (d.shape == RadarDot::Shape::TacticalPing) {
+            const float cross = std::max(3.5f, 4.5f * hudScale);
+            SDL_SetRenderDrawColor(renderer_, d.r, d.g, d.b, d.alpha);
+            SDL_RenderDrawLineF(renderer_, p.x - cross, p.y, p.x + cross, p.y);
+            SDL_RenderDrawLineF(renderer_, p.x, p.y - cross, p.x, p.y + cross);
+            const float pulse = 2.0f + 4.0f * (0.5f + 0.5f * std::sin(SDL_GetTicks() * 0.010f));
+            const float ring = cross + pulse;
+            SDL_SetRenderDrawColor(renderer_, d.r, d.g, d.b, static_cast<Uint8>(d.alpha * 0.85f));
+            for (int i = 0; i < 28; ++i) {
+                const float a = i * 6.2831853f / 28, b = (i + 1) * 6.2831853f / 28;
+                SDL_RenderDrawLineF(renderer_, p.x + std::cos(a) * ring, p.y + std::sin(a) * ring,
+                                    p.x + std::cos(b) * ring, p.y + std::sin(b) * ring);
+            }
             continue;
         }
         const float radius = std::max(3.5f, 5.0f*hudScale);
@@ -2013,13 +2090,14 @@ void CS2DRenderer::DrawRadarHUD(float playerX, float playerY, float playerAngle,
     std::array<SDL_Vertex,1+segments*2> mesh{};
     std::array<int,segments*9> indices{};
     const float radius = half-1;
-    mesh[0] = {{x+half,y+half},{255,255,255,255},{.5f,.5f}};
+    const auto opacity = static_cast<Uint8>(blendBg ? std::clamp(bgAlpha, 0, 255) : 255);
+    mesh[0] = {{x+half,y+half},{255,255,255,opacity},{.5f,.5f}};
     for (int i=0; i<segments; ++i) {
         const float a = 6.283185307f*i/segments;
         for (int ring=0;ring<2;++ring) {
             const float rr = radius+ring;
             mesh[1+i*2+ring] = {{x+half+std::cos(a)*rr,y+half+std::sin(a)*rr},
-                {255,255,255,static_cast<Uint8>(ring ? 0 : 255)},
+                {255,255,255,static_cast<Uint8>(ring ? 0 : opacity)},
                 {.5f+std::cos(a)*rr/size,.5f+std::sin(a)*rr/size}};
         }
         const int inner=1+i*2, outer=inner+1, next=1+((i+1)%segments)*2;

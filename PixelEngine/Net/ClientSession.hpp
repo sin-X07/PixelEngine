@@ -69,10 +69,48 @@ public:
     void SendToggleC4();
     void SendChooseTeam(Team team);
     void SendSetScopeLevel(int level);
+    void SendReadyToggle(bool ready);
+    void SendLobbyConfig(const std::string& roomName, const std::string& mapId,
+                         bool botFill, std::uint8_t botCount, std::uint8_t botDifficulty,
+                         bool useLlmCoach,
+                         std::uint8_t ctBotCount = 255, std::uint8_t tBotCount = 255);
+    void SendStartMatch();
+    void SendKickPlayer(ActorId targetActorId);
+    void SendChatMessage(const std::string& text, bool teamOnly);
+    void SendTacticalPing(Protocol::TacticalPingKind kind, float worldX, float worldY);
 
     /// 将最新权威与插值世界状态同步到客户端 CS2DGame 镜像并驱动音频/HUD 表现层。
     void ApplyToGame(CS2DGame& game, IAudioSink* audio, double nowSec, float dt,
                      const ActorInput* localInput = nullptr);
+
+    struct ChatFeedItem {
+        ActorId     senderId   = kInvalidActorId;
+        Team        senderTeam = Team::None;
+        bool        teamOnly   = false;
+        std::string senderName;
+        std::string text;
+        double      receivedSec = 0.0;
+    };
+    struct TacticalPingItem {
+        ActorId                  senderId   = kInvalidActorId;
+        Team                     senderTeam = Team::None;
+        Protocol::TacticalPingKind kind     = Protocol::TacticalPingKind::EnemySpotted;
+        float                    x          = 0.0f;
+        float                    y          = 0.0f;
+        std::string              senderName;
+        double                   receivedSec = 0.0;
+        double                   expiresSec  = 0.0;
+    };
+
+    const std::deque<ChatFeedItem>& ChatMessages() const { return chatMessages_; }
+    const std::vector<TacticalPingItem>& ActiveTacticalPings() const { return activePings_; }
+    bool ConsumeNewTacticalPingSound() {
+        const bool v = pendingPingSound_;
+        pendingPingSound_ = false;
+        return v;
+    }
+    bool InLobby() const { return roster_.inLobby; }
+    bool IsHost() const { return assignedActorId_ != kInvalidActorId && roster_.hostActorId == assignedActorId_; }
 
     ClientConnState State() const { return state_; }
     bool IsConnected() const { return state_ == ClientConnState::Connected; }
@@ -174,6 +212,9 @@ private:
     std::string coachOrder_;
     std::vector<SimEvent> pendingEvents_;
     std::vector<Protocol::BulletImpactEvent> pendingBulletImpacts_;
+    std::deque<ChatFeedItem> chatMessages_;
+    std::vector<TacticalPingItem> activePings_;
+    bool pendingPingSound_ = false;
     std::uint64_t clientVisualSeq_ = 1;
 };
 

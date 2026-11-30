@@ -301,7 +301,7 @@ struct Menu3DTestAccess {
     }
 
     static void VerifyFrameClock(Menu3D& menu) {
-        if (menu.chickens_.size() != 3) {
+        if (menu.ActiveChickenCount() != MenuChickenLimits::DefaultCount) {
             throw std::runtime_error("Art review requires all three chickens");
         }
         // Walking uses stride-matched variable playback; isolate the frame clock with idle.
@@ -453,7 +453,7 @@ static void Review(const std::filesystem::path& models, const std::filesystem::p
     manifest << "file,object,weapon,pose,color,accessory\n";
     Capture(menu, renderer.get(), output / "main-menu.png");
     int captures = 0;
-    for (int object = 0; object < Menu3D::kObjectCount; ++object) {
+    for (int object = 0; object < 2 + MenuChickenLimits::DefaultCount; ++object) {
         const bool human = object < 2;
         const int weaponCount = human ? menu.FocusOptionCount(object, 0) : 1;
         const int poseCount = menu.FocusOptionCount(object, human ? 2 : 1);

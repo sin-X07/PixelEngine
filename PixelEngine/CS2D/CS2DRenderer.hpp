@@ -33,7 +33,7 @@ struct SpriteDrawParams {
     float animTimer  = 0.0f;
     Uint8 alpha      = 255;
     // 契约 v1 第 5 节：阵营/标识只复用「已通过可见性剔除」的 sprite
-    Team  team        = Team::None;
+    bool  hostile     = false;
     bool  localPlayer = false;   // 本地玩家自己
 };
 
@@ -49,14 +49,9 @@ struct SpriteSheetDef {
 class CS2DRenderer {
 public:
     void DrawDroppedKit(float x, float y);
-    void SetVisibilityFilter(std::function<bool(float,float)> filter, bool observer = false, bool reuse = false) {
-        visibilityFilter_=std::move(filter);
-        visibilityObserver_ = observer;
-        if (visibilityFilter_ && !reuse) {
-            auto& pixels = observer ? observerVisibilityPixels_ : visibilityPixels_;
-            pixels.assign(static_cast<size_t>(viewW_)*viewH_,-1);
-        }
-    }
+    enum class VisibilityLayer { World, Actors, Observer, Outline, Count };
+    void SetVisibilityFilter(std::function<bool(float,float)> filter,
+                             VisibilityLayer layer = VisibilityLayer::World, bool reuse = false);
     void MaskedCopy(SDL_Texture* texture, const SDL_Rect* source, const SDL_FRect& destination, float angle);
 
     CS2DRenderer() = default;
@@ -65,7 +60,7 @@ public:
     bool Initialize(SDL_Renderer* ren, const std::string& mapDir, int viewW = 800, int viewH = 600);
     void Clean();
 
-    void SetWorld(const CS2DWorld* world);
+    void SetWorld(const CS2DWorld* world, bool radarOnly = false);
 
     // zoomMultiplier 控制主场景距离档。镜内倍率由 BeginScopeScene 独立应用。
     void ResetCamera() { cameraInitialized_ = false; }
@@ -114,7 +109,7 @@ public:
     // 雷达（左上角 HUD + 中心全屏覆盖 — Tab）
     // 雷达上的一个标记（世界坐标 + 颜色）
     struct RadarDot {
-        enum class Shape { Circle, Carrier, DroppedBomb };
+        enum class Shape { Circle, Carrier, DroppedBomb, TacticalPing };
         float x = 0.0f, y = 0.0f;
         Uint8 r = 255, g = 255, b = 255, alpha = 255;
         Shape shape = Shape::Circle;
@@ -202,8 +197,18 @@ public:
     void  SetViewportSize(int w, int h);   // 全屏 FOV 自适应后重建视野纹理
 
 private:
+    struct VisibilityRows {
+        std::vector<std::int8_t> pixels;
+        std::vector<std::uint32_t> rowVersions;
+        std::uint32_t version = 0;
+        void Reset(int width, int height);
+        std::int8_t* Row(int y, int width);
+    };
     std::function<bool(float,float)> visibilityFilter_;
-    std::vector<std::int8_t> visibilityPixels_;
+    VisibilityLayer visibilityLayer_ = VisibilityLayer::World;
+    std::array<VisibilityRows, static_cast<size_t>(VisibilityLayer::Count)> visibilityRows_;
+    std::vector<SDL_Vertex> maskedVertices_;
+    std::vector<int> maskedIndices_;
     bool cameraSettled_ = true;
     float frameDelta_ = 0.0f;
     float lastFogMs_ = 0.0f;
@@ -220,8 +225,6 @@ private:
     int scopeSceneW_ = 0, scopeSceneH_ = 0;
     std::array<float, 3> scopeMainCamera_{};
     float scopeMainFogMs_ = 0;
-    std::vector<std::int8_t> observerVisibilityPixels_;
-    bool visibilityObserver_ = false;
     const CS2DWorld* world_ = nullptr;
     std::string mapDir_;
 
@@ -306,6 +309,8 @@ private:
 
     SDL_Texture*      visionTex_ = nullptr;
     std::vector<Uint8> visionPixels_;
+    std::vector<VisibilityQuery::Observer> cachedFogObservers_;
+    std::array<float, 6> cachedFogView_{};
     int maskW_ = 0;
     int maskH_ = 0;
 

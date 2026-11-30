@@ -1,4 +1,5 @@
 #pragma once
+#include "../Core/MenuChickenLimits.hpp"
 #include "../CS2D/AimLineStyle.hpp"
 #include "../Core/Types.hpp"
 #include "../Core/PresentationContract.hpp"
@@ -40,6 +41,31 @@ public:
         std::uint32_t serverTick       = 0;
     };
     void DrawNetDiagHud(const NetDiagCtx& ctx);
+    struct ChatLineView {
+        std::string sender;
+        std::string text;
+        int         team     = 0; // 1=T, 2=CT
+        bool        teamOnly = false;
+        float       ageSec   = 0.0f;
+    };
+    struct ChatHudCtx {
+        bool inputOpen = false;
+        bool teamOnly  = false;
+        std::vector<ChatLineView> lines;
+        std::function<void(const std::string&, bool)> onSend;
+        std::function<void()> onCancel;
+    };
+    void DrawChatHud(const ChatHudCtx& ctx);
+
+    struct TacticalPingView {
+        std::string sender;
+        int         kind         = 0; // 0=发现敌人, 1=集合, 2=进攻下包, 3=回防
+        float       screenX      = 0.0f;
+        float       screenY      = 0.0f;
+        float       remainingSec = 0.0f;
+        float       totalSec     = 6.0f;
+    };
+    void DrawTacticalPingsWorld(const std::vector<TacticalPingView>& pings);
     struct Actions {
         std::function<void()>              playClick;         // 点击音效
         std::function<void(GameState)>     goState;           // 状态切换
@@ -51,6 +77,7 @@ public:
         std::function<void()>              close3DFocus;      // 退出主菜单 3D 聚焦
         std::function<void(int,int)>       focus3DSelect;     // (category, option)
         std::function<void(int)>           selectMenuScene;
+        std::function<void(int)>           setMenuChickenCount;
         std::function<void(int)>           selectMapChoice;    // 俯视地图浮层选择
         std::function<void(int)>           startMatchOnChoice; // 俯视地图浮层确认
         std::function<void()>              closeMapOverlay;    // 返回主菜单
@@ -86,6 +113,7 @@ public:
         std::function<void(int)>    setRadarBgAlpha;
         std::function<void(int)>    setRadarHudSize;
         std::function<void(float)>  setRadarMapZoom;
+        std::function<void(int)>    setSettingsRadarMap;
         // 显示
         std::function<void(int,int,int)> setResolution;
         std::function<void(int)>           setRenderScale;    // 内部渲染缩放(%)
@@ -99,16 +127,25 @@ public:
         std::function<void(float)> setScopeSensitivity;        // 开镜灵敏度倍率
         // 主菜单按钮遮挡矩形（用于防止点击穿透到 3D 小鸡）
         std::function<void(float,float,float,float)> setMainMenuButtonRect;
-        // 赛前武器配装保存
+        // 赛前武器配装保存 & 离线 BOT 难度快捷保存
         std::function<void(const WeaponDB::MatchLoadouts&)> saveLoadouts;
-        // 联机测试入口（阶段 1：房主 Listen Server / ENet 客户端直连）
+        std::function<void(int)> setBotDifficulty;
+        // 联机测试与阶段 3 联机大厅入口
         std::function<void(int, int, int, const std::string&)> startListenMatch;
+        std::function<void(const std::string&, int, int, int, const std::string&, bool, int, int, bool)> createLobbyRoom;
         std::function<void(const std::string&, int, int, int, const std::string&)> joinNetworkMatch;
         std::function<void()> disconnectNetworkMatch;
+        std::function<void()> refreshLanRooms;
+        std::function<void(const std::string&, const std::string&, int, int, int, bool)> updateLobbyConfig;
+        std::function<void(bool)> toggleLobbyReady;
+        std::function<void(int)> chooseLobbyTeam;
+        std::function<void()> startLobbyMatch;
+        std::function<void(int)> kickLobbyPlayer;
     };
 
     struct MenuCtx {
         std::array<void*,3> settingsPreviews{};
+        int settingsRadarMapIndex = 0;
         GameSettings* settings = nullptr;
         InputManager* input = nullptr;
         GameState exitReturnState = MAIN_MENU;
@@ -168,7 +205,9 @@ public:
         int   backdropW = 0, backdropH = 0;
         bool  backdrop3D = false;      // 实时 3D 背景：使用更轻的压暗
         int   menuScene = 1;
+        int   menuChickenCount = MenuChickenLimits::DefaultCount;
         void* menuScenePreviews[3] = {};
+        void* inGameMapPreviews[8] = {};
 
         // 3D 聚焦 + 右侧轮盘
         bool        focus3D = false;
@@ -199,12 +238,50 @@ public:
         std::array<std::string, 8> mapOverlayTaglines;
         std::array<void*, 8> mapOverlayPreviews{};
 
-        // 赛前武器配装 & 窗口焦点 & 联机测试状态
+        // 赛前武器配装 & 窗口焦点 & 联机大厅状态
         WeaponDB::MatchLoadouts loadouts = WeaponDB::DefaultMatchLoadouts();
         bool        windowFocused = true;
         std::string netStatusText;
         bool        netError = false;
         bool        netConnecting = false;
+
+        struct LobbyMemberView {
+            int         id      = -1;
+            std::string name;
+            int         team    = 0; // 1=T, 2=CT
+            bool        isHuman = false;
+            bool        isHost  = false;
+            bool        ready   = false;
+            int         pingMs  = 0;
+        };
+        struct RoomEntryView {
+            std::string roomName;
+            std::string mapId;
+            std::string hostIp;
+            int         port          = 27015;
+            int         humanCount    = 0;
+            int         maxPlayers    = 10;
+            bool        botFill       = true;
+            int         botCount      = 9;
+            int         botDifficulty = 1;
+            bool        useLlmCoach   = false;
+            bool        inLobby       = true;
+            int         pingMs        = 0;
+            std::string tag           = "LAN";
+        };
+        bool        netInLobby         = false;
+        bool        netIsHost          = false;
+        int         netLocalActorId    = -1;
+        std::string lobbyRoomName;
+        std::string lobbyMapId         = "dust_2";
+        bool        lobbyBotFill       = true;
+        int         lobbyBotCount      = 9;
+        int         lobbyCtBotCount    = 4;
+        int         lobbyTBotCount     = 5;
+        int         lobbyBotDifficulty = 1;
+        bool        lobbyUseLlmCoach   = false;
+        std::vector<LobbyMemberView> lobbyMembers;
+        std::vector<RoomEntryView>   discoveredRooms;
     };
 
     struct InGameCtx {
@@ -288,6 +365,8 @@ public:
             int  money = 0;
             bool alive = true;
             bool isPlayer = false;
+            bool isBot = false;
+            int  pingMs = -1;
         };
         std::vector<ScoreRowView> scoreRows;
         bool showScoreboard = false;
@@ -330,6 +409,7 @@ public:
     // 历史记录界面
     struct HistoryCtx {
         const std::vector<MatchRecord>* records = nullptr;
+        bool backRequested = false;
     };
     void DrawHistory(const HistoryCtx& ctx, const Actions& actions);
 
@@ -417,6 +497,14 @@ public:
     void SetImGuiUI(ImGuiUI* ui) { imGuiUI_ = ui; }
 
 private:
+    void DrawHistoryDetail(const MatchRecord& record, const Actions& actions);
+    void DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions);
+    void DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions);
+    int historyDetailIndex_ = -1;
+
+    enum class MainSubPage { None, OfflineHub, OnlineHub };
+    MainSubPage mainSubPage_ = MainSubPage::None;
+
     struct EquipmentAnimation {
         InGameCtx::EquipmentView item;
         float y=0;
@@ -429,6 +517,7 @@ private:
     int previousAmmo_ = 0;
     std::string previousWeaponIcon_;
     float reloadCompleteFlash_ = 0;
+    int menuChickenCountDraft_ = MenuChickenLimits::DefaultCount;
     ImGuiUI* imGuiUI_ = nullptr;
     WeaponIconCache* weaponIconCache_ = nullptr;
 

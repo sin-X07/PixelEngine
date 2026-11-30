@@ -371,6 +371,44 @@ void TestRosterAndSimEventBatch() {
               ppOut.serverTick == 980 && ppOut.serverTickUs == 1425,
           "PingPong round-trip preserves serverTickUs diagnostic field");
 
+    // PIX-54 / PIX-56: RosterUpdate 大厅元数据、LobbyConfig、ChatBroadcast 与 TacticalPingBroadcast
+    PixelNet::Protocol::RosterUpdate lobRoster;
+    lobRoster.inLobby = true;
+    lobRoster.hostActorId = 0;
+    lobRoster.roomName = "竞技5v5";
+    lobRoster.mapId = "dust_2";
+    lobRoster.botFill = true;
+    lobRoster.botCount = 6;
+    lobRoster.botDifficulty = 2;
+    lobRoster.useLlmCoach = true;
+    lobRoster.entries.push_back({0, ControllerKind::Human, Team::CT, "房主", true, true, 12});
+    const auto lobBytes = PixelNet::Protocol::EncodeRosterUpdate(lobRoster);
+    PixelNet::Protocol::RosterUpdate lobOut;
+    Check(PixelNet::Protocol::DecodeRosterUpdate(lobBytes, lobOut) &&
+              lobOut.inLobby && lobOut.hostActorId == 0 && lobOut.roomName == "竞技5v5" &&
+              lobOut.botCount == 6 && lobOut.botDifficulty == 2 && lobOut.useLlmCoach &&
+              lobOut.entries.size() == 1 && lobOut.entries[0].ready &&
+              lobOut.entries[0].isHost && lobOut.entries[0].pingMs == 12,
+          "PIX-54 RosterUpdate preserves lobby config, ready/host flags and player pingMs");
+
+    PixelNet::Protocol::ChatBroadcast chatIn{1, Team::CT, true, "队友A", "A大发现两名敌人"};
+    PixelNet::Protocol::ChatBroadcast chatOut;
+    Check(PixelNet::Protocol::DecodeChatBroadcast(PixelNet::Protocol::EncodeChatBroadcast(chatIn), chatOut) &&
+              chatOut.senderId == 1 && chatOut.senderTeam == Team::CT && chatOut.teamOnly &&
+              chatOut.senderName == "队友A" && chatOut.text == "A大发现两名敌人",
+          "PIX-56 ChatBroadcast round-trip preserves teamOnly and UTF-8 text");
+
+    PixelNet::Protocol::TacticalPingBroadcast pingIn{
+        2, Team::T, PixelNet::Protocol::TacticalPingKind::AttackPlant, 512.0f, 640.0f, "突破手"};
+    PixelNet::Protocol::TacticalPingBroadcast pingOut;
+    Check(PixelNet::Protocol::DecodeTacticalPingBroadcast(
+              PixelNet::Protocol::EncodeTacticalPingBroadcast(pingIn), pingOut) &&
+              pingOut.senderId == 2 && pingOut.senderTeam == Team::T &&
+              pingOut.kind == PixelNet::Protocol::TacticalPingKind::AttackPlant &&
+              std::abs(pingOut.x - 512.0f) < 1.0f && std::abs(pingOut.y - 640.0f) < 1.0f &&
+              pingOut.senderName == "突破手",
+          "PIX-56 TacticalPingBroadcast round-trip preserves kind, coords and sender");
+
     // 错误包拒绝校验
     PixelNet::Protocol::WorldSnapshot badSnap;
     Check(!PixelNet::Protocol::DecodeWorldSnapshot({0x01, 0x02}, badSnap),

@@ -238,7 +238,8 @@ void CS2DOverlay::Render(CS2DRenderer* renderer, CS2DGame* game, int viewW, int 
     renderer->DrawDamageVignette(static_cast<Uint8>(85.0f *
         std::clamp(game->GetDamageFlashTimer() / 0.30f, 0.0f, 1.0f)));
 
-    const auto dots = CollectRadarDots(*game);
+    auto dots = CollectRadarDots(*game);
+    dots.insert(dots.end(), extraRadarDots.begin(), extraRadarDots.end());
 
     const auto& w = game->GetWorld();
     const float mapPixelW = static_cast<float>(w.GetMapWidth()  * w.GetTileWidth());

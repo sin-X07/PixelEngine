@@ -39,6 +39,7 @@ public:
     AimLineStyle aimLineStyle;
     RadarCfg     radar;
     bool         showScoreboard = false;
+    std::vector<CS2DRenderer::RadarDot> extraRadarDots;
 
     // 虚拟准星（屏幕坐标，相对鼠标模式）
     float virtCursorX = 400.0f;

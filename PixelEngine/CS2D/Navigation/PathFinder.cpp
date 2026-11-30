@@ -38,6 +38,8 @@ void PathFinder::Build(const CS2DWorld& world, float agentRadius) {
     originY_ = 0.0f;
 
     walkable_.assign(static_cast<size_t>(w_) * h_, 0);
+    neighborMasks_.assign(walkable_.size(), 0);
+    components_.assign(walkable_.size(), -1);
     if (w_ <= 0 || h_ <= 0) return;
 
     const float d = agentRadius * 2.0f;
@@ -50,6 +52,42 @@ void PathFinder::Build(const CS2DWorld& world, float agentRadius) {
                 cx + agentRadius > world.GetMapPixelW() || cy + agentRadius > world.GetMapPixelH() ||
                 world.CheckRectCollision(cx - agentRadius, cy - agentRadius, d, d);
             walkable_[static_cast<size_t>(row) * w_ + col] = blocked ? 0 : 1;
+        }
+    }
+
+    // The walkable grid stays fixed until Build. Precompute legal edges and
+    // connected areas once so each search can skip repeated wall checks.
+    for (int dir = 0; dir < 8; ++dir)
+        neighborOffsets_[dir] = kDirY[dir] * w_ + kDirX[dir];
+    for (int row = 0; row < h_; ++row) {
+        for (int col = 0; col < w_; ++col) {
+            const int cell = row * w_ + col;
+            if (!walkable_[cell]) continue;
+            for (int dir = 0; dir < 8; ++dir) {
+                const int nx = col + kDirX[dir];
+                const int ny = row + kDirY[dir];
+                if (!WalkableAt(nx, ny)) continue;
+                if (dir >= 4 && (!WalkableAt(nx, row) || !WalkableAt(col, ny))) continue;
+                neighborMasks_[cell] |= static_cast<uint8_t>(1u << dir);
+            }
+        }
+    }
+    std::vector<int> pending;
+    for (int start = 0; start < w_ * h_; ++start) {
+        if (!walkable_[start] || components_[start] >= 0) continue;
+        components_[start] = start;
+        pending.push_back(start);
+        while (!pending.empty()) {
+            const int cell = pending.back();
+            pending.pop_back();
+            const unsigned neighbors = neighborMasks_[cell];
+            for (int dir = 0; dir < 8; ++dir) {
+                if (!(neighbors & (1u << dir))) continue;
+                const int next = cell + neighborOffsets_[dir];
+                if (components_[next] >= 0) continue;
+                components_[next] = start;
+                pending.push_back(next);
+            }
         }
     }
 }
@@ -143,6 +181,7 @@ bool PathFinder::AStar(int sc, int sr, int tc, int tr, std::vector<int>& outCell
     const int total = w_ * h_;
     const int startIdx = sr * w_ + sc;
     const int goalIdx  = tr * w_ + tc;
+    if (components_[startIdx] != components_[goalIdx]) return false;
 
     std::vector<float> g(static_cast<size_t>(total), std::numeric_limits<float>::infinity());
     std::vector<int>   came(static_cast<size_t>(total), -1);
@@ -169,12 +208,11 @@ bool PathFinder::AStar(int sc, int sr, int tc, int tr, std::vector<int>& outCell
 
         if (cur.idx == goalIdx) {
             // 回溯
-            std::vector<int> reversed;
             for (int i = goalIdx; i != -1; i = came[i]) {
-                reversed.push_back(i);
+                outCells.push_back(i);
                 if (i == startIdx) break;
             }
-            outCells.assign(reversed.rbegin(), reversed.rend());
+            std::reverse(outCells.begin(), outCells.end());
             return true;
         }
 
@@ -182,17 +220,10 @@ bool PathFinder::AStar(int sc, int sr, int tc, int tr, std::vector<int>& outCell
         const int cy = cur.idx / w_;
         --budget;
 
+        const unsigned neighbors = neighborMasks_[cur.idx];
         for (int d = 0; d < 8; ++d) {
-            const int nx = cx + kDirX[d];
-            const int ny = cy + kDirY[d];
-            if (!WalkableAt(nx, ny)) continue;
-
-            // 斜向禁止穿墙角：两侧正交格都必须可走
-            if (d >= 4) {
-                if (!WalkableAt(cx + kDirX[d], cy) || !WalkableAt(cx, cy + kDirY[d])) continue;
-            }
-
-            const int nIdx = ny * w_ + nx;
+            if (!(neighbors & (1u << d))) continue;
+            const int nIdx = cur.idx + neighborOffsets_[d];
             if (closed[nIdx]) continue;
 
             const float ng = g[cur.idx] + kCost[d];
@@ -200,6 +231,8 @@ bool PathFinder::AStar(int sc, int sr, int tc, int tr, std::vector<int>& outCell
 
             g[nIdx] = ng;
             came[nIdx] = cur.idx;
+            const int nx = cx + kDirX[d];
+            const int ny = cy + kDirY[d];
             open.push({ ng + Octile(tc - nx, tr - ny), nIdx });
         }
     }
@@ -226,9 +259,9 @@ void PathFinder::SmoothPath(const std::vector<int>& cells, std::vector<Point>& o
     while (anchor + 1 < cells.size()) {
         // 从最远点往回找第一个可直达的
         size_t best = anchor + 1;
+        const float ax = CenterX(cells[anchor] % w_);
+        const float ay = CenterY(cells[anchor] / w_);
         for (size_t probe = cells.size() - 1; probe > anchor + 1; --probe) {
-            const float ax = CenterX(cells[anchor] % w_);
-            const float ay = CenterY(cells[anchor] / w_);
             const float bx = CenterX(cells[probe] % w_);
             const float by = CenterY(cells[probe] / w_);
             if (HasLineOfSight(ax, ay, bx, by)) { best = probe; break; }

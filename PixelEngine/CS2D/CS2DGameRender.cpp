@@ -116,7 +116,7 @@ void CS2DGame::Render(int viewW, int viewH) {
         if (lensDistance > scopeWorldRadius + local.size) {
             renderer_->SetVisibilityFilter([this,playerView](float x,float y) {
                 return visibility_.HasLineOfSight(playerView.x, playerView.y, x, y);
-            },true);
+            }, CS2DRenderer::VisibilityLayer::Observer);
             auto sp = MakeActorDrawParams(local);
             sp.alpha = static_cast<Uint8>(std::lround(255.0f * (1.0f - SmokeOpacityAt(sp.x, sp.y))));
             renderer_->DrawCharacter(sp);
@@ -146,12 +146,13 @@ SpriteDrawParams CS2DGame::MakeActorDrawParams(const Player& actor) const {
     sp.meleeSwing = actor.shootAnimTimer / .12f;
     sp.animState = static_cast<int>(actor.alive ? actor.animState : AnimState::Dead);
     sp.animTimer = view.animTimer;
-    sp.team = actor.team;
+    sp.hostile = IsHostile(LocalActor(), actor);
     sp.localPlayer = actor.id == localActorId_;
     return sp;
 }
 
 void CS2DGame::DrawWorldPass(bool lens) {
+    using VisibilityLayer = CS2DRenderer::VisibilityLayer;
     renderer_->DrawWorld();
 
     const auto& local = LocalActor();
@@ -209,6 +210,7 @@ void CS2DGame::DrawWorldPass(bool lens) {
         return &actor != &local && mode_ != MatchMode::DeathMatch &&
                local.team != Team::None && actor.team == local.team;
     };
+    bool reuseActorVisibility = false;
     for (const auto& actor : actors_) {
         if (!actor.IsActive() || !actor.netVisible || &actor == followed || isTeammate(actor)) continue;
         if (!actor.alive && actor.deathTimer > CharacterFrames::CorpseSeconds) continue;
@@ -217,20 +219,21 @@ void CS2DGame::DrawWorldPass(bool lens) {
             if (showLocalDeath || IsSpectating()) continue;
             if (!lens && scopedBody) continue;
             const SpriteDrawParams sp = MakeActorDrawParams(actor);
-            renderer_->SetVisibilityFilter(ownBodyVisible, true);
+            renderer_->SetVisibilityFilter(ownBodyVisible, VisibilityLayer::Observer);
             renderer_->DrawCharacter(sp);
             if (ActorHasC4(actor))
                 renderer_->DrawBackpackC4(sp.x, sp.y, sp.size, sp.aimAngle, clockSec_, sp.alpha);
-            renderer_->SetVisibilityFilter(worldVisible, false, true);
+            renderer_->SetVisibilityFilter(worldVisible, VisibilityLayer::World, true);
             continue;
         }
 
         const SpriteDrawParams sp = MakeActorDrawParams(actor);
-        renderer_->SetVisibilityFilter(actorVisible);
+        renderer_->SetVisibilityFilter(actorVisible, VisibilityLayer::Actors, reuseActorVisibility);
+        reuseActorVisibility = true;
         renderer_->DrawCharacter(sp);
         if (ActorHasC4(actor))
             renderer_->DrawBackpackC4(sp.x, sp.y, sp.size, sp.aimAngle, clockSec_, sp.alpha);
-        renderer_->SetVisibilityFilter(worldVisible);
+        renderer_->SetVisibilityFilter(worldVisible, VisibilityLayer::World, true);
     }
 
     // 枪弹视觉段：玩法层已生成的唯一数据源，UI 只绘制（契约 v1 第 6 节）

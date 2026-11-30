@@ -14,6 +14,7 @@
 #include "LLM/LLMBotController.hpp"
 #include "Net/ClientSession.hpp"
 #include "Net/EnetTransport.hpp"
+#include "Net/LanDiscovery.hpp"
 #include "Net/LoopbackTransport.hpp"
 #include "Server/ServerSession.hpp"
 #include <SDL2/SDL.h>
@@ -81,6 +82,10 @@ private:
     // 状态机与时钟
     const float MS_PER_UPDATE = 16.6666f;
     std::array<SDL_Texture*,3> settingsPreviewTex_{};
+    CS2DWorld settingsRadarWorld_;
+    std::unique_ptr<CS2DRenderer> settingsRadarRenderer_;
+    int settingsRadarMapIndex_ = 0;
+    int loadedSettingsRadarMap_ = -1;
     void RenderSettingsPreviews();
     GameState currentState = MAIN_MENU;
     GameState settingsReturnState = MAIN_MENU;
@@ -255,8 +260,9 @@ private:
     float       debugKillDelay_ = -1.0f;    // >=0 时倒计时，归零杀一次
     bool        debugBuyMenuPending_ = false;
 
-    // 阶段 1 联机原型：内置 Listen Server（房主走 Loopback，远端走 ENet）与客户端直连
+    // 联机会话：内置 Listen Server（房主走 Loopback，远端走 ENet）、准备大厅与 LAN 房间发现
     bool netActive_ = false;
+    bool netInLobby_ = false;
     bool netIsHost_ = false;
     bool netPendingJoin_ = false;
     std::string netPendingMapId_ = "dust_2";
@@ -264,14 +270,21 @@ private:
     std::string netStatusText_;
     bool netStatusError_ = false;
     bool netDiagVisible_ = false;
+    bool chatInputOpen_ = false;
+    bool chatTeamOnly_ = false;
     std::unique_ptr<ServerSession> netServer_;
     std::unique_ptr<PixelNet::LoopbackTransport> netHostServerLoopback_;
     std::unique_ptr<PixelNet::LoopbackTransport> netHostClientLoopback_;
     std::unique_ptr<PixelNet::EnetTransport> netServerEnet_;
     std::unique_ptr<PixelNet::EnetTransport> netClientEnet_;
     std::unique_ptr<PixelNet::ClientSession> netClient_;
+    std::unique_ptr<PixelNet::LanBeaconAdvertiser> netLanAdvertiser_;
+    std::unique_ptr<PixelNet::LanRoomBrowser> netLanBrowser_;
 
     void PollMultiplayerPending(double nowSec);
+    void PollMultiplayerLobby(double nowSec, float dt);
+    void PollLanAdvertiser(double nowSec);
+    void RefreshLanRoomBrowser(double nowSec);
     void EnterMultiplayerMatch(const std::string& mapId);
 
 public:
@@ -280,8 +293,15 @@ public:
 
     bool StartListenServer(int mapCatalogIdx, std::uint16_t port, Team team,
                            const std::string& playerName);
+    bool StartListenLobby(const std::string& roomName, int mapCatalogIdx, std::uint16_t port,
+                          Team team, const std::string& playerName,
+                          bool botFill, int botCount, int botDifficulty, bool useLlmCoach);
     bool StartListenServerByMapId(const std::string& mapId, std::uint16_t port, Team team,
-                                  const std::string& playerName);
+                                  const std::string& playerName,
+                                  bool startInLobby = false,
+                                  const std::string& roomName = "爆破房间",
+                                  bool botFill = true, int botCount = 9,
+                                  int botDifficulty = 1, bool useLlmCoach = false);
     bool JoinRemoteServer(const std::string& host, std::uint16_t port,
                           const std::string& mapId, Team team,
                           const std::string& playerName);

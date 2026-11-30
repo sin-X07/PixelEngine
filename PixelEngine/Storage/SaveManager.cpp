@@ -8,6 +8,7 @@
 namespace {
 // 存档按渠道隔离：dev/beta 用 cs2d_save_dev.ini（beta 为 _beta），避免开发档覆盖玩家档
 constexpr int kRadarSizeVersion = 2;
+constexpr int kBindingVersion = 3;
 const std::string kSaveFile =
     std::string("cs2d_save") + std::string(BuildInfo::SaveSuffix()) + ".ini";
 }
@@ -25,13 +26,22 @@ void SaveManager::Load() {
     settings_.singlePlayerLlm = ini.GetBool("settings", "single_player_llm", false);
     settings_.combatHintsVisible = ini.GetBool("settings", "combat_hints", true);
     const KeyBindings defaults;
-    const bool modern = ini.GetInt("bindings", "version", 0) >= 2;
+    const int bindingVersion = ini.GetInt("bindings", "version", 0);
+    auto readBinding = [&ini](const std::string& id, InputBinding fallback) {
+        InputBinding input;
+        input.device = static_cast<InputBinding::Device>(
+            ini.GetInt("bindings", id + "_device", static_cast<int>(fallback.device)));
+        input.code = ini.GetInt("bindings", id + "_code", fallback.code);
+        return input.Valid() ? input : fallback;
+    };
     for (int i = 0; i < GameActionCount; ++i) {
         InputBinding input = defaults.keys[i];
-        if (modern) {
-            const std::string id = ActionIds[i];
-            input.device = static_cast<InputBinding::Device>(ini.GetInt("bindings", id + "_device", static_cast<int>(input.device)));
-            input.code = ini.GetInt("bindings", id + "_code", input.code);
+        if (bindingVersion == 2 && i == static_cast<int>(GameAction::GrenadeFire)) {
+            input = readBinding("grenade_molotov", {});
+            if (input.device == InputBinding::Device::None)
+                input = readBinding("grenade_incendiary", {});
+        } else if (bindingVersion >= 2) {
+            input = readBinding(ActionIds[i], input);
         } else if (i < 19) {
             input = InputBinding(static_cast<SDL_Scancode>(ini.GetInt("bindings", std::to_string(i), defaults.keys[i].code)));
         } else if (i == static_cast<int>(GameAction::Fire) || i == static_cast<int>(GameAction::Scope)) {
@@ -108,7 +118,7 @@ void SaveManager::Load() {
 
     // ---- 主菜单 3D 自定义 ----
     const int menuPoseVersion = ini.GetInt("menu", "pose_version", 0);
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < MenuChickenLimits::ObjectCount; ++i) {
         const std::string ck = "color" + std::to_string(i);
         const std::string pk = "pose" + std::to_string(i);
         const std::string ak = "accessory" + std::to_string(i);
@@ -123,6 +133,9 @@ void SaveManager::Load() {
         settings_.menuPose[i] = std::clamp(settings_.menuPose[i], 0, 3);
     }
     settings_.menuScene = std::clamp(ini.GetInt("menu", "scene", 1), 0, 2);
+    for (int i = 0; i < 3; ++i)
+        settings_.menuChickenCounts[i] = std::clamp(ini.GetInt("menu", "chickens" + std::to_string(i), MenuChickenLimits::DefaultCount),
+                                                  0, MenuChickenLimits::MaxCount);
     settings_.menuWeapon[0] = ini.GetInt("menu", "weapon0", 0);
     settings_.menuWeapon[1] = ini.GetInt("menu", "weapon1", 0);
 
@@ -158,7 +171,7 @@ void SaveManager::Save() {
     ini.SetInt("settings", "bot_difficulty", settings_.botDifficulty);
     ini.SetBool("settings", "single_player_llm", settings_.singlePlayerLlm);
     ini.SetBool("settings", "combat_hints", settings_.combatHintsVisible);
-    ini.SetInt("bindings", "version", 2);
+    ini.SetInt("bindings", "version", kBindingVersion);
     for (int i = 0; i < GameActionCount; ++i) {
         const std::string id = ActionIds[i];
         ini.SetInt("bindings", id + "_device", static_cast<int>(settings_.bindings.keys[i].device));
@@ -214,7 +227,7 @@ void SaveManager::Save() {
 
     // ---- 主菜单 3D 自定义 ----
     ini.SetInt("menu", "pose_version", 1);
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < MenuChickenLimits::ObjectCount; ++i) {
         const std::string ck = "color" + std::to_string(i);
         const std::string pk = "pose" + std::to_string(i);
         const std::string ak = "accessory" + std::to_string(i);
@@ -222,6 +235,8 @@ void SaveManager::Save() {
         ini.SetInt("menu", pk.c_str(), settings_.menuPose[i]);
         ini.SetInt("menu", ak.c_str(), settings_.menuAccessory[i]);
     }
+    for (int i = 0; i < 3; ++i)
+        ini.SetInt("menu", "chickens" + std::to_string(i), std::clamp(settings_.menuChickenCounts[i], 0, MenuChickenLimits::MaxCount));
     ini.SetInt("menu", "scene", std::clamp(settings_.menuScene, 0, 2));
     ini.SetInt("menu", "weapon0", settings_.menuWeapon[0]);
     ini.SetInt("menu", "weapon1", settings_.menuWeapon[1]);

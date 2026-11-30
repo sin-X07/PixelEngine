@@ -39,7 +39,8 @@
 enum class MatchMode {
     DeathMatch,        // 自由击杀，即时重生，无回合
     TeamElimination,   // 回合制，T/CT 歼灭，先到 N 分获胜
-    BombDefusal        // 爆破：T 下包 / CT 拆包
+    BombDefusal,       // 爆破：T 下包 / CT 拆包
+    Practice           // 跑图模式：全图购枪、无限金钱、30 分钟限时自由演练
 };
 
 // 武器槽参数表（slot: 0=主武器, 1=副武器, 2=近战）
@@ -144,13 +145,15 @@ public:
             unsigned shot = 0;
             float inaccuracy = 0;
             float recoilAngle = 0;
+            float recoilHold = 0;
             void Recover(float dt) {
                 if (weapon == WeaponId::None)
                     return;
-                const float decay =
-                    std::exp(-2.302585093f * dt / std::max(.02f, Ballistics::Get(weapon).recovery));
-                recoilAngle *= decay;
-                inaccuracy *= decay;
+                const float decayRate = 2.302585093f / std::max(.02f, Ballistics::Get(weapon).recovery);
+                const float recoilDt = std::max(0.0f, dt - recoilHold);
+                recoilHold = std::max(0.0f, recoilHold - dt);
+                if (recoilDt > 0.0f) recoilAngle *= std::exp(-decayRate * recoilDt);
+                inaccuracy *= std::exp(-decayRate * dt);
                 if (std::abs(recoilAngle) < .0001f && inaccuracy < .0001f)
                     *this = {};
             }
@@ -172,10 +175,14 @@ public:
         std::vector<EquipmentRecord> armorEquipment;
 
         Vec2 BallisticKick() const {
-            const auto &state = fireStates[weaponSlot];
-            if (state.weapon != CurrentWeapon().id) return {};
-            return {std::cos(aimAngle+state.recoilAngle)-std::cos(aimAngle),
-                    std::sin(aimAngle+state.recoilAngle)-std::sin(aimAngle)};
+            const float recoil = WeaponRecoilAngle();
+            if (recoil == 0.0f) return {};
+            return {std::cos(aimAngle + recoil) - std::cos(aimAngle),
+                    std::sin(aimAngle + recoil) - std::sin(aimAngle)};
+        }
+        float WeaponRecoilAngle() const {
+            const auto& state = fireStates[weaponSlot];
+            return state.weapon == CurrentWeapon().id ? state.recoilAngle : 0.0f;
         }
         float BallisticInaccuracy() const {
             const auto &state = fireStates[weaponSlot];
@@ -183,7 +190,8 @@ public:
         }
         void ApplyWeaponRecoil(float scope) {
             equipment[weaponSlot].used = true;
-            const auto id = CurrentWeapon().id;
+            const auto& weapon = CurrentWeapon();
+            const auto id = weapon.id;
             auto &state = fireStates[weaponSlot];
             if (state.weapon != id) {
                 state = {};
@@ -192,8 +200,11 @@ public:
             const auto step = Ballistics::Recoil(id, state.shot++, scope);
             const float degrees = std::hypot(step.x, step.y) / Tuning::DegreesToRadians;
             const float remaining = std::remainder(-Tuning::Pi*.5f-EffectiveAim(),Tuning::Pi*2.f);
-            const float impulse = std::max(CurrentWeapon().recoilKickDeg,degrees*1.4f)*Tuning::DegreesToRadians;
+            const float impulse = std::max(weapon.recoilKickDeg, degrees * 1.4f) * Tuning::DegreesToRadians;
             state.recoilAngle = std::remainder(state.recoilAngle+std::copysign(std::min(impulse,std::abs(remaining)),remaining),Tuning::Pi*2.f);
+            // Keep the accumulated angle through the next automatic shot, including tick rounding.
+            state.recoilHold = weapon.automatic ?
+                std::max(Tuning::RecoilRecoveryDelay, weapon.cooldown + 1.0f / 60.0f) : Tuning::RecoilRecoveryDelay;
             const auto &p = Ballistics::Get(id);
             state.inaccuracy += p.fire[id == WeaponId::Negev && state.shot >= 8 ? 1 : scope >= .5f ? 1 : 0];
         }
@@ -202,17 +213,14 @@ public:
                 state.Recover(dt);
         }
         Vec2 EffectiveAimVector() const {
-            const auto kick = BallisticKick();
-            const float x = std::cos(aimAngle) + kick.x, y = std::sin(aimAngle) + kick.y;
-            return {x * std::cos(aimKick) - y * std::sin(aimKick),
-                    x * std::sin(aimKick) + y * std::cos(aimKick)};
+            const float angle = aimAngle + aimKick + WeaponRecoilAngle();
+            return {std::cos(angle), std::sin(angle)};
         }
         float EffectiveAim() const {
-            const auto direction = EffectiveAimVector();
-            return std::atan2(direction.y, direction.x);
+            return std::remainder(aimAngle + aimKick + WeaponRecoilAngle(), Tuning::Pi * 2.0f);
         }
         float RecoilAngle() const {
-            return std::remainder(EffectiveAim() - aimAngle, Tuning::Pi * 2);
+            return std::remainder(aimKick + WeaponRecoilAngle(), Tuning::Pi * 2.0f);
         }
         float RecoilOffsetX() const {
             return (EffectiveAimVector().x - std::cos(aimAngle)) * aimDistance;
@@ -1030,6 +1038,7 @@ public:
     bool IsBuyPhaseFor(ActorId actorId) const {
         const Player* p = FindActor(actorId);
         if (!p || !p->alive) return false;
+        if (mode_ == MatchMode::Practice) return !teams_.MatchOver();
         if (mode_ == MatchMode::DeathMatch) return IsActorInBuyZone(actorId);
         if (teams_.MatchOver()) return false;
         return round_.Elapsed() <= Tuning::BuyWindowSeconds;
@@ -1059,6 +1068,7 @@ public:
         return &a != &b && IsHostileTeam(a.team, b.team);
     }
     bool IsDeathMatch() const { return mode_ == MatchMode::DeathMatch; }
+    bool IsPractice()   const { return mode_ == MatchMode::Practice; }
     int  GetPlayerArmor()     const { return LocalActor().armor; }
     int  GetPlayerHealth()    const { return LocalActor().health; }
     int  GetPlayerMaxHealth() const { return LocalActor().maxHealth; }

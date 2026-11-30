@@ -1,4 +1,5 @@
 #pragma once
+#include "../Core/MenuChickenLimits.hpp"
 #include <SDL2/SDL.h>
 #include <algorithm>
 #include <array>
@@ -33,15 +34,16 @@ public:
     int Height() const { return height_; }
     const std::string& LastError() const { return lastError_; }
     void SetScene(int index, bool immediate = false);
+    void SetChickenCount(int count);
     int SceneIndex() const { return sceneIndex_; }
     SDL_Texture* ScenePreview(int index) const { return scenePreviews_[std::clamp(index, 0, 2)]; }
     void SetPresentationAspect(float aspect) { presentationAspect_ = std::clamp(aspect, 1.0f, 4.0f); }
 
     // ---- 主菜单 3D 交互 ----
-    // 索引：0/1 号槽位原为 T/CT，已随角色移除（2026-11-25）不再可选；2/3/4=三只小鸡
-    static constexpr int kObjectCount = 5;
+    // 索引：0/1 号槽位原为 T/CT，已随角色移除（2026-11-25）不再可选；2 起为小鸡
+    static constexpr int kObjectCount = MenuChickenLimits::ObjectCount;
     int HitTestNormalized(float u, float v) const;   // u/v 为 3D 纹理坐标，左上原点
-    void SetHoveredObject(int index) { hoveredObject_ = (index >= 0 && index < 2) ? -1 : index; }
+    void SetHoveredObject(int index) { hoveredObject_ = (index >= 2 && index < 2 + ActiveChickenCount()) ? index : -1; }
     int  HoveredObject() const { return hoveredObject_; }
     void SetFocusedObject(int index);
     int  FocusedObject() const { return focusedObject_; }
@@ -50,12 +52,12 @@ public:
     void SetFocusWeapon(int option) { focusWeapon_ = option; }
 
     // ---- 自定义（Phase 1/2）----
-    // 每项按对象索引：0/1 号槽位原为 T/CT（已移除，保留字段以免存档结构变化），2..4=三只小鸡
+    // 每项按对象索引：0/1 号槽位原为 T/CT（已移除，保留字段以免存档结构变化），2 起为小鸡
     struct Customization {
-        int color[5]     = { 0, 0, 0, 0, 0 };   // 角色调色板 / 小鸡羽色
-        int pose[5]      = { 0, 0, 0, 0, 0 };   // 动画选项
+        int color[kObjectCount] = {};   // 角色调色板 / 小鸡羽色
+        int pose[kObjectCount] = {};   // 动画选项
         int weapon[2]    = { 0, 0 };            // T/CT 手持武器（节点）
-        int accessory[5] = { 0, 0, 0, 0, 0 };   // 0=无
+        int accessory[kObjectCount] = {};   // 0=无
     };
     void SetCustomization(const Customization& c);
     const Customization& GetCustomization() const { return custom_; }
@@ -213,7 +215,9 @@ private:
         float speed = 0.8f;
         float movementSpeed = 0.0f;
     };
-    std::array<ChickenState, 3> chickenState_{};
+    int chickenCount_ = MenuChickenLimits::DefaultCount;
+    int ActiveChickenCount() const { return std::min(chickenCount_, static_cast<int>(chickens_.size())); }
+    std::array<ChickenState, MenuChickenLimits::MaxCount> chickenState_{};
     std::mt19937 chickenRng_{ std::random_device{}() };
     // Menu_Walk keeps one original stride, baked into a four-second clip.
     static constexpr float kChickenModelHeight = 1.843f;
@@ -235,6 +239,8 @@ private:
     void InitChickenState();
     void UpdateChickens(float dt);
     void PickChickenTarget(int index);
+    void LoadChickens(int count);
+    float ChickenHalfWidth(int index, float z) const;
     bool LoadModels();
     float ActorStageX(int actor) const;
 
