@@ -46,7 +46,6 @@ public:
     bool netDiagRequested = false;
     bool chatAllRequested = false;
     bool chatTeamRequested = false;
-    int  tacticalPingKindRequested = -1;
 
     void SetBindings(const KeyBindings& value) {
         if (bindings.keys != value.keys) { held_.fill(false); pressed_.fill(false); released_.fill(false); }

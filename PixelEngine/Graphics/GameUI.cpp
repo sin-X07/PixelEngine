@@ -3998,7 +3998,7 @@ void GameUI::DrawCombatHints(const KeyBindings &bindings) {
     const auto *viewport = ImGui::GetMainViewport();
     const GameAction actions[] = {GameAction::Fire,     GameAction::Scope,      GameAction::Reload,
                                   GameAction::Interact, GameAction::Stealth,    GameAction::Buy,
-                                  GameAction::Drop,     GameAction::QuickSwitch};
+                                  GameAction::Drop,     GameAction::QuickSwitch, GameAction::TacticalPing};
     auto keyLabel = [&](GameAction action) {
         const InputBinding input = bindings[action];
         if (input.device == InputBinding::Device::Mouse) {
@@ -4175,6 +4175,17 @@ void GameUI::DrawChatHud(const ChatHudCtx &ctx) {
         const bool submitted = ImGui::InputText(
             "##chatInput", chatBuf, sizeof(chatBuf),
             ImGuiInputTextFlags_EnterReturnsTrue);
+        // 将输入框屏幕矩形实时同步给 SDL2 / 系统 IME，确保中文候选框精准贴合聊天输入框显示
+        {
+            const ImVec2 rMin = ImGui::GetItemRectMin();
+            const ImVec2 rMax = ImGui::GetItemRectMax();
+            SDL_Rect imeRect;
+            imeRect.x = static_cast<int>(std::lround(rMin.x));
+            imeRect.y = static_cast<int>(std::lround(rMin.y));
+            imeRect.w = std::max(1, static_cast<int>(std::lround(rMax.x - rMin.x)));
+            imeRect.h = std::max(1, static_cast<int>(std::lround(rMax.y - rMin.y)));
+            SDL_SetTextInputRect(&imeRect);
+        }
         if (submitted) {
             std::string msg(chatBuf);
             chatBuf[0] = '\0';
@@ -4239,6 +4250,121 @@ void GameUI::DrawTacticalPingsWorld(const std::vector<TacticalPingView> &pings) 
             ImVec2(boxMin.x + UI(2), boxMax.y - UI(2.5f)),
             ImVec2(boxMin.x + UI(2) + (boxMax.x - boxMin.x - UI(4)) * lifeFrac, boxMax.y - UI(0.5f)),
             col, UI(1));
+    }
+}
+
+void GameUI::DrawPingWheel(const PingWheelCtx& ctx) {
+    if (imGuiUI_) imGuiUI_->PrepareFrostedGlass();
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    if (!viewport) return;
+    const ImVec2 wp = viewport->WorkPos;
+    const ImVec2 ws = viewport->WorkSize;
+
+    ImGui::SetNextWindowPos(wp);
+    ImGui::SetNextWindowSize(ws);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    ImGui::Begin("PingWheelRoot", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                 ImGuiWindowFlags_NoBringToFrontOnFocus);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    // 轻压暗遮罩（保留战场可视性）
+    dl->AddRectFilled(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), IM_COL32(6, 10, 14, 96));
+
+    const float outerR = std::clamp(std::min(ws.x, ws.y) * 0.25f, UI(150.0f), UI(220.0f));
+    RadialWheel::Layout layout;
+    layout.centerX     = wp.x + ws.x * 0.5f;
+    layout.centerY     = wp.y + ws.y * 0.5f;
+    layout.outerRadius = outerR;
+    layout.innerRadius = outerR * 0.34f;
+    layout.sectorCount = 4;
+
+    std::vector<RadialWheel::SectorItem> items(4);
+    items[0].id = "enemy";   items[0].label = "发现敌人"; items[0].subLabel = "高危警报";
+    items[0].hasSwatch = true; items[0].swatchColor = IM_COL32(246, 78, 78, 255);
+    items[1].id = "regroup"; items[1].label = "集合";     items[1].subLabel = "靠拢集结";
+    items[1].hasSwatch = true; items[1].swatchColor = IM_COL32(72, 198, 248, 255);
+    items[2].id = "attack";  items[2].label = "进攻下包"; items[2].subLabel = "推进目标";
+    items[2].hasSwatch = true; items[2].swatchColor = IM_COL32(250, 188, 56, 255);
+    items[3].id = "defend";  items[3].label = "回防";     items[3].subLabel = "收缩协防";
+    items[3].hasSwatch = true; items[3].swatchColor = IM_COL32(94, 224, 134, 255);
+
+    const ImGuiIO& io = ImGui::GetIO();
+    const RadialWheel::HitResult hit = layout.HitTest(io.MousePos.x, io.MousePos.y);
+    int hoveredSector = (hit.region == RadialWheel::HitRegion::Sector) ? hit.sector : -1;
+    // 若鼠标划出外圈，仍按方向锁定对应扇区，方便快速甩鼠标松手标点
+    if (hit.region == RadialWheel::HitRegion::Outside) {
+        const float dx = io.MousePos.x - layout.centerX;
+        const float dy = io.MousePos.y - layout.centerY;
+        const float step = RadialWheel::kTwoPi / 4.0f;
+        const float start0 = -RadialWheel::kPi * 0.5f - step * 0.5f;
+        float rel = std::fmod(std::atan2(dy, dx) - start0, RadialWheel::kTwoPi);
+        if (rel < 0.0f) rel += RadialWheel::kTwoPi;
+        hoveredSector = std::clamp(static_cast<int>(std::floor(rel / step)), 0, 3);
+    }
+    const bool hoveredCenter = (hit.region == RadialWheel::HitRegion::Center);
+
+    // 交互判定：支持“按住划选松手秒发”、“点击扇区”、“数字键 1-4”以及“右键/Esc/中心取消”
+    int selectedKind = -1;
+    bool cancelled = false;
+    if (ctx.windowFocused) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+            cancelled = true;
+        } else if (ImGui::IsKeyPressed(ImGuiKey_1, false)) {
+            selectedKind = 0;
+        } else if (ImGui::IsKeyPressed(ImGuiKey_2, false)) {
+            selectedKind = 1;
+        } else if (ImGui::IsKeyPressed(ImGuiKey_3, false)) {
+            selectedKind = 2;
+        } else if (ImGui::IsKeyPressed(ImGuiKey_4, false)) {
+            selectedKind = 3;
+        } else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            if (hoveredCenter) cancelled = true;
+            else if (hoveredSector >= 0) selectedKind = hoveredSector;
+        } else if (ctx.triggerReleased) {
+            if (hoveredSector >= 0) {
+                selectedKind = hoveredSector;
+            } else if (ctx.heldSeconds >= 0.22f) {
+                cancelled = true; // 长按但停留在中心区松手 -> 取消
+            }
+            // 短按（<0.22s）且停在中心区 -> 保持轮盘打开，允许玩家接着点击选择
+        }
+    }
+
+    RadialWheel::DrawStyle style;
+    style.ui = imGuiUI_;
+    style.opacity = 1.0f;
+    style.hoveredSector = hoveredSector;
+    style.hoveredCenter = hoveredCenter;
+    style.pressedSector = (ImGui::IsMouseDown(ImGuiMouseButton_Left) && hoveredSector >= 0) ? hoveredSector : -1;
+    style.pressedCenter = (ImGui::IsMouseDown(ImGuiMouseButton_Left) && hoveredCenter);
+    style.kbIndex = -1;
+    style.centerIsBack = false;
+
+    if (hoveredCenter) {
+        style.centerTitle = "取消标点";
+        style.centerSubtitle = "点击或按 Esc";
+    } else if (hoveredSector >= 0 && hoveredSector < 4) {
+        style.centerTitle = items[hoveredSector].label;
+        style.centerSubtitle = "松开或左键发送";
+    } else {
+        style.centerTitle = "战术标点";
+        style.centerSubtitle = ctx.triggerKeyLabel + " / 1-4";
+    }
+
+    RadialWheel::DrawWheel(dl, layout, items, style);
+
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+
+    if (cancelled) {
+        if (ctx.onCancel) ctx.onCancel();
+    } else if (selectedKind >= 0 && selectedKind < 4) {
+        if (ctx.onSelect) ctx.onSelect(selectedKind);
     }
 }
 

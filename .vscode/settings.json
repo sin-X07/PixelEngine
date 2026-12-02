@@ -1,3 +1,4 @@
 {
-    "cmake.sourceDirectory": "D:/BJTU/Cpp/Outstanding Projects/PixelEngine/PixelEngine"
+    "cmake.sourceDirectory": "D:/BJTU/Cpp/Outstanding Projects/PixelEngine/PixelEngine",
+    "python-envs.defaultEnvManager": "ms-python.python:system"
 }

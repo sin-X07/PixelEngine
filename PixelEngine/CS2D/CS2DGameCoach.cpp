@@ -424,19 +424,6 @@ void CS2DSimulation::CoachThink(Team t, const CoachEvent& ev) {
         ev.type == CoachEventType::DefuseAborted;
 
     if (st.plan.valid && clockSec_ < st.planExpiresAt && !bombPlanted_ && softEv) {
-        // T16：减员变速解拦截——soft 事件且计划有效时，意图不变、tempo 可调。
-        const Tempo before = st.plan.tempo;
-        if (ev.type == CoachEventType::EnemyDown) {
-            st.plan.tempo = Tempo::Fast;
-        } else if (ev.type == CoachEventType::AllyDown) {
-            st.plan.tempo = Tempo::Slow;
-        }
-        if (st.plan.tempo != before) {
-            std::cout << "[Coach] " << TeamName(t) << " 减员变速 KEEP "
-                      << IntentName(st.plan.intent)
-                      << " tempo " << TempoKey(before) << "->" << TempoKey(st.plan.tempo)
-                      << " (intent 不变)" << std::endl;
-        }
         if (st.callsThisRound > 0) --st.callsThisRound;
         std::cout << "[Coach] " << TeamName(t) << " KEEP plan "
                   << IntentName(st.plan.intent)
@@ -1016,21 +1003,6 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
     // T15：情报 heat 全量——热侧避开、冷侧主攻。
     const float heatA = IntelFor(t).HeatOfSide(world_.get(), "A");
     const float heatB = IntelFor(t).HeatOfSide(world_.get(), "B");
-    // T32：分侧敌人数（存活 + 近期接触，区别于 heat）。
-    int enemyCountA = 0, enemyCountB = 0;
-    for (const auto& b : actors_) {
-        if (!b.IsActive() || !b.alive || b.team == t) continue;
-        const std::string ea = world_ ? world_->FindAreaAt(b.x, b.y) : std::string();
-        const char cs = AreaSideOf(ea);
-        if (cs == 'A') ++enemyCountA;
-        else if (cs == 'B') ++enemyCountB;
-    }
-    for (const auto& c : ContactsOf(t)) {
-        const std::string ca = world_ ? world_->FindAreaAt(c.x, c.y) : std::string();
-        const char cs = AreaSideOf(ca);
-        if (cs == 'A') ++enemyCountA;
-        else if (cs == 'B') ++enemyCountB;
-    }
     // T31：我方站位分布——某区我方 ≥1 人存活且无近期接触 → "已控"。
     auto sideAllyCount = [&](char side) -> int {
         int n = 0;
@@ -1296,15 +1268,13 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
         plan.reason = "常规守点，A/B 各两人压中路";
         plan.templateDefault = true;
 
-        // T14：敌枪构成——敌狙多 → 慢打/避长廊（tempo=Slow，不冒进）。
+        // T14：敌枪构成（去全知：仅统计己方已观察到的存活敌方武器）
         int sniper = 0;
-        for (const auto& b : actors_) {
-            if (!b.IsActive() || !b.alive || b.team == t) continue;
-            WeaponId bestW = WeaponId::None;
-            for (int slot = 0; slot <= 1; ++slot) {
-                if (b.weapons[slot] != WeaponId::None) { bestW = b.weapons[slot]; break; }
-            }
-            if (bestW != WeaponId::None && WeaponDB::Get(bestW).cls == WeaponClass::Sniper) ++sniper;
+        const auto& observed = observedEnemyWeapons_[t == Team::CT ? 1 : 0];
+        for (const auto& [enemyId, wid] : observed) {
+            const Player* ep = FindActor(enemyId);
+            if (!ep || !ep->IsActive() || !ep->alive || ep->team == t) continue;
+            if (wid != WeaponId::None && WeaponDB::Get(wid).cls == WeaponClass::Sniper) ++sniper;
         }
 
         // T13：敌方习惯——敌方最近主攻侧（记忆字段）。
@@ -2408,10 +2378,17 @@ BuyPlan CS2DSimulation::DecideBuyPlan(Team t) const {
 
     const CoachState& st = CoachFor(t);
 
-    // T19：赛点 / 半场末 → 强起（除非经济实在允许满起）。
-    const bool matchPoint = (teams_.ScoreT() == teams_.ScoreToWin() - 1 ||
-                             teams_.ScoreCT() == teams_.ScoreToWin() - 1);
-    if (matchPoint && avg < 3500 && avg >= 1800) return BuyPlan::Force;
+    // T19：赛点或半场末局（第12/24回合）→ 钱在下局会重置或比赛结束，严禁保枪/Eco，强起全花光
+    const bool finalHalfOrMatch =
+        (round_.RoundNumber() == TeamManager::kHalfRounds ||
+         round_.RoundNumber() == TeamManager::kHalfRounds * 2 ||
+         teams_.ScoreT() == teams_.ScoreToWin() - 1 ||
+         teams_.ScoreCT() == teams_.ScoreToWin() - 1);
+    if (finalHalfOrMatch) {
+        if (avg >= 3500) return BuyPlan::Full;
+        if (avg >= 2600) return BuyPlan::Half;
+        return BuyPlan::Force;
+    }
 
     // 真正该保枪时优先 Eco；否则再按余额分 Half/Force/Full。
     if (ShouldSaveNow(t)) return BuyPlan::Eco;
@@ -2461,8 +2438,14 @@ const char* CS2DSimulation::BuyPlanLabel(BuyPlan p) {
 //   4) 经济确实崩（已有阈值）
 bool CS2DSimulation::ShouldSaveNow(Team t) const {
     if (bombPlanted_) return false;
-    // 手枪局必须买：800 经济下"保枪"等于白送一回合，还会把买枪档位倒退成 Eco。
-    if (round_.RoundNumber() <= 1) return false;
+    // 手枪局（第1/13回合）与半场末局/赛点局严禁保枪
+    if (IsPistolRound()) return false;
+    if (round_.RoundNumber() == TeamManager::kHalfRounds ||
+        round_.RoundNumber() == TeamManager::kHalfRounds * 2 ||
+        teams_.ScoreT() >= teams_.ScoreToWin() - 1 ||
+        teams_.ScoreCT() >= teams_.ScoreToWin() - 1) {
+        return false;
+    }
     if (GetRoundElapsed() > 45.0f) return false;
     if (AliveCount(t) > AliveCount(TeamManager::Opponent(t))) return false;
 

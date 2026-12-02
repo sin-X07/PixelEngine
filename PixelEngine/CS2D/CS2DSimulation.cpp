@@ -240,8 +240,22 @@ void CS2DSimulation::ResetToNewMatch() {
     grenades_.clear();
     smokes_.clear();
     smokeBlasts_.clear();
+    smokeBulletHoles_.clear();
     fires_.clear();
     decoys_.clear();
+    lastDeathTimer_ = 0.0f;
+    lastDeathTeam_ = Team::None;
+    teamTrade_[0] = {};
+    teamTrade_[1] = {};
+    observedEnemyWeapons_[0].clear();
+    observedEnemyWeapons_[1].clear();
+    molotovEscapeCooldown_[0] = 0.0f;
+    molotovEscapeCooldown_[1] = 0.0f;
+    earlySmokeCount_[0] = 0;
+    earlySmokeCount_[1] = 0;
+    defuseSmokeUsed_ = false;
+    plantSmokeUsed_ = false;
+    lineupCooldowns_.assign(tactics_.lineups.size(), 0.0f);
     matchOverAnnounced_ = false;
     matchOverTimer_ = 0.0f;
     killFeed_.clear();
@@ -305,6 +319,7 @@ void CS2DSimulation::ResetToNewMatch() {
     for (size_t i = 0; i < actors_.size(); ++i) {
         if (actors_[i].IsBot()) {
             actorAi_[i].difficulty = tactics_.botProfile / 2;
+            InitBotPersonality(i);
         }
     }
 
@@ -1649,6 +1664,7 @@ void CS2DSimulation::ReplaceNetworkDynamicObjects(std::vector<Grenade> grenades,
 }
 
 void CS2DSimulation::PushNetworkBulletVisual(const Presentation::BulletVisualSegment& seg) {
+    RecordSmokeBulletHoles(seg.fromX, seg.fromY, seg.toX, seg.toY, seg.weapon);
     bulletVisuals_.push_back(seg);
     if (bulletVisuals_.size() > Presentation::kBulletVisualMaxSegments) {
         const std::size_t drop = bulletVisuals_.size() - Presentation::kBulletVisualMaxSegments;
@@ -1736,6 +1752,7 @@ void CS2DSimulation::ClearNetworkRoundFx() {
     ++purchaseEpoch_;
     blasts_.clear();
     smokeBlasts_.clear();
+    smokeBulletHoles_.clear();
     bulletVisuals_.clear();
     decoys_.clear();
     nextBulletVisualId_ = 1;

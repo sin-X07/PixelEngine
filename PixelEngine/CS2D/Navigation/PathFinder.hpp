@@ -19,6 +19,13 @@ class PathFinder {
 public:
     using Point = std::pair<float, float>;
 
+    struct DynamicHazard {
+        float x = 0.0f;
+        float y = 0.0f;
+        float radius = 60.0f;
+        float costPenalty = 18.0f;
+    };
+
     // 按地图重建可行走网格（agentRadius: 角色半径，单位世界像素）
     void Build(const CS2DWorld& world, float agentRadius = 3.5f);
 
@@ -27,7 +34,8 @@ public:
     // 寻路：从 (sx,sy) 到 (tx,ty)，输出世界坐标路点（不含起点）
     // 起点/终点会吸附到最近可行走格；不可达返回 false
     bool FindPath(float sx, float sy, float tx, float ty,
-                  std::vector<Point>& outPath) const;
+                  std::vector<Point>& outPath,
+                  const std::vector<DynamicHazard>* hazards = nullptr) const;
 
     // 两点之间是否被墙体阻挡（网格级 DDA）
     bool HasLineOfSight(float x1, float y1, float x2, float y2) const;
@@ -48,6 +56,11 @@ private:
     std::vector<uint8_t> neighborMasks_;
     std::vector<int> components_;
     std::array<int, 8> neighborOffsets_{};
+    mutable std::vector<float> workG_;
+    mutable std::vector<int> workCame_;
+    mutable std::vector<uint32_t> workStamp_;
+    mutable std::vector<uint8_t> workClosed_;
+    mutable uint32_t searchStamp_ = 0;
 
     // 世界坐标 → 格坐标
     int ColOf(float x) const;
@@ -61,9 +74,11 @@ private:
     bool SnapToWalkable(int& col, int& row, int maxRadius = 8) const;
 
     // A* 核心
-    bool AStar(int sc, int sr, int tc, int tr, std::vector<int>& outCells) const;
+    bool AStar(int sc, int sr, int tc, int tr, std::vector<int>& outCells,
+               const std::vector<DynamicHazard>* hazards) const;
 
     // 把格路径拉直为世界路点
     void SmoothPath(const std::vector<int>& cells,
-                    std::vector<Point>& outPath) const;
+                    std::vector<Point>& outPath,
+                    const std::vector<DynamicHazard>* hazards = nullptr) const;
 };

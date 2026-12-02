@@ -323,6 +323,15 @@ if(BUILD_GAMEPLAY_TESTS)
     endif()
     add_dependencies(pixelsim_event_test SyncEngineAssets)
 
+    add_executable(bot_improver_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/bot_improver_test.cpp"
+    )
+    target_link_libraries(bot_improver_test PRIVATE PixelSim)
+    if(MINGW)
+        target_link_options(bot_improver_test PRIVATE -mconsole -static -static-libgcc -static-libstdc++)
+    endif()
+    add_dependencies(bot_improver_test SyncEngineAssets)
+
     add_executable(pixelnet_test
         "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pixelnet_test.cpp"
     )

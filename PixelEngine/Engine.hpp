@@ -272,6 +272,18 @@ private:
     bool netDiagVisible_ = false;
     bool chatInputOpen_ = false;
     bool chatTeamOnly_ = false;
+    bool   pingWheelOpen_            = false;
+    bool   pingWheelTriggerReleased_ = false;
+    Uint64 pingWheelOpenedMs_        = 0;
+    float  pingWheelWorldX_          = 0.0f;
+    float  pingWheelWorldY_          = 0.0f;
+    struct LocalTacticalPing {
+        int    kind       = 0;
+        float  x          = 0.0f;
+        float  y          = 0.0f;
+        double expiresSec = 0.0;
+    };
+    std::vector<LocalTacticalPing> localPings_;
     std::unique_ptr<ServerSession> netServer_;
     std::unique_ptr<PixelNet::LoopbackTransport> netHostServerLoopback_;
     std::unique_ptr<PixelNet::LoopbackTransport> netHostClientLoopback_;

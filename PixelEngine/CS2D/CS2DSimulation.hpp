@@ -422,11 +422,37 @@ public:
         BackOff
     };
 
+    enum class BotAimMode {
+        Mixed = 0,
+        Head,
+        Body
+    };
+
+    struct BotPersonality {
+        float aggression = 1.0f;
+        float reactionMul = 1.0f;
+        float turnRateMul = 1.0f;
+        float headBias = 0.0f;
+        float crouchBias = 1.0f;
+        float smokeThresholdOffset = 0.0f;
+        WeaponId preferredRifle = WeaponId::None;
+    };
+
+    struct BotDebugOverrides {
+        BotAimMode aimMode = BotAimMode::Mixed;
+        bool enableNades = true;
+        bool enableTeamDrop = true;
+        bool enableFakeDefuse = true;
+        bool enablePersonalities = true;
+    };
+
     struct BotRuntime {
         int difficulty = 2;
+        BotPersonality personality{};
         float settleTimer = 0.0f;
         ActorId perceivedTarget = kInvalidActorId;
         float dodgeX = 0.0f, dodgeY = 0.0f;
+        float dodgeTimer = 0.0f;
         bool wasMoving = false;
         struct Alert { ActorId enemyId = kInvalidActorId; float perceivedAt = 0.0f, expireAt = 0.0f, lastPerceivedAt = 0.0f; };
         std::array<Alert, 3> alerts{};
@@ -517,6 +543,40 @@ public:
         float nadeFailX = 0.0f, nadeFailY = 0.0f;
         float nadeFailAt = -1e9f;
 
+        // 协同、换弹、狙击、假拆、背闪与卡住升级状态
+        bool  tradeActive = false;
+        float tradeX = 0.0f, tradeY = 0.0f;
+        float tradeTimer = 0.0f;
+        ActorId assistMateId = kInvalidActorId;
+        float assistX = 0.0f, assistY = 0.0f;
+        float assistTimer = 0.0f;
+        float reloadInterruptCooldown = 0.0f;
+        float nadeThrowLockTimer = 0.0f;
+        float nadeProbFailCooldown = 0.0f;
+        float molotovHurtAccum = 0.0f;
+        float flashDodgeTimer = 0.0f;
+        float flashDodgeAngle = 0.0f;
+        std::array<std::uint32_t, 4> rolledFlashIds{};
+        int   rolledFlashCount = 0;
+        float sniperScopeTimer = 0.0f;
+        float sniperPeekBackTimer = 0.0f;
+        float lastLateralDir = 0.0f;
+        float fakeDefuseHoldTimer = 0.0f;
+        float fakeDefuseSearchTimer = 0.0f;
+        float fakeDefuseCooldown = 0.0f;
+        int   fakeDefuseCount = 0;
+        bool  pendingDefuseRestore = false;
+        float stuckWindowStart = 0.0f;
+        float stuckWindowX = 0.0f, stuckWindowY = 0.0f;
+        float stuckMaxSpeed = 0.0f;
+        int   stuckJumpCount = 0;
+        int   stuckFailCount = 0;
+        float blacklistGoalX = 0.0f, blacklistGoalY = 0.0f;
+        float blacklistTimer = 0.0f;
+        bool  crouchCommitted = false;
+        ActorId crouchTarget = kInvalidActorId;
+        float crouchRollTimer = 0.0f;
+
         ActorId traceTarget = kInvalidActorId;
         int   traceStance   = 0;
         int   traceManeuver = 0;
@@ -545,6 +605,7 @@ public:
     };
 
     struct Grenade {
+        std::uint32_t uid = 0;
         std::uint64_t equipmentId = 0;
         float    x = 0.0f, y = 0.0f;
         float    vx = 0.0f, vy = 0.0f;
@@ -593,8 +654,9 @@ public:
         float expandTime = 1.6f;
         float seed = 0.0f;
 
-        SmokeField::Volume Optics(const std::vector<SmokeField::Blast>* blasts = nullptr) const {
-            return SmokeField::MakeVolume(x, y, radius, age, expandTime, life, blasts);
+        SmokeField::Volume Optics(const std::vector<SmokeField::Blast>* blasts = nullptr,
+                                  const std::vector<SmokeField::BulletHole>* bulletHoles = nullptr) const {
+            return SmokeField::MakeVolume(x, y, radius, age, expandTime, life, blasts, bulletHoles);
         }
     };
 
@@ -837,6 +899,10 @@ public:
 
     const std::vector<SquadOrder>& GetSquadOrders() const { return actorSquad_; }
     const std::vector<EnemyContact>& GetContactsOfTeam(Team t) const { return ContactsOf(t); }
+    const std::map<ActorId, WeaponId>& GetObservedEnemyWeapons(Team t) const {
+        return observedEnemyWeapons_[t == Team::CT ? 1 : 0];
+    }
+    const TacticalIntel& Intel(Team t) const { return IntelFor(t); }
     float GetLastDeathX() const { return lastDeathX_; }
     float GetLastDeathY() const { return lastDeathY_; }
     float GetLastDeathTimer() const { return lastDeathTimer_; }
@@ -910,8 +976,14 @@ public:
 
     // ---- 阵营 / 回合 ----
     MatchMode  GetMatchMode() const { return mode_; }
-    void       SetRngSeed(uint32_t seed) { rng_.seed(seed); }
+    void       SetRngSeed(uint32_t seed) {
+        rng_.seed(seed);
+        humanizerRng_.seed(seed ^ 0x9E3779B9u);
+    }
     void       SetMatchMode(MatchMode m) { mode_ = m; }
+    BotDebugOverrides& MutableBotDebug() { return botDebug_; }
+    const BotDebugOverrides& BotDebug() const { return botDebug_; }
+    void       SetBotAimMode(BotAimMode mode) { botDebug_.aimMode = mode; }
 
     int  GetScoreT()     const { return teams_.ScoreT(); }
     int  GetScoreCT()    const { return teams_.ScoreCT(); }
@@ -1154,6 +1226,7 @@ protected:
     std::vector<Grenade> grenades_;
     std::vector<SmokeCloud> smokes_;
     std::vector<SmokeField::Blast> smokeBlasts_;
+    std::vector<SmokeField::BulletHole> smokeBulletHoles_;
     std::vector<FireZone>   fires_;
     std::vector<Decoy> decoys_;
 
@@ -1257,6 +1330,7 @@ protected:
     std::string AreaHint(const std::string& intentTarget) const;
     unsigned purchaseEpoch_ = 1;
     std::uint64_t nextEquipmentId_ = 1;
+    std::uint32_t nextGrenadeUid_ = 1;
 
     void DropEquipmentOnDeath(Player& victim);
     void ResetFootstepStride();
@@ -1280,6 +1354,20 @@ protected:
     float lastDeathX_ = 0.0f, lastDeathY_ = 0.0f;
     Team  lastDeathTeam_ = Team::None;
     float lastDeathTimer_ = 0.0f;
+    struct TeamTradeInfo {
+        bool  valid = false;
+        float x = 0.0f, y = 0.0f;
+        float timer = 0.0f;
+        ActorId victimId = kInvalidActorId;
+    };
+    std::array<TeamTradeInfo, 2> teamTrade_{};
+    std::array<std::map<ActorId, WeaponId>, 2> observedEnemyWeapons_{};
+    float molotovEscapeCooldown_[2] = {0.0f, 0.0f};
+    int   earlySmokeCount_[2] = {0, 0};
+    bool  defuseSmokeUsed_ = false;
+    bool  plantSmokeUsed_ = false;
+    std::vector<float> lineupCooldowns_;
+    BotDebugOverrides botDebug_{};
     float defuseRemaining_ = 0.0f;
     float defuseProgress_ = 0.0f;
 
@@ -1324,6 +1412,7 @@ protected:
     static constexpr float BOT_RESPAWN_DELAY = 3.0f;
 
     std::mt19937 rng_;
+    std::mt19937 humanizerRng_{0x5EED1234u};
     std::uniform_real_distribution<float> angleDist_{0.0f, 6.283185f};
     LagSampleFn lagSampler_{};
     std::uint32_t lagCompServerTick_ = 0;
@@ -1410,8 +1499,13 @@ protected:
     void ApplyAvoidance(float& vx, float& vy, float sepX, float sepY) const;
     void UpdateBullets(float dt);
     void UpdateGrenades(float dt);
-    void ThrowGrenade(Player& thrower, float aimAngle, float targetDistance = -1.0f);
-    bool PlanGrenadeThrow(const Player& bot, float tx, float ty, float& outAngle) const;
+    void ThrowGrenade(Player& thrower, float aimAngle, float targetDistance = -1.0f, float overrideSpeed = -1.0f);
+    bool PlanGrenadeThrow(const Player& bot, float tx, float ty, float& outAngle, WeaponId type = WeaponId::None) const;
+    bool IsGrenadeSafeForAllies(const Player& bot, WeaponId type, float landX, float landY) const;
+    bool IsGrenadeOverlapRedundant(WeaponId type, float landX, float landY) const;
+    WeaponId SelectIntelGrenade(const Player& bot, float targetX, float targetY, bool enemyKnown) const;
+    bool IsBotExposedToEnemies(const Player& bot, const Player* focusEnemy = nullptr) const;
+    float PathLengthBetween(float sx, float sy, float tx, float ty) const;
     float ExpectedBlastDamage(float x, float y, const Player& target) const;
     void RebuildFireCells(FireZone& fire) const;
     bool SmokeExtinguishesFire(const SmokeCloud& smoke, const FireZone& fire) const;
@@ -1419,7 +1513,11 @@ protected:
     bool FireContains(const FireZone& fire, float x, float y) const;
     Player* DamageOwner(ActorId id) { return FindActor(id); }
     void ExplodeGrenade(const Grenade& g);
-    bool SegmentBlockedBySmoke(float x1, float y1, float x2, float y2) const;
+    bool SegmentBlockedBySmoke(float x1, float y1, float x2, float y2,
+                               float blockDensity = 1.0f) const;
+    void RecordSmokeBulletHoles(float x1, float y1, float x2, float y2, WeaponId weapon);
+    void RecordObservedEnemyWeapon(Team observerTeam, ActorId enemyId, WeaponId w);
+    void InitBotPersonality(size_t i);
     void RespawnBOT(Player& bot);
 
     void MoveWithCollision(Player& entity, float dt);

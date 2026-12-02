@@ -31,6 +31,17 @@
 #include "../Coach/CoachTypes.hpp"
 
 struct TacticsTable {
+    struct NadeLineup {
+        int utilKind = 0;         // 1 smoke, 2 flash, 3 fire, 4 he
+        Team team = Team::None;   // Team::None = 双方可用
+        std::string intentTag;    // 目标区域/意图标签，如 "CT_Spawn", "A_Site"
+        float startX = 0.0f, startY = 0.0f;
+        float radius = 38.0f;
+        float angleDeg = 0.0f;
+        float speed = 580.0f;
+        float landX = 0.0f, landY = 0.0f;
+        float earlyMaxSec = 0.0f; // >0 则仅开局该秒数内有效
+    };
     struct Perception {
         float radius, angle, reaction, settle;
     };
@@ -59,6 +70,9 @@ struct TacticsTable {
     // (Team, Intent) → 5 个槽位
     std::map<std::string, std::array<SlotOrder, 5>> slots;
 
+    // 2D 预录反弹 Lineup（#14）：带意图标签与物理投掷参数
+    std::vector<NadeLineup> lineups;
+
     // path 由调用方用 PathUtils 解析（本头文件不引入 windows.h，避免 near/far 宏污染）
     void Load(const std::string& path, const std::string& id) {
         loaded = false;
@@ -69,6 +83,7 @@ struct TacticsTable {
         looks.clear();
         anchors.clear();
         saveAreas.clear();
+        lineups.clear();
         for (int d = 0; d < 4; ++d)
             perception[d] = {Tuning::BotFovRadiusMul[d], Tuning::BotFovAngleMul[d], Tuning::BotReactionSecs[d], Tuning::AimSettleSecs[d]};
         if (id.empty()) return;
@@ -156,6 +171,12 @@ struct TacticsTable {
                 }
                 if (x > 0.0f || y > 0.0f) anchors[area] = {x, y};
             }
+        }
+        // [lineups] 段：id = type|team|intentTag|sx,sy|radius|angleDeg|speed|lx,ly[|early=13]
+        for (const auto& [key, val] : ini.GetSection("lineups")) {
+            (void)key;
+            NadeLineup lu;
+            if (ParseLineup(StripInlineComment(val), lu)) lineups.push_back(std::move(lu));
         }
 
         loaded = true;
@@ -257,6 +278,48 @@ private:
                 else if (kind == "flash")   out.util = 2;
                 else if (kind == "molotov") out.util = 3;
                 else if (kind == "he")      out.util = 4;
+            }
+        }
+        return true;
+    }
+
+    static bool ParseLineup(const std::string& text, NadeLineup& out) {
+        std::vector<std::string> parts;
+        size_t pos = 0;
+        while (pos <= text.size()) {
+            const size_t bar = text.find('|', pos);
+            parts.push_back(text.substr(pos, bar == std::string::npos ? std::string::npos : bar - pos));
+            if (bar == std::string::npos) break;
+            pos = bar + 1;
+        }
+        if (parts.size() < 8) return false;
+        const std::string& kind = parts[0];
+        if (kind == "smoke") out.utilKind = 1;
+        else if (kind == "flash") out.utilKind = 2;
+        else if (kind == "molotov" || kind == "fire") out.utilKind = 3;
+        else if (kind == "he") out.utilKind = 4;
+        else return false;
+
+        if (parts[1] == "T") out.team = Team::T;
+        else if (parts[1] == "CT") out.team = Team::CT;
+        else out.team = Team::None;
+
+        out.intentTag = parts[2];
+        auto parsePair = [](const std::string& s, float& x, float& y) {
+            const size_t comma = s.find(',');
+            if (comma == std::string::npos) return false;
+            x = static_cast<float>(std::atof(s.substr(0, comma).c_str()));
+            y = static_cast<float>(std::atof(s.substr(comma + 1).c_str()));
+            return std::isfinite(x) && std::isfinite(y);
+        };
+        if (!parsePair(parts[3], out.startX, out.startY)) return false;
+        out.radius = std::max(12.0f, static_cast<float>(std::atof(parts[4].c_str())));
+        out.angleDeg = static_cast<float>(std::atof(parts[5].c_str()));
+        out.speed = std::max(100.0f, static_cast<float>(std::atof(parts[6].c_str())));
+        if (!parsePair(parts[7], out.landX, out.landY)) return false;
+        for (size_t i = 8; i < parts.size(); ++i) {
+            if (parts[i].rfind("early=", 0) == 0) {
+                out.earlyMaxSec = static_cast<float>(std::atof(parts[i].substr(6).c_str()));
             }
         }
         return true;

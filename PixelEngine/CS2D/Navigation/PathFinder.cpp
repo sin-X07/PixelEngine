@@ -40,6 +40,11 @@ void PathFinder::Build(const CS2DWorld& world, float agentRadius) {
     walkable_.assign(static_cast<size_t>(w_) * h_, 0);
     neighborMasks_.assign(walkable_.size(), 0);
     components_.assign(walkable_.size(), -1);
+    workG_.assign(walkable_.size(), std::numeric_limits<float>::infinity());
+    workCame_.assign(walkable_.size(), -1);
+    workStamp_.assign(walkable_.size(), 0);
+    workClosed_.assign(walkable_.size(), 0);
+    searchStamp_ = 0;
     if (w_ <= 0 || h_ <= 0) return;
 
     const float d = agentRadius * 2.0f;
@@ -172,20 +177,49 @@ bool PathFinder::HasLineOfSight(float x1, float y1, float x2, float y2) const {
 // A*
 // ============================================================================
 
-bool PathFinder::AStar(int sc, int sr, int tc, int tr, std::vector<int>& outCells) const {
+bool PathFinder::AStar(int sc, int sr, int tc, int tr, std::vector<int>& outCells,
+                       const std::vector<DynamicHazard>* hazards) const {
     outCells.clear();
     if (!IsBuilt()) return false;
     if (!WalkableAt(sc, sr) || !WalkableAt(tc, tr)) return false;
-    if (sc == tc && sr == tr) return true;
+    if (sc == tc && sr == tr) {
+        outCells.push_back(sr * w_ + sc);
+        return true;
+    }
 
     const int total = w_ * h_;
     const int startIdx = sr * w_ + sc;
     const int goalIdx  = tr * w_ + tc;
     if (components_[startIdx] != components_[goalIdx]) return false;
 
-    std::vector<float> g(static_cast<size_t>(total), std::numeric_limits<float>::infinity());
-    std::vector<int>   came(static_cast<size_t>(total), -1);
-    std::vector<uint8_t> closed(static_cast<size_t>(total), 0);
+    if (static_cast<int>(workStamp_.size()) != total) {
+        workG_.assign(static_cast<size_t>(total), std::numeric_limits<float>::infinity());
+        workCame_.assign(static_cast<size_t>(total), -1);
+        workStamp_.assign(static_cast<size_t>(total), 0);
+        workClosed_.assign(static_cast<size_t>(total), 0);
+        searchStamp_ = 0;
+    }
+    if (++searchStamp_ == 0) {
+        std::fill(workStamp_.begin(), workStamp_.end(), 0);
+        searchStamp_ = 1;
+    }
+    const uint32_t stamp = searchStamp_;
+
+    auto hazardPenalty = [&](int nx, int ny) -> float {
+        if (!hazards || hazards->empty()) return 0.0f;
+        const float px = CenterX(nx);
+        const float py = CenterY(ny);
+        float extra = 0.0f;
+        for (const auto& hz : *hazards) {
+            const float dx = px - hz.x;
+            const float dy = py - hz.y;
+            const float r = hz.radius + std::max(tileW_, tileH_) * 0.75f;
+            if (dx * dx + dy * dy <= r * r) {
+                extra = std::max(extra, hz.costPenalty);
+            }
+        }
+        return extra;
+    };
 
     struct Node {
         float f;
@@ -194,7 +228,10 @@ bool PathFinder::AStar(int sc, int sr, int tc, int tr, std::vector<int>& outCell
     };
     std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
 
-    g[startIdx] = 0.0f;
+    workStamp_[startIdx] = stamp;
+    workG_[startIdx] = 0.0f;
+    workCame_[startIdx] = -1;
+    workClosed_[startIdx] = 0;
     open.push({ Octile(tc - sc, tr - sr), startIdx });
 
     // 迭代上限：防止病态地图拖慢帧率
@@ -203,12 +240,12 @@ bool PathFinder::AStar(int sc, int sr, int tc, int tr, std::vector<int>& outCell
     while (!open.empty() && budget > 0) {
         const Node cur = open.top();
         open.pop();
-        if (closed[cur.idx]) continue;
-        closed[cur.idx] = 1;
+        if (workStamp_[cur.idx] == stamp && workClosed_[cur.idx]) continue;
+        workClosed_[cur.idx] = 1;
 
         if (cur.idx == goalIdx) {
             // 回溯
-            for (int i = goalIdx; i != -1; i = came[i]) {
+            for (int i = goalIdx; i != -1; i = (workStamp_[i] == stamp ? workCame_[i] : -1)) {
                 outCells.push_back(i);
                 if (i == startIdx) break;
             }
@@ -224,15 +261,17 @@ bool PathFinder::AStar(int sc, int sr, int tc, int tr, std::vector<int>& outCell
         for (int d = 0; d < 8; ++d) {
             if (!(neighbors & (1u << d))) continue;
             const int nIdx = cur.idx + neighborOffsets_[d];
-            if (closed[nIdx]) continue;
+            if (workStamp_[nIdx] == stamp && workClosed_[nIdx]) continue;
 
-            const float ng = g[cur.idx] + kCost[d];
-            if (ng >= g[nIdx]) continue;
-
-            g[nIdx] = ng;
-            came[nIdx] = cur.idx;
             const int nx = cx + kDirX[d];
             const int ny = cy + kDirY[d];
+            const float ng = workG_[cur.idx] + kCost[d] + hazardPenalty(nx, ny);
+            if (workStamp_[nIdx] == stamp && ng >= workG_[nIdx]) continue;
+
+            workStamp_[nIdx] = stamp;
+            workG_[nIdx] = ng;
+            workCame_[nIdx] = cur.idx;
+            workClosed_[nIdx] = 0;
             open.push({ ng + Octile(tc - nx, tr - ny), nIdx });
         }
     }
@@ -243,9 +282,30 @@ bool PathFinder::AStar(int sc, int sr, int tc, int tr, std::vector<int>& outCell
 // 路径拉直
 // ============================================================================
 
-void PathFinder::SmoothPath(const std::vector<int>& cells, std::vector<Point>& outPath) const {
+void PathFinder::SmoothPath(const std::vector<int>& cells, std::vector<Point>& outPath,
+                            const std::vector<DynamicHazard>* hazards) const {
     outPath.clear();
     if (cells.empty()) return;
+
+    auto segmentClearOfHazards = [&](float x1, float y1, float x2, float y2) -> bool {
+        if (!hazards || hazards->empty()) return true;
+        const float dx = x2 - x1;
+        const float dy = y2 - y1;
+        const float lenSq = dx * dx + dy * dy;
+        for (const auto& hz : *hazards) {
+            float t = 0.0f;
+            if (lenSq > 0.0001f) {
+                t = std::clamp(((hz.x - x1) * dx + (hz.y - y1) * dy) / lenSq, 0.0f, 1.0f);
+            }
+            const float px = x1 + dx * t;
+            const float py = y1 + dy * t;
+            const float r = hz.radius + std::max(tileW_, tileH_) * 0.5f;
+            const float hdx = px - hz.x;
+            const float hdy = py - hz.y;
+            if (hdx * hdx + hdy * hdy <= r * r) return false;
+        }
+        return true;
+    };
 
     // 至少 3 个点才需要平滑
     if (cells.size() <= 2) {
@@ -264,7 +324,10 @@ void PathFinder::SmoothPath(const std::vector<int>& cells, std::vector<Point>& o
         for (size_t probe = cells.size() - 1; probe > anchor + 1; --probe) {
             const float bx = CenterX(cells[probe] % w_);
             const float by = CenterY(cells[probe] / w_);
-            if (HasLineOfSight(ax, ay, bx, by)) { best = probe; break; }
+            if (HasLineOfSight(ax, ay, bx, by) && segmentClearOfHazards(ax, ay, bx, by)) {
+                best = probe;
+                break;
+            }
         }
         outPath.emplace_back(CenterX(cells[best] % w_), CenterY(cells[best] / w_));
         anchor = best;
@@ -276,27 +339,55 @@ void PathFinder::SmoothPath(const std::vector<int>& cells, std::vector<Point>& o
 // ============================================================================
 
 bool PathFinder::FindPath(float sx, float sy, float tx, float ty,
-                          std::vector<Point>& outPath) const {
+                          std::vector<Point>& outPath,
+                          const std::vector<DynamicHazard>* hazards) const {
     outPath.clear();
     if (!IsBuilt()) return false;
 
     int sc = ColOf(sx), sr = RowOf(sy);
     int tc = ColOf(tx), tr = RowOf(ty);
+    const bool destWalkable = WalkableAt(tc, tr);
 
     if (!SnapToWalkable(sc, sr) || !SnapToWalkable(tc, tr)) return false;
 
-    // 直线可达则不绕路（避免为近处目标生成多余路点）
-    if (HasLineOfSight(sx, sy, tx, ty)) {
+    auto segmentClearOfHazards = [&]() -> bool {
+        if (!hazards || hazards->empty()) return true;
+        const float dx = tx - sx;
+        const float dy = ty - sy;
+        const float lenSq = dx * dx + dy * dy;
+        for (const auto& hz : *hazards) {
+            float t = 0.0f;
+            if (lenSq > 0.0001f) {
+                t = std::clamp(((hz.x - sx) * dx + (hz.y - sy) * dy) / lenSq, 0.0f, 1.0f);
+            }
+            const float px = sx + dx * t;
+            const float py = sy + dy * t;
+            const float r = hz.radius + std::max(tileW_, tileH_) * 0.5f;
+            const float hdx = px - hz.x;
+            const float hdy = py - hz.y;
+            if (hdx * hdx + hdy * hdy <= r * r) return false;
+        }
+        return true;
+    };
+
+    // 直线可达且不穿过火区则不绕路
+    if (destWalkable && HasLineOfSight(sx, sy, tx, ty) && segmentClearOfHazards()) {
         outPath.emplace_back(tx, ty);
         return true;
     }
 
     std::vector<int> cells;
-    if (!AStar(sc, sr, tc, tr, cells)) return false;
+    if (!AStar(sc, sr, tc, tr, cells, hazards)) return false;
 
-    SmoothPath(cells, outPath);
+    SmoothPath(cells, outPath, hazards);
 
-    // 末点替换为精确目标（平滑后可能停在格中心）
-    if (!outPath.empty()) outPath.back() = { tx, ty };
+    // 仅当目标自身可行走且末段有视线时才替换为精确目标，防止把吸附后的点又拉回墙内
+    if (!outPath.empty() && destWalkable) {
+        const float prevX = outPath.size() >= 2 ? outPath[outPath.size() - 2].first : sx;
+        const float prevY = outPath.size() >= 2 ? outPath[outPath.size() - 2].second : sy;
+        if (HasLineOfSight(prevX, prevY, tx, ty)) {
+            outPath.back() = { tx, ty };
+        }
+    }
     return true;
 }

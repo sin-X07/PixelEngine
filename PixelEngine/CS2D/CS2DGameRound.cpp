@@ -114,8 +114,20 @@ void CS2DSimulation::RespawnAllForRound(bool carryWeapons) {
     grenades_.clear();
     smokes_.clear();
     smokeBlasts_.clear();
+    smokeBulletHoles_.clear();
     fires_.clear();
     decoys_.clear();
+    teamTrade_[0] = {};
+    teamTrade_[1] = {};
+    observedEnemyWeapons_[0].clear();
+    observedEnemyWeapons_[1].clear();
+    molotovEscapeCooldown_[0] = 0.0f;
+    molotovEscapeCooldown_[1] = 0.0f;
+    earlySmokeCount_[0] = 0;
+    earlySmokeCount_[1] = 0;
+    defuseSmokeUsed_ = false;
+    plantSmokeUsed_ = false;
+    lineupCooldowns_.assign(tactics_.lineups.size(), 0.0f);
     for (auto& actor : actors_) {
         actor.fireStates = {};
         actor.scopeLevel = 0;
@@ -285,7 +297,7 @@ void CS2DSimulation::BotBuyLoadout(Player& bot) {
             if (!WeaponDB::TeamAllowed(c.id, isT)) continue;
             const auto id = ActorIdOf(bot);
             const bool sniperSlot = id < actorSquad_.size() && actorSquad_[id].role == BotRole::Awper;
-            if (c.id == WeaponId::AWP && (!sniperSlot || bot.money < c.price + 1000 ||
+            if (c.id == WeaponId::AWP && (!sniperSlot || bot.money < c.price + 650 ||
                 std::any_of(actors_.begin(), actors_.end(), [&](const Player& ally) {
                     return ally.IsActive() && ally.alive && ally.team == bot.team && ally.weapons[0] == WeaponId::AWP;
                 }))) continue;
@@ -301,37 +313,66 @@ void CS2DSimulation::BotBuyLoadout(Player& bot) {
     auto buyArmor = [&](bool requireMoneyAfterPrimary) {
         // Half：买甲前要求主武后余额仍够 650；其它档有钱就买
         if (requireMoneyAfterPrimary && bot.money < 650) return;
-        if (bot.armor >= 100 && bot.helmet) return;
+        if (bot.armor >= 95 && bot.helmet) return;
+        // 已有完整防弹衣仅缺头盔时只需花费 $350 补头盔，避免重复花 $1000
+        if (bot.armor >= 95 && !bot.helmet) {
+            if (bot.money >= 350) {
+                bot.helmet = true;
+                bot.money -= 350;
+            }
+            return;
+        }
+        if (bot.helmet) {
+            if (bot.money >= 650) {
+                bot.armor = 100;
+                bot.money -= 650;
+            }
+            return;
+        }
         if (bot.money >= 1000) {
-            bot.armor = 100; bot.helmet = true;  bot.money -= 1000;
+            bot.armor = 100; bot.helmet = true; bot.money -= 1000;
         } else if (bot.money >= 650) {
             bot.armor = 100; bot.helmet = false; bot.money -= 650;
         }
     };
 
     auto buyNades = [&](int maxTotal) {
-        // P3-molotov: fire grenade is team-locked (T Molotov $400 / CT
-        // Incendiary $600, WeaponDB prices). Bought 2nd after HE, so
-        // Full/Force/AntiEco BOTs carry one when they can afford it;
-        // Half (maxTotal 1) keeps HE only. Same "leftover money" rule
-        // as the other grenades (buy only if money >= price).
         const WeaponId fireGrenade = isT ? WeaponId::GrenadeMolotov : WeaponId::GrenadeIncendiary;
-        const WeaponId order[4] = {
-            WeaponId::GrenadeHE,
-            fireGrenade,
-            isT ? WeaponId::GrenadeFlash : WeaponId::GrenadeSmoke,
-            isT ? WeaponId::GrenadeSmoke : WeaponId::GrenadeFlash
+        const size_t botIdx = static_cast<size_t>(ActorIdOf(bot));
+        const int coachUtilKind = (botIdx < actorAi_.size()) ? actorAi_[botIdx].utilKind : 0;
+        WeaponId priorityNade = WeaponId::None;
+        if (coachUtilKind == 1) priorityNade = WeaponId::GrenadeSmoke;
+        else if (coachUtilKind == 2) priorityNade = WeaponId::GrenadeFlash;
+        else if (coachUtilKind == 3) priorityNade = fireGrenade;
+        else if (coachUtilKind == 4) priorityNade = WeaponId::GrenadeHE;
+
+        // 按角色区分道具优先级，先每种买 1 颗保证烟/闪/火/HE 组合齐全，有余格再补第二颗闪
+        const auto role = (botIdx < actorSquad_.size()) ? actorSquad_[botIdx].role : BotRole::Support;
+        const bool preferHE = (role == BotRole::Entry || role == BotRole::Awper || role == BotRole::Lurk);
+        WeaponId order[5] = {
+            priorityNade,
+            WeaponId::GrenadeSmoke,
+            WeaponId::GrenadeFlash,
+            preferHE ? WeaponId::GrenadeHE : fireGrenade,
+            preferHE ? fireGrenade : WeaponId::GrenadeHE
         };
-        for (WeaponId gid : order) {
-            if (!WeaponDB::TeamAllowed(gid, isT)) continue;
+        auto buyOneOf = [&](WeaponId gid, int capPerType) {
+            if (gid == WeaponId::None || !WeaponDB::TeamAllowed(gid, isT)) return;
             const WeaponDef& gd = WeaponDB::Get(gid);
-            const int limit = WeaponDB::GrenadeLimit(gid);
+            const int limit = std::min(capPerType, WeaponDB::GrenadeLimit(gid));
             auto& purchases = bot.grenadePurchases[WeaponDB::GrenadeIndex(gid)];
             while (bot.grenadeCount < Player::MAX_GRENADES &&
                    bot.grenadeCount < maxTotal &&
-                   bot.CountGrenade(gid) < limit && purchases < limit &&
+                   bot.CountGrenade(gid) < limit && purchases < WeaponDB::GrenadeLimit(gid) &&
                    gd.price > 0 && bot.money >= gd.price) {
-                bot.grenades[bot.grenadeCount++] = gid;
+                const int slotIdx = bot.grenadeCount++;
+                bot.grenades[slotIdx] = gid;
+                Player::EquipmentRecord rec{};
+                rec.id = nextEquipmentId_++;
+                rec.epoch = purchaseEpoch_;
+                rec.buyer = ActorIdOf(bot);
+                rec.paid = gd.price;
+                bot.grenadeEquipment[slotIdx] = rec;
                 ++purchases;
                 bot.money -= gd.price;
                 if (gid == fireGrenade) {
@@ -342,9 +383,58 @@ void CS2DSimulation::BotBuyLoadout(Player& bot) {
                               << " balance $" << bot.money << std::endl;
                 }
             }
-        }
+        };
+        for (WeaponId gid : order) buyOneOf(gid, 1);
+        for (WeaponId gid : order) buyOneOf(gid, Player::MAX_GRENADES);
         bot.SyncActiveGrenade();
     };
+
+    // 手枪局（第1/13回合）：角色分工分配 $800 预算（甲 / 道具 / 拆包钳 / 副武器）
+    if (IsPistolRound()) {
+        const auto actorId = ActorIdOf(bot);
+        const auto role = (actorId >= 0 && actorId < static_cast<int>(actorSquad_.size()))
+            ? actorSquad_[actorId].role : BotRole::Support;
+        if (role == BotRole::Entry || role == BotRole::Lurk || role == BotRole::Awper) {
+            if (bot.armor < 50 && bot.money >= 650) {
+                bot.armor = 100;
+                bot.helmet = false;
+                bot.money -= 650;
+            }
+        } else {
+            // Support / Anchor：买道具与 CT 拆包钳（队内至少 1 把）
+            int teamKits = 0;
+            if (!isT) {
+                for (const auto& ally : actors_) {
+                    if (ally.IsActive() && ally.alive && ally.team == bot.team && ally.hasDefuseKit) ++teamKits;
+                }
+            }
+            if (!isT && !bot.hasDefuseKit && teamKits == 0 && bot.money >= kDefuseKitPrice) {
+                Player::EquipmentRecord receipt;
+                receipt.id = nextEquipmentId_++;
+                receipt.epoch = purchaseEpoch_;
+                receipt.buyer = actorId;
+                receipt.paid = kDefuseKitPrice;
+                bot.kitEquipment = receipt;
+                bot.money -= kDefuseKitPrice;
+                bot.hasDefuseKit = true;
+                buyNades(/*maxTotal=*/2); // 买完 $400 拆包钳后余 $400 继续补烟/闪
+            } else {
+                const WeaponId sidearm = isT ? WeaponId::Tec9 : WeaponId::P250;
+                const int sp = WeaponDB::Get(sidearm).price;
+                if (role == BotRole::Anchor && bot.money >= sp + 300) {
+                    bot.SetSlotWeapon(1, sidearm);
+                    bot.fireStates[1] = {};
+                    bot.equipment[1] = {nextEquipmentId_++, purchaseEpoch_, actorId, sp, false};
+                    bot.money -= sp;
+                }
+                buyNades(/*maxTotal=*/2);
+            }
+        }
+        bot.weaponSlot = 1;
+        bot.LoadAmmoFromSlot();
+        economy_.Clamp(bot.money);
+        return;
+    }
 
     // ---- 按档选主武 ----
     switch (plan) {
@@ -420,6 +510,13 @@ void CS2DSimulation::BotBuyLoadout(Player& bot) {
             const auto role=actorId>=0 && actorId<static_cast<int>(actorSquad_.size())
                 ? actorSquad_[actorId].role : BotRole::Support;
             const WeaponId rifle=isT ? WeaponId::AK47 : (role==BotRole::Anchor ? WeaponId::M4A1S : WeaponId::M4A4);
+            // Full 档允许把幸存下来的便宜 SMG/霰弹枪升级成主力步枪，或允许 Awper 经济充足时升级为 AWP（旧枪自动丢地上）
+            const bool awperCanUpgrade = (role == BotRole::Awper && primary != WeaponId::AWP &&
+                                          bot.money >= 4750 + 650);
+            if ((primary != WeaponId::None && WeaponDB::Get(primary).price < 2500 &&
+                 bot.money >= WeaponDB::Get(rifle).price + 1000) || awperCanUpgrade) {
+                primary = WeaponId::None;
+            }
             const Cand preferred[]={{WeaponId::AWP,4750},{rifle,WeaponDB::Get(rifle).price}};
             buyFirstAffordable(preferred,std::size(preferred));
             // Fallback when the planned primary is unaffordable.
@@ -437,12 +534,19 @@ void CS2DSimulation::BotBuyLoadout(Player& bot) {
                 { WeaponId::Nova,   1050 },
             };
             buyFirstAffordable(order, sizeof(order) / sizeof(order[0]));
+            // 若未能买上新枪但原先有旧 SMG，保留原枪
+            if (primary == WeaponId::None && bot.weapons[0] != WeaponId::None) {
+                primary = bot.weapons[0];
+            }
             buyArmor(false);
-            // P3-kit（遗留 6）：CT 专属拆包钳——仅 Full 档、主武+护甲之后、
-            // 有余钱才买，不挤主武器/护甲；优先于投掷物。买一次整局有效
-            // （幸存 carry，阵亡掉落可被捡起；无钳时下次 Full 再补）。
-            // 拆包 4.0s vs 10.0s 见 CS2DGameObjective::UpdateObjective。
-            if (!isT && !bot.hasDefuseKit && bot.money >= kDefuseKitPrice) {
+            // CT 拆包钳：全队最多保持 2~3 个即可，不盲目全员都买挤占烟雾/闪光
+            int teamKits = 0;
+            if (!isT) {
+                for (const auto& ally : actors_) {
+                    if (ally.IsActive() && ally.alive && ally.team == bot.team && ally.hasDefuseKit) ++teamKits;
+                }
+            }
+            if (!isT && !bot.hasDefuseKit && teamKits < 3 && bot.money >= kDefuseKitPrice) {
                 Player::EquipmentRecord receipt;
                 receipt.id = nextEquipmentId_++;
                 receipt.epoch = purchaseEpoch_;
@@ -455,6 +559,23 @@ void CS2DSimulation::BotBuyLoadout(Player& bot) {
                           << bot.money << std::endl;
             }
             buyNades(/*maxTotal=*/Player::MAX_GRENADES);
+            // 狙击手富余经济时配强力副武器（P250 / FiveSeven / Tec9）
+            if (primary != WeaponId::None && WeaponDB::Get(primary).cls == WeaponClass::Sniper &&
+                (bot.weapons[1] == WeaponId::Glock18 || bot.weapons[1] == WeaponId::USP_S || bot.weapons[1] == WeaponId::P2000)) {
+                const WeaponId sidearm = isT ? WeaponId::Tec9 : WeaponId::FiveSeven;
+                const int sp = WeaponDB::Get(sidearm).price;
+                if (bot.money >= sp + 1200) {
+                    bot.SetSlotWeapon(1, sidearm);
+                    bot.fireStates[1] = {};
+                    bot.equipment[1] = {nextEquipmentId_++, purchaseEpoch_, actorId, sp, false};
+                    bot.money -= sp;
+                } else if (bot.money >= 300 + 1000) {
+                    bot.SetSlotWeapon(1, WeaponId::P250);
+                    bot.fireStates[1] = {};
+                    bot.equipment[1] = {nextEquipmentId_++, purchaseEpoch_, actorId, 300, false};
+                    bot.money -= 300;
+                }
+            }
             break;
         }
     }
@@ -519,6 +640,34 @@ void CS2DSimulation::UpdateBotBuy(float dt) {
             if (!actor.IsBot() || actor.team != t || !actor.alive) continue;
             BotBuyLoadout(actor);
             ++bought;
+        }
+        // #20 队友经济发枪（仅在非 Eco/Save 且非手枪局、开关开启时）：富余 BOT 为无主武器的队友代买步枪
+        if (botDebug_.enableTeamDrop && !IsPistolRound() &&
+            GetBuyPlan(t) != BuyPlan::Eco && st.plan.intent != PlanIntent::Save) {
+            const bool isT = (t == Team::T);
+            const WeaponId shareGun = isT ? WeaponId::AK47 : WeaponId::M4A1S;
+            const int gunPrice = WeaponDB::Get(shareGun).price;
+            for (auto& rich : actors_) {
+                if (!rich.IsBot() || rich.team != t || !rich.alive) continue;
+                if (rich.weapons[0] == WeaponId::None) continue;
+                if (rich.money < gunPrice + 2500) continue;
+                for (auto& poor : actors_) {
+                    // 仅给 BOT 队友自动发枪，绝不在冻结期第 1 帧往人类玩家 0 号槽强塞武器干扰买枪
+                    if (&poor == &rich || !poor.IsBot() || !poor.alive || poor.team != t) continue;
+                    if (poor.weapons[0] != WeaponId::None) continue;
+                    rich.money -= gunPrice;
+                    economy_.Clamp(rich.money);
+                    poor.SetSlotWeapon(0, shareGun);
+                    poor.fireStates[0] = {};
+                    poor.equipment[0] = {nextEquipmentId_++, purchaseEpoch_, ActorIdOf(rich), gunPrice, false};
+                    poor.weaponSlot = 0;
+                    poor.LoadAmmoFromSlot();
+                    std::cout << "[Buy] " << TeamName(t) << " BOT #" << ActorIdOf(rich)
+                              << " 为队友 #" << ActorIdOf(poor) << " 买枪 (" << WeaponDB::Get(shareGun).name
+                              << ", 余额 $" << rich.money << ")" << std::endl;
+                    break;
+                }
+            }
         }
         done = true;
         std::cout << "[Buy] " << TeamName(t) << " BOT 采购完成 (" << bought << " 人)"
@@ -628,9 +777,12 @@ void CS2DSimulation::ApplyRoundResult(Team winner) {
 
 // 回合结算：发放金钱，并重置为下一回合的初始装备
 void CS2DSimulation::GrantRoundMoney(Team winner) {
+    // 每队每回合只推进一次经济引擎，避免 5 个队员循环调用 GrantRoundResult 导致连败数跳变 5 次
+    const int gainT  = economy_.GrantRoundResult(winner, Team::T);
+    const int gainCT = economy_.GrantRoundResult(winner, Team::CT);
     for (auto& actor : actors_) {
-        if (!actor.IsActive()) continue;
-        actor.money += economy_.GrantRoundResult(winner, actor.team);
+        if (!actor.IsActive() || actor.team == Team::None) continue;
+        actor.money += (actor.team == Team::T) ? gainT : gainCT;
         economy_.Clamp(actor.money);
     }
 

@@ -105,7 +105,6 @@ void CS2DSimulation::SetupObjective() {
     bombWaveAge_ = -1.f;
     bombDistances_.clear();
     c4EquipmentId_ = mode_ == MatchMode::BombDefusal ? nextEquipmentId_++ : 0;
-    AssignBombCarrier();
     bombPlanted_   = false;
     bombTimer_     = 0.0f;
     defuseProgress_ = 0.0f;
@@ -128,6 +127,8 @@ void CS2DSimulation::SetupObjective() {
         if (i < actorAi_.size()) actorAi_[i].defusing = false;
     }
     bombX_ = bombY_ = 0.0f;
+    // 必须在清空所有角色 4 号槽位之后再分配 C4 携带者，否则新携带者的 weapons[4] 会被随后的循环清成 None
+    AssignBombCarrier();
 
     SimEvent ev;
     ev.type = SimEventType::BombEvent;
@@ -207,31 +208,25 @@ void CS2DSimulation::UpdateObjective(float dt) {
         }
 
         if (wantPlant && carrier) {
-            if (carrier->IsHuman()) {
-                if (carrier->plantProgress == 0.0f) {
-                    SimEvent ev;
-                    ev.type = SimEventType::BombEvent;
-                    ev.bombKind = BombEventKind::PlantActive;
-                    ev.actorId = carrier->id;
-                    ev.x = carrier->x;
-                    ev.y = carrier->y;
-                    EmitSimEvent(std::move(ev));
-                }
-            } else {
+            if (carrier->plantProgress == 0.0f) {
+                SimEvent ev;
+                ev.type = SimEventType::BombEvent;
+                ev.bombKind = BombEventKind::PlantActive;
+                ev.actorId = carrier->id;
+                ev.x = carrier->x;
+                ev.y = carrier->y;
+                EmitSimEvent(std::move(ev));
+            }
+            if (carrier->IsBot()) {
                 bombX_ = carrier->x;
                 bombY_ = carrier->y;
             }
-            const bool wasBot = carrier->IsBot();
             carrier->plantProgress += dt;
             if (carrier->plantProgress >= PLANT_TIME) {
                 const float px = carrier->x;
                 const float py = carrier->y;
                 carrier->plantProgress = 0.0f;
                 PlantBomb(px, py);
-                if (wasBot) {
-                    CoachOnEvent(Team::T,  CoachEventType::DefuseAborted);
-                    CoachOnEvent(Team::CT, CoachEventType::DefuseAborted);
-                }
             }
         }
         return;
@@ -500,11 +495,9 @@ void CS2DSimulation::AssignBombCarrier() {
     }
 
     if (Player* carrier = FindActor(bombCarrier_)) {
-        if (carrier->IsHuman()) {
-            carrier->weapons[4] = WeaponId::C4;
-            carrier->equipment[4] = {};
-            carrier->equipment[4].id = c4EquipmentId_;
-            carrier->equipment[4].epoch = purchaseEpoch_;
-        }
+        carrier->weapons[4] = WeaponId::C4;
+        carrier->equipment[4] = {};
+        carrier->equipment[4].id = c4EquipmentId_;
+        carrier->equipment[4].epoch = purchaseEpoch_;
     }
 }

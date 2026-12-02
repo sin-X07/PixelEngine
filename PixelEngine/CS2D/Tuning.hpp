@@ -31,6 +31,11 @@ constexpr float SmokeRadius = 70.0f;
 constexpr float SmokeBlastRadius = 78.0f;
 constexpr float SmokeBlastSeconds = 1.8f;
 constexpr float SmokeBlastRefillSeconds = 1.15f;
+constexpr float SmokeBlockDensityDefault = 0.23f;
+constexpr float SmokeBlockDensityByDiff[4] = {0.16f, 0.20f, 0.23f, 0.27f};
+constexpr float SmokeBulletHoleSeconds = 1.0f;
+constexpr float SmokeBulletHoleRadius = 14.0f;
+constexpr float SmokeBulletHoleShotgunRadius = 40.0f;
 constexpr float PlayerAcceleration = 1200.0f;
 constexpr float PlayerStopSpeed = 2.0f;
 constexpr float BulletHitPadding = 4.0f;
@@ -63,8 +68,11 @@ constexpr float MeleeConeHalfAngleDeg = 60.0f;
 constexpr float BotRecoilRecoverMul[] = {0.8f, 0.85f, 0.9f, 0.95f};
 constexpr float BotFovRadiusMul[] = {0.8f, 0.85f, 0.9f, 0.95f};
 constexpr float BotFovAngleMul[] = {0.8f, 0.85f, 0.9f, 0.95f};
-constexpr float BotReactionSecs[] = {2.5f, 1.0f, 0.5f, 0.35f};
-constexpr float AimSettleSecs[] = {1.2f, 0.8f, 0.5f, 0.35f};
+constexpr float BotReactionSecs[] = {0.85f, 0.45f, 0.25f, 0.14f};
+constexpr float AimSettleSecs[] = {0.70f, 0.42f, 0.24f, 0.12f};
+constexpr float BotTurnRateByDiff[] = {4.8f, 6.5f, 8.5f, 10.5f};
+constexpr float BotAimToleranceByDiffDeg[] = {16.0f, 11.0f, 7.5f, 4.5f};
+constexpr float BotVisionLongRangeBase = 1200.0f;
 constexpr float AimSettleMul = 1.0f;
 constexpr float AlertMemory = 6.0f, BulletNearRadius = 28.0f;
 constexpr float BulletDodgeDistance = 60.0f;
@@ -172,7 +180,7 @@ constexpr float NadeBounceHearCooldown = 0.12f;
 // ---------------- 决策 ----------------
 constexpr float CloseCombatRange = 360.0f;   // 低于此距离交给战术执行器（不寻路）
 constexpr float AnchorHoldRange  = 520.0f;   // 断后位超出此距离不主动追击
-constexpr float LowAmmoFraction  = 0.25f;    // 弹匣低于此比例时脱战也要换弹
+// 低弹量脱战换弹比例统一使用 Tuning::ai::BotReloadFraction (0.22f)
 constexpr float PatrolHoldSpread = 180.0f;    // 守点时岗位附近的游走半径
 
 // ---------------- 移动散布 / 动态准星 ----------------
@@ -253,7 +261,7 @@ constexpr float BombGuardRing     = 140.0f;    // CT 蹲守 C4 的环形站位�
 constexpr float BotScanSpeed     = 1.0f;   // 无目标时原地扫描的角速度（弧度/秒 ≈ 57°/s）
 constexpr float BotScanAmplitudeRad = 0.45f; // 行进时左右摆头幅度（≈26°）
 constexpr float BotTurnOnHit     = 1.0f;
-constexpr float BotMaxTurnRate   = 8.0f;   // 最大转向速度（弧度/秒 ≈ 458°/s）   // 是否在受击时立刻转向威胁
+constexpr float BotMaxTurnRate   = 10.5f;   // 最大转向速度（弧度/秒 ≈ 601°/s）   // 是否在受击时立刻转向威胁
 
 // ---------------- 小队 ----------------
 constexpr float FocusUpdateInterval = 0.5f;  // 集火目标刷新间隔
@@ -272,7 +280,15 @@ namespace ai {
 constexpr float SiteContactFreshSec = 5.0f;
 constexpr float TacticalOrderCooldown = 8.0f;
 constexpr float BotReloadQuietSec = 2.0f;
-constexpr float BotReloadFraction = 0.34f;
+constexpr float BotReloadFraction = 0.22f;
+constexpr float ReloadInterruptCooldown = 0.75f;
+constexpr float ReloadInterruptMinRemaining = 0.25f;
+constexpr float NadeThrowLockSec = 1.0f;
+constexpr float NadeProbFailCooldown = 3.0f;
+constexpr float EarlySmokeWindowSec = 5.0f;
+constexpr int   EarlySmokeMaxPerTeam = 1;
+constexpr float MolotovEscapeDelaySec = 0.40f;
+constexpr float MolotovEscapeCooldownSec = 20.0f;
 // 近战
 constexpr float MeleeReachBase   = 36.0f;   // 基础挥击距离
 constexpr float MeleeReachPerSize = 0.8f;   // 每个 body size 增加的触及距离

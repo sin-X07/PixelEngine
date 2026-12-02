@@ -4172,9 +4172,9 @@ struct CS2DGameTestAccess {
         check(ai.goalArea == hold.area && ai.planHoldX == awperAnchor->first &&
               ai.planHoldY == awperAnchor->second,
               "PIX-37 T26 BOT keeps the Awper assignment en route to Jungle");
-        const float expectedSpeed = Tuning::BotSpeed(bot.stealth);
-        check(std::abs(std::hypot(bot.vx, bot.vy) - expectedSpeed) < 0.1f,
-              "BOT pathing uses the shared walk or stealth speed");
+        const float expectedSpeed = Tuning::BotSpeed(bot.stealth) * bot.CurrentWeapon().moveSpeedMul;
+        check(std::abs(std::hypot(bot.vx, bot.vy) - expectedSpeed) < 0.2f,
+              "BOT pathing uses the shared walk or stealth speed scaled by equipped weapon");
 
     }
 

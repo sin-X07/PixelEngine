@@ -44,8 +44,10 @@ void CS2DSimulation::ResetBotAi(size_t i) {
     EnsureBotAi();
     if (i < actorAi_.size()) {
         const int difficulty = actorAi_[i].difficulty;
+        const BotPersonality personality = actorAi_[i].personality;
         actorAi_[i] = BotRuntime{};
         actorAi_[i].difficulty = difficulty;
+        actorAi_[i].personality = personality;
     }
 }
 
@@ -214,23 +216,33 @@ bool CS2DSimulation::NudgeOutOfStuck(Player& bot, BotRuntime& ai) {
     if (!world_) return false;
 
     const float baseAng = std::atan2(ai.goalY - bot.y, ai.goalX - bot.x);
+    const float flip = ((ai.stuckFailCount + ai.stuckJumpCount) % 2 == 0) ? 1.0f : -1.0f;
+    ++ai.stuckJumpCount;
 
-    // 只在「侧向」找可走方向；绝不把 BOT 瞬移到别的位置
-    const float offsets[4] = { 1.5707963f, -1.5707963f, 0.7853982f, -0.7853982f };
-    const float probe = 28.0f;
+    // 垂直侧绕 → 前斜绕 → 后斜绕 → 直接后撤，且每次触发交替左右方向，并校验路径不穿薄墙
+    const float offsets[7] = {
+        flip * 1.5707963f, -flip * 1.5707963f,
+        flip * 0.7853982f, -flip * 0.7853982f,
+        flip * 2.3561945f, -flip * 2.3561945f,
+        Tuning::Pi
+    };
+    const float probe = 32.0f;
 
     for (float off : offsets) {
         const float ang = baseAng + off;
         const float px = bot.x + std::cos(ang) * probe;
         const float py = bot.y + std::sin(ang) * probe;
         if (!CanPlaceActorAt(bot, px, py)) continue;
+        if (pathFinder_.IsBuilt() && !pathFinder_.HasLineOfSight(bot.x, bot.y, px, py)) continue;
         ai.detourX = std::cos(ang);
         ai.detourY = std::sin(ang);
-        ai.detourTimer = 0.45f;      // 沿这个方向走一小段，再回到寻路
-        bot.vx = ai.detourX * Tuning::BotSpeed(bot.stealth);
-        bot.vy = ai.detourY * Tuning::BotSpeed(bot.stealth);
+        ai.detourTimer = 0.55f;      // 沿这个方向走一小段，再回到寻路
+        const float spd = Tuning::BotSpeed(bot.stealth) * bot.CurrentWeapon().moveSpeedMul;
+        bot.vx = ai.detourX * spd;
+        bot.vy = ai.detourY * spd;
         return true;
     }
+    ++ai.stuckFailCount;
     return false;
 }
 
@@ -248,6 +260,12 @@ const std::vector<CS2DSimulation::EnemyContact>& CS2DSimulation::ContactsOf(Team
 
 void CS2DSimulation::ReportContact(Team team, ActorId id, float x, float y) {
     if (team == Team::None || id == kInvalidActorId) return;
+
+    if (const Player* target = FindActor(id)) {
+        if (target->alive && target->weaponSlot >= 0 && target->weaponSlot <= 1) {
+            RecordObservedEnemyWeapon(team, id, target->weapons[target->weaponSlot]);
+        }
+    }
 
     auto& list = ContactsOf(team);
     for (auto& c : list) {
@@ -328,8 +346,8 @@ CS2DSimulation::BodyVisibility CS2DSimulation::QueryBodyVisibility(const Player 
         static_cast<float>(target.animState),
         target.animTimer,
         observerFlash,
-        static_cast<float>(smokes_.size()),
-        observer.alive ? 1.f : 0.f,
+        static_cast<float>(smokes_.size() + smokeBlasts_.size() * 64 + smokeBulletHoles_.size() * 4096),
+        (observer.alive ? 1.f : 0.f) + (observer.scopeLevel > 0 ? 2.f : 0.f),
         observerIsBot ? static_cast<float>(AiAt(AiIndexOf(observer)).difficulty) : 0.f};
     for (const auto &entry : bodyVisibilityCache_)
         if (entry.observer == &observer && entry.target == &target && entry.signature == signature)
@@ -344,16 +362,23 @@ CS2DSimulation::BodyVisibility CS2DSimulation::QueryBodyVisibility(const Player 
     const float dx=center.x-observer.x, dy=center.y-observer.y;
     const float distance=std::hypot(dx,dy);
     float cone = visibility_.ConeAngleDeg();
-    const bool blind = !observer.alive || observer.flashTimer > 0.0f ||
-        SmokeOpacityAt(observer.x, observer.y) >= 1.0f;
+    float blockDensity = Tuning::SmokeBlockDensityDefault;
+    float maxVisionRadius = 1e9f;
     if (observerIsBot) {
         const auto& ai = AiAt(AiIndexOf(observer));
-        cone = Tuning::VisionConeDeg * tactics_.perception[std::clamp(ai.difficulty,0,3)].angle;
+        const int diff = std::clamp(ai.difficulty, 0, 3);
+        const auto& perception = tactics_.perception[diff];
+        cone = Tuning::VisionConeDeg * perception.angle;
+        blockDensity = std::clamp(Tuning::SmokeBlockDensityByDiff[diff] + ai.personality.smokeThresholdOffset, 0.12f, 0.35f);
+        maxVisionRadius = Tuning::BotVisionLongRangeBase * perception.radius * (observer.scopeLevel > 0 ? 1.8f : 1.0f);
     }
+    const bool blind = !observer.alive || observer.flashTimer > 0.0f ||
+        SmokeOpacityAt(observer.x, observer.y) >= blockDensity;
     cone = std::clamp(cone,1.0f,360.0f);
     const float halfCone=(cone+VisibilityQuery::kAngleSoftDeg)*Tuning::Pi/360;
     const float delta=std::abs(std::remainder(std::atan2(dy,dx)-observerAim,2*Tuning::Pi));
-    bool hidden = blind || (distance > bound && delta > halfCone + std::asin(bound/distance));
+    bool hidden = blind || distance > maxVisionRadius + bound ||
+                  (distance > bound && delta > halfCone + std::asin(bound/distance));
     // A single blocking tile covering all four bounds also covers every body pixel.
     if (!hidden && world_ && distance > bound * 2) {
         const float hit=visibility_.FirstBulletWallFraction(observer.x,observer.y,center.x,center.y);
@@ -479,13 +504,18 @@ bool CS2DSimulation::CanSeeActor(const Player& observer, const Player& target) c
 bool CS2DSimulation::CanSeePoint(const Player& observer, float x, float y) const {
     if (!observer.alive || observer.flashTimer > 0.0f) return false;
     VisibilityQuery query = visibility_;
+    float blockDensity = Tuning::SmokeBlockDensityDefault;
     if (observer.IsBot()) {
         const auto& ai = AiAt(AiIndexOf(observer));
-        const auto& perception = tactics_.perception[std::clamp(ai.difficulty, 0, 3)];
-        query.SetVisionRadius(Tuning::VisionRadius * perception.radius);
+        const int diff = std::clamp(ai.difficulty, 0, 3);
+        const auto& perception = tactics_.perception[diff];
+        const float scopeMul = (observer.scopeLevel > 0) ? 1.8f : 1.0f;
+        query.SetDistanceLimited(true);
+        query.SetVisionRadius(Tuning::BotVisionLongRangeBase * perception.radius * scopeMul);
         query.SetConeAngleDeg(Tuning::VisionConeDeg * perception.angle);
+        blockDensity = Tuning::SmokeBlockDensityByDiff[diff];
     }
-    if (SegmentBlockedBySmoke(observer.x, observer.y, x, y)) return false;
+    if (SegmentBlockedBySmoke(observer.x, observer.y, x, y, blockDensity)) return false;
     if (!query.World()) return true;
     return query.ComputeVisibility(observer.x, observer.y, observer.EffectiveAim(), x, y) > 0.0f;
 }
@@ -845,6 +875,165 @@ void CS2DSimulation::ApplyAvoidance(float& vx, float& vy, float sepX, float sepY
         vx = vx / spd * SEP_MAX_SPEED;
         vy = vy / spd * SEP_MAX_SPEED;
     }
+}
+
+void CS2DSimulation::InitBotPersonality(size_t i) {
+    if (i >= actorAi_.size()) return;
+    BotPersonality& p = actorAi_[i].personality;
+    p = {};
+    if (!botDebug_.enablePersonalities) return;
+    auto next01 = [&]() -> float {
+        return static_cast<float>(humanizerRng_() % 1001u) / 1000.0f;
+    };
+    p.aggression           = 0.75f + 0.50f * next01();
+    p.reactionMul          = 0.90f + 0.22f * next01();
+    p.turnRateMul          = 0.90f + 0.20f * next01();
+    p.headBias             = -0.10f + 0.20f * next01();
+    p.crouchBias           = 0.70f + 0.60f * next01();
+    p.smokeThresholdOffset = -0.02f + 0.04f * next01();
+}
+
+void CS2DSimulation::RecordObservedEnemyWeapon(Team observerTeam, ActorId enemyId, WeaponId w) {
+    if ((observerTeam != Team::T && observerTeam != Team::CT) ||
+        enemyId == kInvalidActorId || w == WeaponId::None) {
+        return;
+    }
+    const WeaponDef& def = WeaponDB::Get(w);
+    if (def.cls == WeaponClass::Melee || def.cls == WeaponClass::Grenade || def.cls == WeaponClass::Bomb) {
+        return;
+    }
+    auto& map = observedEnemyWeapons_[observerTeam == Team::CT ? 1 : 0];
+    auto it = map.find(enemyId);
+    if (it != map.end()) {
+        // 已知敌方持有主武器时，不再被手枪信息降级覆盖
+        const WeaponDef& prevDef = WeaponDB::Get(it->second);
+        if (prevDef.slot == WeaponSlotKind::Primary && def.slot == WeaponSlotKind::Secondary) return;
+    }
+    map[enemyId] = w;
+}
+
+float CS2DSimulation::PathLengthBetween(float sx, float sy, float tx, float ty) const {
+    if (!world_) return std::hypot(tx - sx, ty - sy);
+    std::vector<PathFinder::Point> path;
+    if (!pathFinder_.FindPath(sx, sy, tx, ty, path) || path.empty()) return 1e9f;
+    float total = 0.0f;
+    float cx = sx, cy = sy;
+    for (const auto& pt : path) {
+        total += std::hypot(pt.first - cx, pt.second - cy);
+        cx = pt.first;
+        cy = pt.second;
+    }
+    return total;
+}
+
+bool CS2DSimulation::IsBotExposedToEnemies(const Player& bot, const Player* focusEnemy) const {
+    if (!bot.IsActive() || !bot.alive) return false;
+    if (focusEnemy) return true;
+    const size_t idx = AiIndexOf(bot);
+    if (idx < actorAi_.size()) {
+        const auto& ai = AiAt(idx);
+        if (ai.lastHitTimer > 0.0f) return true;
+        if (ai.alertTimer > 0.0f && std::hypot(ai.alertX - bot.x, ai.alertY - bot.y) < 520.0f &&
+            visibility_.HasLineOfSight(ai.alertX, ai.alertY, bot.x, bot.y)) {
+            return true;
+        }
+    }
+    // 团队近期接触中如果有存活且直视未遮挡、距此 BOT 处于有效射程内的已知敌人，视为暴露
+    for (const auto& c : ContactsOf(bot.team)) {
+        if (c.age > 3.5f) continue;
+        const Player* ep = FindActor(c.id);
+        if (!ep || !ep->IsActive() || !ep->alive || ep->team == bot.team) continue;
+        if (std::hypot(c.x - bot.x, c.y - bot.y) > 1050.0f) continue;
+        if (visibility_.HasLineOfSight(c.x, c.y, bot.x, bot.y) &&
+            !SegmentBlockedBySmoke(c.x, c.y, bot.x, bot.y, Tuning::SmokeBlockDensityDefault)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CS2DSimulation::IsGrenadeSafeForAllies(const Player& bot, WeaponId type, float landX, float landY) const {
+    for (const auto& ally : actors_) {
+        if (&ally == &bot || !ally.IsActive() || !ally.alive || ally.team != bot.team) continue;
+        const float d = std::hypot(ally.x - landX, ally.y - landY);
+        if (type == WeaponId::GrenadeHE) {
+            if (d < Tuning::NadeBlastRadius * 0.90f && visibility_.HasLineOfSight(landX, landY, ally.x, ally.y)) {
+                return false;
+            }
+        } else if (type == WeaponId::GrenadeMolotov || type == WeaponId::GrenadeIncendiary) {
+            if (d < Tuning::FireRadius * 1.15f && visibility_.HasLineOfSight(landX, landY, ally.x, ally.y)) {
+                return false;
+            }
+        } else if (type == WeaponId::GrenadeFlash) {
+            if (d < Tuning::FlashRadius * 0.85f && visibility_.HasLineOfSight(landX, landY, ally.x, ally.y) &&
+                !SegmentBlockedBySmoke(landX, landY, ally.x, ally.y)) {
+                const float aim = ally.EffectiveAim();
+                const float invD = (d > 1e-4f) ? (1.0f / d) : 0.0f;
+                // dot < 0.25 表示队友并非背向闪光，会受较重致盲
+                const float dot = ((ally.x - landX) * std::cos(aim) + (ally.y - landY) * std::sin(aim)) * invD;
+                if (dot < 0.25f) return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool CS2DSimulation::IsGrenadeOverlapRedundant(WeaponId type, float landX, float landY) const {
+    if (type == WeaponId::GrenadeSmoke) {
+        for (const auto& s : smokes_) {
+            if (std::hypot(s.x - landX, s.y - landY) < Tuning::SmokeRadius * 1.15f) return true;
+        }
+        for (const auto& g : grenades_) {
+            if (!g.active || g.type != WeaponId::GrenadeSmoke) continue;
+            if (std::hypot(g.x - landX, g.y - landY) < Tuning::SmokeRadius * 1.3f) return true;
+        }
+    } else if (type == WeaponId::GrenadeMolotov || type == WeaponId::GrenadeIncendiary) {
+        if (SmokeOpacityAt(landX, landY) >= Tuning::SmokeExtinguishDensity) return true;
+        for (const auto& f : fires_) {
+            if (std::hypot(f.x - landX, f.y - landY) < Tuning::FireRadius * 1.15f) return true;
+        }
+        for (const auto& g : grenades_) {
+            if (!g.active) continue;
+            if (g.type == WeaponId::GrenadeMolotov || g.type == WeaponId::GrenadeIncendiary) {
+                if (std::hypot(g.x - landX, g.y - landY) < Tuning::FireRadius * 1.25f) return true;
+            }
+        }
+    } else {
+        for (const auto& g : grenades_) {
+            if (g.active && g.type == type && std::hypot(g.x - landX, g.y - landY) < 120.0f) return true;
+        }
+    }
+    return false;
+}
+
+WeaponId CS2DSimulation::SelectIntelGrenade(const Player& bot, float targetX, float targetY, bool enemyKnown) const {
+    if (bot.grenadeCount <= 0) return WeaponId::None;
+    const float dist = std::hypot(targetX - bot.x, targetY - bot.y);
+    const WeaponId fireNade = (bot.team == Team::T) ? WeaponId::GrenadeMolotov : WeaponId::GrenadeIncendiary;
+    WeaponId order[4] = {
+        WeaponId::GrenadeSmoke,
+        WeaponId::GrenadeFlash,
+        fireNade,
+        WeaponId::GrenadeHE
+    };
+    if (enemyKnown && dist < 850.0f) {
+        order[0] = WeaponId::GrenadeHE;
+        order[1] = fireNade;
+        order[2] = WeaponId::GrenadeFlash;
+        order[3] = WeaponId::GrenadeSmoke;
+    } else if (enemyKnown) {
+        order[0] = WeaponId::GrenadeFlash;
+        order[1] = WeaponId::GrenadeSmoke;
+        order[2] = fireNade;
+        order[3] = WeaponId::GrenadeHE;
+    }
+    for (WeaponId wid : order) {
+        if (bot.CountGrenade(wid) <= 0) continue;
+        if (IsGrenadeOverlapRedundant(wid, targetX, targetY)) continue;
+        if (!IsGrenadeSafeForAllies(bot, wid, targetX, targetY)) continue;
+        return wid;
+    }
+    return WeaponId::None;
 }
 
 // ============================================================================

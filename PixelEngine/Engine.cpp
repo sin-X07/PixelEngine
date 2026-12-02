@@ -520,6 +520,9 @@ bool Engine::Initialize(const char* title, int width, int height, bool autostart
     llmInitialized_ = false;
     cleaned = false;
 
+    // 启用系统原生 IME 输入法候选框显示（Windows 下 SDL2 默认为 0 会隐藏中文候选窗）
+    SDL_SetHint(SDL_HINT_IME_SHOW_UI, "1");
+    SDL_SetHint(SDL_HINT_IME_INTERNAL_EDITING, "0");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0) {
         std::cerr << "SDL 初始化失败: " << SDL_GetError() << std::endl;
         return false;
@@ -1010,7 +1013,7 @@ void Engine::HandleInput() {
         inputManager->CancelCapture();
     }
     inputManager->gameplayContext = currentState == PLAYING && !buyMenuOpen_ && !chatInputOpen_ &&
-        !sideChoicePending_ && !sidePopupOpen_ && !IsTransitionActive() &&
+        !pingWheelOpen_ && !sideChoicePending_ && !sidePopupOpen_ && !IsTransitionActive() &&
         cs2dGame && cs2dGame->GetPlayer().alive;
     inputManager->SetGameplayTextInputSuppressed(currentState == PLAYING && !chatInputOpen_);
     inputManager->uiConsumesMouse = ImGui::IsAnyItemHovered();
@@ -1026,21 +1029,37 @@ void Engine::HandleInput() {
     if (inputManager->netDiagRequested) {
         netDiagVisible_ = !netDiagVisible_;
     }
+    if (currentState == PLAYING && !buyMenuOpen_ && !chatInputOpen_ && !pingWheelOpen_ &&
+        !sideChoicePending_ && !sidePopupOpen_ && !IsTransitionActive()) {
+        if (inputManager->WasPressed(GameAction::TacticalPing)) {
+            pingWheelOpen_ = true;
+            pingWheelTriggerReleased_ = false;
+            pingWheelOpenedMs_ = SDL_GetTicks64();
+            pingWheelWorldX_ = cs2dWorldMouseX;
+            pingWheelWorldY_ = cs2dWorldMouseY;
+            SDL_SetRelativeMouseMode(SDL_FALSE);
+            SDL_ShowCursor(SDL_ENABLE);
+            if (window && windowWidth > 0 && windowHeight > 0) {
+                SDL_WarpMouseInWindow(window, windowWidth / 2, windowHeight / 2);
+            }
+        }
+    } else if (pingWheelOpen_) {
+        pingWheelTriggerReleased_ = inputManager->WasReleased(GameAction::TacticalPing);
+    }
     if (currentState == PLAYING && netActive_ && netClient_ &&
-        !buyMenuOpen_ && !sideChoicePending_ && !sidePopupOpen_ && !chatInputOpen_) {
+        !buyMenuOpen_ && !pingWheelOpen_ && !sideChoicePending_ && !sidePopupOpen_ && !chatInputOpen_) {
         if (inputManager->chatAllRequested) {
             chatInputOpen_ = true;
             chatTeamOnly_ = false;
+            SDL_SetRelativeMouseMode(SDL_FALSE);
+            SDL_ShowCursor(SDL_ENABLE);
             SDL_StartTextInput();
         } else if (inputManager->chatTeamRequested) {
             chatInputOpen_ = true;
             chatTeamOnly_ = true;
+            SDL_SetRelativeMouseMode(SDL_FALSE);
+            SDL_ShowCursor(SDL_ENABLE);
             SDL_StartTextInput();
-        }
-        if (inputManager->tacticalPingKindRequested >= 0) {
-            netClient_->SendTacticalPing(
-                static_cast<PixelNet::Protocol::TacticalPingKind>(inputManager->tacticalPingKindRequested),
-                cs2dWorldMouseX, cs2dWorldMouseY);
         }
     }
     const bool nativeFullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
@@ -1061,7 +1080,7 @@ void Engine::HandleInput() {
         (currentState == OFFLINE_HUB) ||
         (currentState == ONLINE_HUB) ||
         (currentState == MAIN_MENU && focused3D_ >= 0) ||
-        (currentState == PLAYING && (buyMenuOpen_ || chatInputOpen_));
+        (currentState == PLAYING && (buyMenuOpen_ || chatInputOpen_ || pingWheelOpen_));
 
     if (!wheelOwnsEsc && inputManager->IsPauseToggleRequested() && (!IsTransitionActive() || sideChoicePending_)) {
         if (currentState == PLAYING) {
@@ -1866,7 +1885,7 @@ void Engine::Update(float dt) {
 #endif
     if (netActive_ && netClient_) {
         const auto& localPlayer = cs2dGame->GetPlayer();
-        const bool blockActions = buyMenuOpen_ || chatInputOpen_;
+        const bool blockActions = buyMenuOpen_ || chatInputOpen_ || pingWheelOpen_;
         InputCmd cmd;
         cmd.Set(InputButton::MoveUp,      !chatInputOpen_ && cs2dKeyW);
         cmd.Set(InputButton::MoveLeft,    !chatInputOpen_ && cs2dKeyA);
@@ -3052,30 +3071,106 @@ void Engine::Render() {
         dctx.serverTick = netClient_->Interpolator().LatestServerTick();
         gameUI->DrawNetDiagHud(dctx);
     }
-    if (netActive_ && netClient_ && currentState == PLAYING) {
+    if (currentState == PLAYING) {
         const double hudNowSec = static_cast<double>(SDL_GetTicks64()) * 0.001;
-        // 1. 世界坐标系战术标点投影绘制
-        const auto& activePings = netClient_->ActiveTacticalPings();
-        if (!activePings.empty() && cs2dRenderer) {
+        // 清理过期的单机本地标点，并同步到雷达点集
+        if (!netActive_) {
+            localPings_.erase(
+                std::remove_if(localPings_.begin(), localPings_.end(),
+                               [hudNowSec](const LocalTacticalPing& p) { return hudNowSec >= p.expiresSec; }),
+                localPings_.end());
+            cs2dOverlay.extraRadarDots.clear();
+            for (const auto& ping : localPings_) {
+                CS2DRenderer::RadarDot rd;
+                rd.x = ping.x;
+                rd.y = ping.y;
+                rd.shape = CS2DRenderer::RadarDot::Shape::TacticalPing;
+                const float remain = static_cast<float>(std::max(0.0, ping.expiresSec - hudNowSec));
+                rd.alpha = static_cast<Uint8>(std::clamp(remain, 0.0f, 1.0f) * 255.0f);
+                switch (ping.kind) {
+                    case 0: rd.r = 246; rd.g = 78;  rd.b = 78;  break;
+                    case 1: rd.r = 72;  rd.g = 198; rd.b = 248; break;
+                    case 2: rd.r = 250; rd.g = 188; rd.b = 56;  break;
+                    default: rd.r = 94; rd.g = 224; rd.b = 134; break;
+                }
+                cs2dOverlay.extraRadarDots.push_back(rd);
+            }
+        }
+
+        // 1. 世界坐标系战术标点投影绘制（联机读取服务端同阵营标点，单机读取本地标点）
+        if (cs2dRenderer) {
             const float camX = cs2dRenderer->GetCameraX();
             const float camY = cs2dRenderer->GetCameraY();
             const float zoom = cs2dRenderer->GetZoom();
             std::vector<GameUI::TacticalPingView> views;
-            views.reserve(activePings.size());
-            for (const auto& p : activePings) {
-                GameUI::TacticalPingView v;
-                v.sender = p.senderName;
-                v.kind = static_cast<int>(p.kind);
-                v.screenX = (p.x - camX) * zoom;
-                v.screenY = (p.y - camY) * zoom;
-                v.remainingSec = static_cast<float>(std::max(0.0, p.expiresSec - hudNowSec));
-                v.totalSec = 6.0f;
-                views.push_back(std::move(v));
+            if (netActive_ && netClient_) {
+                const auto& activePings = netClient_->ActiveTacticalPings();
+                views.reserve(activePings.size());
+                for (const auto& p : activePings) {
+                    GameUI::TacticalPingView v;
+                    v.sender = p.senderName;
+                    v.kind = static_cast<int>(p.kind);
+                    v.screenX = (p.x - camX) * zoom;
+                    v.screenY = (p.y - camY) * zoom;
+                    v.remainingSec = static_cast<float>(std::max(0.0, p.expiresSec - hudNowSec));
+                    v.totalSec = 6.0f;
+                    views.push_back(std::move(v));
+                }
+            } else {
+                views.reserve(localPings_.size());
+                for (const auto& p : localPings_) {
+                    GameUI::TacticalPingView v;
+                    v.sender = "你";
+                    v.kind = p.kind;
+                    v.screenX = (p.x - camX) * zoom;
+                    v.screenY = (p.y - camY) * zoom;
+                    v.remainingSec = static_cast<float>(std::max(0.0, p.expiresSec - hudNowSec));
+                    v.totalSec = 6.0f;
+                    views.push_back(std::move(v));
+                }
             }
-            gameUI->DrawTacticalPingsWorld(views);
+            if (!views.empty()) {
+                gameUI->DrawTacticalPingsWorld(views);
+            }
         }
 
-        // 2. 局内聊天记录与输入框（Y 全局 / U 队伍）
+        // 2. 战术标点轮盘（鼠标中键或自定义键触发，仿照买枪轮盘样式）
+        if (pingWheelOpen_) {
+            auto restoreCursor = [this]() {
+                pingWheelOpen_ = false;
+                pingWheelTriggerReleased_ = false;
+                if (currentState == PLAYING && !buyMenuOpen_ && !chatInputOpen_ &&
+                    !sideChoicePending_ && !sidePopupOpen_) {
+                    SDL_SetRelativeMouseMode(SDL_TRUE);
+                    SDL_ShowCursor(SDL_DISABLE);
+                }
+            };
+            GameUI::PingWheelCtx pctx;
+            pctx.windowFocused = inputManager ? inputManager->HasWindowFocus() : true;
+            pctx.triggerReleased = pingWheelTriggerReleased_;
+            pctx.heldSeconds = static_cast<float>(SDL_GetTicks64() - pingWheelOpenedMs_) * 0.001f;
+            if (saveManager) {
+                pctx.triggerKeyLabel = saveManager->GetSettings().bindings[GameAction::TacticalPing].Label();
+            }
+            pctx.onSelect = [this, hudNowSec, restoreCursor](int kind) {
+                if (netActive_ && netClient_ && netClient_->IsConnected()) {
+                    netClient_->SendTacticalPing(
+                        static_cast<PixelNet::Protocol::TacticalPingKind>(std::clamp(kind, 0, 3)),
+                        pingWheelWorldX_, pingWheelWorldY_);
+                } else {
+                    localPings_.clear();
+                    localPings_.push_back({std::clamp(kind, 0, 3), pingWheelWorldX_, pingWheelWorldY_, hudNowSec + 6.0});
+                    if (audioManager) audioManager->PlaySound(SoundEffect::CLICK);
+                }
+                restoreCursor();
+            };
+            pctx.onCancel = restoreCursor;
+            gameUI->DrawPingWheel(pctx);
+        }
+    }
+    if (netActive_ && netClient_ && currentState == PLAYING) {
+        const double hudNowSec = static_cast<double>(SDL_GetTicks64()) * 0.001;
+        // 3. 局内聊天记录与输入框（Y 全局 / U 队伍）
         GameUI::ChatHudCtx cctx;
         cctx.inputOpen = chatInputOpen_;
         cctx.teamOnly = chatTeamOnly_;
@@ -3088,17 +3183,22 @@ void Engine::Render() {
             lv.ageSec = static_cast<float>(std::max(0.0, hudNowSec - msg.receivedSec));
             cctx.lines.push_back(std::move(lv));
         }
-        cctx.onSend = [this](const std::string& text, bool teamOnly) {
+        auto closeChatInput = [this]() {
+            chatInputOpen_ = false;
+            SDL_StopTextInput();
+            if (currentState == PLAYING && !buyMenuOpen_ && !pingWheelOpen_ &&
+                !sideChoicePending_ && !sidePopupOpen_) {
+                SDL_SetRelativeMouseMode(SDL_TRUE);
+                SDL_ShowCursor(SDL_DISABLE);
+            }
+        };
+        cctx.onSend = [this, closeChatInput](const std::string& text, bool teamOnly) {
             if (netClient_ && netClient_->IsConnected()) {
                 netClient_->SendChatMessage(text, teamOnly);
             }
-            chatInputOpen_ = false;
-            SDL_StopTextInput();
+            closeChatInput();
         };
-        cctx.onCancel = [this]() {
-            chatInputOpen_ = false;
-            SDL_StopTextInput();
-        };
+        cctx.onCancel = closeChatInput;
         gameUI->DrawChatHud(cctx);
     }
     imGuiUI->EndFrame();

@@ -66,6 +66,16 @@ public:
         float       totalSec     = 6.0f;
     };
     void DrawTacticalPingsWorld(const std::vector<TacticalPingView>& pings);
+
+    struct PingWheelCtx {
+        bool        windowFocused    = true;
+        bool        triggerReleased  = false; // 触发键本帧松开
+        float       heldSeconds      = 0.0f;  // 触发键已按住时长
+        std::string triggerKeyLabel  = "鼠标中键";
+        std::function<void(int)> onSelect;    // 0=发现敌人, 1=集合, 2=进攻下包, 3=回防
+        std::function<void()>    onCancel;
+    };
+    void DrawPingWheel(const PingWheelCtx& ctx);
     struct Actions {
         std::function<void()>              playClick;         // 点击音效
         std::function<void(GameState)>     goState;           // 状态切换

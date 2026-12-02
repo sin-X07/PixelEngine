@@ -511,8 +511,6 @@ std::string BuildSystemPrompt(const CS2DWorld* world,
       << "严格只输出一个 JSON 对象：不要 YAML、不要解释、不要代码块。\n"
       << "示例1（对面减员速推）：{\"intent\":\"rush_b\",\"target\":\"B\",\"tempo\":\"fast\",\"ttl_s\":12,\"reason\":\"敌方减员速推B\",\"slots\":[{\"slot\":0,\"role\":\"entry\",\"area\":\"B_Site\"}]}\n"
       << "示例2（我方穷敌方更穷，半起打经济）：{\"intent\":\"rush_a\",\"target\":\"A\",\"tempo\":\"fast\",\"ttl_s\":10,\"reason\":\"敌更穷强起打A\",\"slots\":[{\"slot\":0,\"role\":\"entry\",\"area\":\"A_Site\"}]}\n"
-         "\"ttl_s\":12,\"reason\":\"敌方减员速推B\","
-         "\"slots\":[{\"slot\":0,\"role\":\"entry\",\"area\":\"A_Site\"}]}\n"
       << "字段含义：\n"
       << " intent: 只能从 user 行「允许:intent=...」中选，不得使用其它值\n"
       << "   retake_* 仅在 C4 已被安装时使用；save 仅在经济崩溃时使用\n"
@@ -614,17 +612,15 @@ std::string BuildStateDigest(const CS2DSimulation& game, Team team,
           << "火" << molotov << "雷" << he << ")";
     }
 
-    // ---- 敌方武器构成（决定对枪距离/是否吃 AWP）----
+    // ---- 敌方已观测武器构成（去全知：只统计己方曾见/听声/交火识别到的存活敌人主副武器）----
     {
         int rifle = 0, sniper = 0, smg = 0, shotgun = 0, pistol = 0;
-        for (const auto& b : game.GetActors()) {
-            if (!b.IsActive() || !b.alive || b.team == team) continue;
-            WeaponId best = WeaponId::None;
-            for (int slot = 0; slot <= 1; ++slot) {
-                if (b.weapons[slot] != WeaponId::None) { best = b.weapons[slot]; break; }
-            }
-            if (best == WeaponId::None) continue;
-            const WeaponDef& def = WeaponDB::Get(best);
+        const auto& observed = game.GetObservedEnemyWeapons(team);
+        for (const auto& [enemyId, wid] : observed) {
+            const CS2DSimulation::Player* ep = game.FindActor(enemyId);
+            if (!ep || !ep->IsActive() || !ep->alive || ep->team == team) continue;
+            if (wid == WeaponId::None) continue;
+            const WeaponDef& def = WeaponDB::Get(wid);
             switch (def.cls) {
                 case WeaponClass::Sniper:  ++sniper;  break;
                 case WeaponClass::Rifle:   ++rifle;   break;
@@ -633,7 +629,7 @@ std::string BuildStateDigest(const CS2DSimulation& game, Team team,
                 default:                   ++pistol;  break;
             }
         }
-        o << "\n敌枪:";
+        o << "\n敌枪(已知):";
         if (sniper) o << " 狙" << sniper;
         if (rifle)  o << " 步枪" << rifle;
         if (smg)    o << " 冲锋" << smg;
@@ -652,9 +648,9 @@ std::string BuildStateDigest(const CS2DSimulation& game, Team team,
     }
 
 
-    // ---- 敌方分布（按包点威胁度；未知 != 空）----
+    // ---- 敌方分布（按包点威胁度；必须读取己方队伍独立情报）----
     {
-        const TacticalIntel& in = game.Intel();
+        const TacticalIntel& in = game.Intel(team);
         if (in.SiteCount() > 0) {
             o << "\n敌分布:";
             for (int si = 0; si < in.SiteCount(); ++si) {

@@ -7,20 +7,23 @@ enum class GameAction {
     Forward, Left, Back, Right, Stealth, Reload, Interact, Drop, Buy,
     Slot1, Slot2, Slot3, Slot4, C4, Scoreboard, Spectate, Pause, Fullscreen, Mute,
     Fire, Scope, Help, QuickSwitch,
-    GrenadeHE, GrenadeFlash, GrenadeSmoke, GrenadeFire, GrenadeDecoy, Count
+    GrenadeHE, GrenadeFlash, GrenadeSmoke, GrenadeFire, GrenadeDecoy,
+    TacticalPing, Count
 };
 constexpr int GameActionCount = static_cast<int>(GameAction::Count);
 inline const std::array<const char*, GameActionCount> ActionNames = {
     "前进", "左移", "后退", "右移", "潜行", "换弹", "互动", "丢弃", "购买",
     "主武器", "副武器", "近战", "投掷物", "C4", "记分板", "切换观战", "暂停 / 返回", "全屏", "静音",
     "开火", "开镜", "战斗按键提示", "快速切换武器",
-    "高爆手雷", "闪光弹", "烟雾弹", "燃烧瓶 / 燃烧弹", "诱饵弹"
+    "高爆手雷", "闪光弹", "烟雾弹", "燃烧瓶 / 燃烧弹", "诱饵弹",
+    "战术标点轮盘"
 };
 inline const std::array<const char*, GameActionCount> ActionIds = {
     "forward", "left", "back", "right", "stealth", "reload", "interact", "drop", "buy",
     "slot1", "slot2", "slot3", "slot4", "c4", "scoreboard", "spectate", "pause", "fullscreen", "mute",
     "fire", "scope", "help", "quick_switch",
-    "grenade_he", "grenade_flash", "grenade_smoke", "grenade_fire", "grenade_decoy"
+    "grenade_he", "grenade_flash", "grenade_smoke", "grenade_fire", "grenade_decoy",
+    "tactical_ping"
 };
 struct InputBinding {
     enum class Device { None, Keyboard, Mouse };
@@ -51,7 +54,9 @@ struct KeyBindings {
         SDL_SCANCODE_LSHIFT, SDL_SCANCODE_R, SDL_SCANCODE_E, SDL_SCANCODE_G, SDL_SCANCODE_B,
         SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3, SDL_SCANCODE_4, SDL_SCANCODE_5,
         SDL_SCANCODE_TAB, SDL_SCANCODE_SPACE, SDL_SCANCODE_ESCAPE, SDL_SCANCODE_F11, SDL_SCANCODE_M,
-        InputBinding::Mouse(SDL_BUTTON_LEFT), InputBinding::Mouse(SDL_BUTTON_RIGHT), SDL_SCANCODE_F1, SDL_SCANCODE_Q
+        InputBinding::Mouse(SDL_BUTTON_LEFT), InputBinding::Mouse(SDL_BUTTON_RIGHT), SDL_SCANCODE_F1, SDL_SCANCODE_Q,
+        InputBinding{}, InputBinding{}, InputBinding{}, InputBinding{}, InputBinding{},
+        InputBinding::Mouse(SDL_BUTTON_MIDDLE)
     };
     InputBinding operator[](GameAction action) const { return keys[static_cast<int>(action)]; }
     int Conflict(InputBinding input, int except) const {

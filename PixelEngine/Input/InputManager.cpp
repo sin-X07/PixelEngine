@@ -10,7 +10,6 @@ void InputManager::ResetPerFrameActions() {
     netDiagRequested = false;
     chatAllRequested = false;
     chatTeamRequested = false;
-    tacticalPingKindRequested = -1;
 }
 
 void InputManager::ProcessEvents(SDL_Renderer* renderer) {
@@ -73,11 +72,6 @@ void InputManager::ProcessEvents(SDL_Renderer* renderer) {
         if (down && gameplayContext && bindings.Conflict(input, -1) < 0) {
             if (input == InputBinding(SDL_SCANCODE_Y)) chatAllRequested = true;
             else if (input == InputBinding(SDL_SCANCODE_U)) chatTeamRequested = true;
-            else if (input == InputBinding::Mouse(SDL_BUTTON_MIDDLE) ||
-                     input == InputBinding(SDL_SCANCODE_Z)) tacticalPingKindRequested = 0;
-            else if (input == InputBinding(SDL_SCANCODE_X)) tacticalPingKindRequested = 1;
-            else if (input == InputBinding(SDL_SCANCODE_C)) tacticalPingKindRequested = 2;
-            else if (input == InputBinding(SDL_SCANCODE_V)) tacticalPingKindRequested = 3;
         }
         // Widget clicks belong to UI. Other mouse buttons still support global
         // actions such as returning from a menu or toggling fullscreen.

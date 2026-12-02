@@ -32,6 +32,9 @@ void Engine::StopMultiplayerSession() {
     netDiagVisible_ = false;
     chatInputOpen_ = false;
     chatTeamOnly_ = false;
+    pingWheelOpen_ = false;
+    pingWheelTriggerReleased_ = false;
+    localPings_.clear();
     buyMenuOpen_ = false;
     sidePopupOpen_ = false;
     sidePopupClosing_ = false;

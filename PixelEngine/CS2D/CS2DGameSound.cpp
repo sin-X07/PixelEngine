@@ -39,7 +39,7 @@ void CS2DSimulation::EmitSound(SoundEventType type, float x, float y, Team team,
 
     const bool hazard = type == SoundEventType::GrenadeBounce &&
                         (hazardWeapon == WeaponId::GrenadeHE || hazardWeapon == WeaponId::GrenadeMolotov ||
-                         hazardWeapon == WeaponId::GrenadeIncendiary);
+                         hazardWeapon == WeaponId::GrenadeIncendiary || hazardWeapon == WeaponId::GrenadeFlash);
     const float r2 = radius * radius;
     EnsureBotAi();
     for (size_t i = 0; i < actors_.size(); ++i) {
@@ -89,6 +89,15 @@ void CS2DSimulation::EmitSound(SoundEventType type, float x, float y, Team team,
             ai.alertY = y;
             ai.alertTimer = Tuning::SoundAlertMemory;
             ai.alertSource = sourceId;
+            // 听声辨械：仅依据真实听到的敌方开枪声记录该敌人的当前枪械（诱饵弹传近距离/非实弹源或非持枪时跳过）
+            if (type == SoundEventType::Gunshot && sourceId >= 0) {
+                if (const Player* src = FindActor(sourceId)) {
+                    const float sd = std::hypot(src->x - x, src->y - y);
+                    if (src->alive && sd < 32.0f && src->weaponSlot >= 0 && src->weaponSlot <= 1) {
+                        RecordObservedEnemyWeapon(listener.team, sourceId, src->weapons[src->weaponSlot]);
+                    }
+                }
+            }
         }
 
         // 调试日志：只记敌对声音，每只 BOT 每 2 秒最多一行
