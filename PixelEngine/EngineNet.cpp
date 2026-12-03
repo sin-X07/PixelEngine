@@ -299,7 +299,7 @@ void Engine::PollMultiplayerPending(double nowSec) {
     if (!netPendingJoin_ || !netClient_) return;
     netClient_->Poll(nowSec);
 
-    if (netClient_->IsConnected()) {
+    if (netClient_->IsConnected() && netClient_->HasRoster()) {
         (void)netClient_->ConsumePendingMapLoad();
         netPendingJoin_ = false;
         if (netClient_->InLobby()) {
@@ -329,7 +329,7 @@ void Engine::PollMultiplayerPending(double nowSec) {
 }
 
 void Engine::PollMultiplayerLobby(double nowSec, float dt) {
-    if (currentState == MAIN_MENU && !netActive_ && !netInLobby_) {
+    if ((currentState == MAIN_MENU || currentState == ONLINE_HUB) && !netActive_ && !netInLobby_) {
         if (!netLanBrowser_) {
             netLanBrowser_ = std::make_unique<PixelNet::LanRoomBrowser>();
             (void)netLanBrowser_->Start(PixelNet::kDefaultDiscoveryPort);

@@ -58,6 +58,7 @@ void ClientSession::Disconnect() {
     welcome_ = {};
     mapLoadPending_ = false;
     helloSent_ = false;
+    hasRoster_ = false;
     nextInputSeq_ = 1;
     clientTick_ = 0;
     lastAckedSeq_ = 0;
@@ -225,6 +226,7 @@ void ClientSession::HandlePacket(const NetEvent& ev, double nowSec) {
             Protocol::RosterUpdate r;
             if (Protocol::DecodeRosterUpdate(ev.payload, r)) {
                 roster_ = std::move(r);
+                hasRoster_ = true;
             }
             break;
         }

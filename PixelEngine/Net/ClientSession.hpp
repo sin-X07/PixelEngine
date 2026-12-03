@@ -110,6 +110,7 @@ public:
         return v;
     }
     bool InLobby() const { return roster_.inLobby; }
+    bool HasRoster() const { return hasRoster_; }
     bool IsHost() const { return assignedActorId_ != kInvalidActorId && roster_.hostActorId == assignedActorId_; }
 
     ClientConnState State() const { return state_; }
@@ -169,6 +170,7 @@ private:
     ActorId assignedActorId_ = kInvalidActorId;
     bool mapLoadPending_ = false;
     bool helloSent_ = false;
+    bool hasRoster_ = false;
 
     std::uint32_t nextInputSeq_ = 1;
     std::uint32_t clientTick_ = 0;

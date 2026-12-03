@@ -104,7 +104,12 @@ bool ComputeFileCrc32(const std::string& filePath, std::uint32_t& outCrc32) {
     std::uint8_t buf[4096]{};
     while (true) {
         const std::size_t n = std::fread(buf, 1, sizeof(buf), f);
-        if (n > 0) bytes.insert(bytes.end(), buf, buf + n);
+        for (std::size_t i = 0; i < n; ++i) {
+            // 规范化跨平台文本换行（Windows CRLF vs macOS/Linux LF），确保同一地图在双端 CRC32 完全一致
+            if (buf[i] != '\r') {
+                bytes.push_back(buf[i]);
+            }
+        }
         if (n < sizeof(buf)) break;
     }
     const bool readErr = std::ferror(f) != 0;

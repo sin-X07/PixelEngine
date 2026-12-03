@@ -394,11 +394,17 @@ void ServerSession::HandleClientHello(std::size_t transportIndex, PixelNet::Peer
     };
 
     if (hello.protocolVersion != PixelNet::Protocol::kProtocolVersion) {
+        std::cerr << "[PixelServer] 拒绝接入(协议版本不匹配): client=" << hello.protocolVersion
+                  << " server=" << PixelNet::Protocol::kProtocolVersion << std::endl;
         rejectClient(PixelNet::Protocol::RejectReason::ProtocolMismatch,
                      "协议版本不匹配，请更新客户端后再加入");
         return;
     }
     if (hello.mapCrc32 != mapCrc32_ || (!hello.mapId.empty() && hello.mapId != sim_.GetMapId())) {
+        std::cerr << "[PixelServer] 拒绝接入(地图校验不一致): clientMap=" << hello.mapId
+                  << " clientCrc=0x" << std::hex << hello.mapCrc32
+                  << " serverMap=" << sim_.GetMapId()
+                  << " serverCrc=0x" << mapCrc32_ << std::dec << std::endl;
         rejectClient(PixelNet::Protocol::RejectReason::MapCrcMismatch,
                      "地图校验不一致（CRC32 不匹配），请同步服务端地图：" + sim_.GetMapId());
         return;

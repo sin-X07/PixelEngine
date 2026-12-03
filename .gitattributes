@@ -17,5 +17,6 @@
 *.zip binary
 *.glb binary
 
-# 脚本强制 LF，避免 macOS 上出现 \r 导致执行失败
+# 脚本与联机校验地图强制 LF，避免 Windows(CRLF) 与 macOS(LF) 换行差异导致执行失败或 CRC32 不一致
 *.sh text eol=lf
+*.tmj text eol=lf
