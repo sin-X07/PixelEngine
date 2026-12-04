@@ -48,6 +48,7 @@ enum class MsgType : std::uint8_t {
     PingPong               = 9,
     ChatBroadcast          = 10,
     TacticalPingBroadcast  = 11,
+    CoachBroadcast         = 12,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -322,6 +323,13 @@ struct TacticalPingBroadcast {
     std::string      senderName;
 };
 
+struct CoachBroadcast {
+    Team        team  = Team::None;
+    bool        isLlm = false;
+    std::string style;
+    std::string text;
+};
+
 struct PingPong {
     bool          isPong          = false;
     std::uint32_t seq             = 0;
@@ -364,5 +372,8 @@ bool DecodeChatBroadcast(const std::vector<std::uint8_t>& packet, ChatBroadcast&
 
 std::vector<std::uint8_t> EncodeTacticalPingBroadcast(const TacticalPingBroadcast& msg);
 bool DecodeTacticalPingBroadcast(const std::vector<std::uint8_t>& packet, TacticalPingBroadcast& out);
+
+std::vector<std::uint8_t> EncodeCoachBroadcast(const CoachBroadcast& msg);
+bool DecodeCoachBroadcast(const std::vector<std::uint8_t>& packet, CoachBroadcast& out);
 
 } // namespace PixelNet::Protocol

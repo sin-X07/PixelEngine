@@ -4882,6 +4882,17 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
             ImGui::SameLine(0.0f, UI(16.0f));
             if (Controls::Field(imGuiUI_, ImGui::Checkbox("0.5B LLM 教练##llm", &useLlm), Controls::FieldShape::Square)) changed = true;
 
+            ImGui::SameLine(0.0f, UI(14.0f));
+            if (Controls::Button(imGuiUI_, "好友 vs AI战队##coopAi",
+                                 ImVec2(UI(146.0f), UI(28.0f)))) {
+                if (actions.updateLobbyConfig) {
+                    actions.updateLobbyConfig(
+                        "好友组队 vs AI战术战队", kMapCatalog[editMapIdx].id,
+                        0, 5, std::max(botDiff, 1), true);
+                }
+                changed = false;
+            }
+
             if (changed && actions.updateLobbyConfig) {
                 actions.updateLobbyConfig(
                     ctx.lobbyRoomName, kMapCatalog[editMapIdx].id,

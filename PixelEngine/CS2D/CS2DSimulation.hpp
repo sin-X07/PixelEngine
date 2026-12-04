@@ -979,6 +979,7 @@ public:
     void       SetRngSeed(uint32_t seed) {
         rng_.seed(seed);
         humanizerRng_.seed(seed ^ 0x9E3779B9u);
+        coachStyleSeed_ = seed;
     }
     void       SetMatchMode(MatchMode m) { mode_ = m; }
     BotDebugOverrides& MutableBotDebug() { return botDebug_; }
@@ -1158,6 +1159,16 @@ public:
     void SetCoachLlm(CoachLlmFn fn) { coachLlm_ = std::move(fn); }
     void SetCoachLlmEnabled(bool on) { coachLlmEnabled_ = on; }
     void SetCoachLlmRoundStartOnly(bool on) { coachLlmRoundStartOnly_ = on; }
+    void SetCoachCompactPrompt(bool on) { coachCompactPrompt_ = on; }
+    bool IsCoachCompactPrompt() const { return coachCompactPrompt_; }
+    void SetCoachStyle(Team t, const std::string& style) {
+        if (t == Team::T) coachStyleT_ = style;
+        else if (t == Team::CT) coachStyleCT_ = style;
+    }
+    std::string GetCoachStyle(Team t) const;
+    using CoachBroadcastFn = std::function<void(Team team, const std::string& style,
+                                                const std::string& text, bool isLlm)>;
+    void SetCoachBroadcastCallback(CoachBroadcastFn cb) { coachBroadcastCb_ = std::move(cb); }
     bool IsCoachLlmEnabled() const { return coachLlmEnabled_; }
     bool IsCoachLlmPending() const {
         return CoachFor(Team::T).llmPending || CoachFor(Team::CT).llmPending;
@@ -1298,8 +1309,13 @@ protected:
     bool roundEconomySnapshotValid_ = false;
 
     CoachLlmFn coachLlm_;
+    CoachBroadcastFn coachBroadcastCb_;
     bool coachLlmEnabled_ = true;
     bool coachLlmRoundStartOnly_ = false;
+    bool coachCompactPrompt_ = false;
+    uint32_t coachStyleSeed_ = 1u;
+    std::string coachStyleT_  = "auto";
+    std::string coachStyleCT_ = "auto";
     struct CoachLlmResult { Team team; int gen; std::string raw; bool debrief = false; };
     std::vector<CoachLlmResult> coachLlmResults_;
     std::mutex coachLlmMutex_;

@@ -199,7 +199,12 @@ void CS2DSimulation::CoachOnEvent(Team t, CoachEventType type, const std::string
     }
 
     st.pending.push_back(ev);
-    if (st.mergeWindow <= 0.0f) st.mergeWindow = 0.4f;
+    if (type == CoachEventType::RoundStart) {
+        // RoundStart 零延迟触发，抢在冻结期结束前把异步 LLM 请求发出去，避免开跑后掉头
+        st.mergeWindow = 0.0f;
+    } else if (st.mergeWindow <= 0.0f) {
+        st.mergeWindow = 0.4f;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1892,7 +1897,7 @@ void CS2DSimulation::SanitizeCoachPlan(Team t, TeamPlan& plan) {
         // 1) "default" 但 slots 全在同一侧：改成 A/B 分兵
         if (plan.intent == PlanIntent::Default && allOneSide) {
             reshapeDefault();
-            plan.reason += "（默认分兵兜底）";
+            plan.reason = "A/B双路分兵控图";
             std::cout << "[Coach] T 防单点：default 全在一侧 → A/B 分兵" << std::endl;
             return;
         }
@@ -1907,7 +1912,7 @@ void CS2DSimulation::SanitizeCoachPlan(Team t, TeamPlan& plan) {
             plan.intent == PlanIntent::FakeThenOther;
         if (aggressive && !side.empty() && side == st.lastAttackSide) {
             reshapeDefault();
-            plan.reason += "（同侧连续，改分兵）";
+            plan.reason = "连打" + side + "受阻，改默认分兵控图";
             std::cout << "[Coach] T 防重复：连续压 " << side
                       << " → 改 A/B 分兵" << std::endl;
         }
@@ -1917,22 +1922,33 @@ void CS2DSimulation::SanitizeCoachPlan(Team t, TeamPlan& plan) {
     // CT：默认分兵全堆一侧 → 改 A/B/中路
     if (plan.intent == PlanIntent::Default && allOneSide) {
         reshapeDefault();
-        plan.reason += "（默认分兵兜底）";
+        plan.reason = "常规分守A/B与中路";
         std::cout << "[Coach] CT 防单点：default 全在一侧 → A/B/中路" << std::endl;
         return;
     }
 
-    // CT：无情报的 stack 不成立，改成默认分兵，避免每回合全堆 A
+    // CT：无情报的 stack 默认改回分兵；但 V2 多风格 LLM 在「激进/诡诈」人格下
+    // 允许策略性开局赌点重防（仍禁止连续两回合赌同一侧，避免死磕）。
     if (plan.intent == PlanIntent::StackA || plan.intent == PlanIntent::StackB) {
         const std::string side = (plan.intent == PlanIntent::StackA) ? "A" : "B";
         const std::string other = (side == "A") ? "B" : "A";
         const float heatSide  = IntelFor(t).HeatOfSide(world_.get(), side);
         const float heatOther = IntelFor(t).HeatOfSide(world_.get(), other);
-        if (IntelFor(t).ObservationCount() < 1 || heatSide - heatOther < 0.4f) {
+        const bool hasIntel = (IntelFor(t).ObservationCount() >= 1 && heatSide - heatOther >= 0.4f);
+        const std::string style = GetCoachStyle(t);
+        const bool allowLlmGamble =
+            (plan.source == "llm") && coachCompactPrompt_ &&
+            (style == "激进" || style == "诡诈") &&
+            (side != st.lastAttackSide);
+        if (!hasIntel && !allowLlmGamble) {
             reshapeDefault();
-            plan.reason += "（无情报不赌点）";
+            plan.reason = (side == st.lastAttackSide)
+                ? ("不重复赌" + side + "，改常规分守")
+                : "暂无情报，常规分守A/B";
             std::cout << "[Coach] CT 防单点：stack_" << side
                       << " 无足够情报 → 改默认分兵" << std::endl;
+        } else if (allowLlmGamble) {
+            st.lastAttackSide = side;
         }
     }
 }
@@ -2329,6 +2345,9 @@ void CS2DSimulation::CoachBeginRound() {
                   << " 购买=" << BuyPlanLabel(st.buyPlan)
                   << " | " << plan.reason << std::endl;
         CoachApplyPlan(t);
+        if (!(coachLlmEnabled_ && coachLlm_) && std::getenv("PE_COACH_DUMP_PROMPTS")) {
+            CoachTryLlm(t, ev);
+        }
     }
 }
 

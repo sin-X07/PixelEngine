@@ -8,9 +8,12 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+class LLMBotController;
 
 // ============================================================================
 // ServerSession — 「一份核心，三种形态」权威仿真与网络会话层（PIX-47）
@@ -39,8 +42,8 @@ struct ServerConfig {
 
 class ServerSession {
 public:
-    ServerSession() = default;
-    ~ServerSession() = default;
+    ServerSession();
+    ~ServerSession();
 
     ServerSession(const ServerSession&) = delete;
     ServerSession& operator=(const ServerSession&) = delete;
@@ -124,6 +127,9 @@ private:
     void StartMatchFromLobby();
     void SendChatToClients(const PixelNet::Protocol::ChatBroadcast& msg);
     void SendTacticalPingToTeam(const PixelNet::Protocol::TacticalPingBroadcast& msg);
+    void SendCoachBroadcastToTeam(const PixelNet::Protocol::CoachBroadcast& msg);
+    void ConfigureCoachLlm();
+    void ShutdownCoachLlm();
 
     ActorId AllocateActorSlotForHuman(Team preferredTeam, const std::string& name);
     void    ReleaseActorSlot(ActorId actorId);
@@ -149,6 +155,7 @@ private:
     std::uint32_t mapCrc32_ = 0;
 
     CS2DSimulation sim_;
+    std::unique_ptr<LLMBotController> llmCoach_;
     LagHistoryBuffer lagHistory_;
     std::uint32_t serverTick_ = 0;
     double serverClockSec_ = 0.0;

@@ -47,6 +47,17 @@ int main(int argc, char* argv[]) {
         } else if (StartsWith(arg, "--coach=")) {
             const std::string mode = arg.substr(8);
             cfg.useLlmCoach = (mode == "llm");
+        } else if (StartsWith(arg, "--preset=")) {
+            const std::string preset = arg.substr(9);
+            if (preset == "coop-vs-ai") {
+                cfg.roomName = "好友组队 vs AI 战术战队";
+                cfg.mode = MatchMode::BombDefusal;
+                cfg.ctBotCount = 0;
+                cfg.tBotCount = 5;
+                cfg.botCount = 5;
+                cfg.botFill = true;
+                cfg.useLlmCoach = true;
+            }
         } else if (StartsWith(arg, "--mode=")) {
             const std::string m = arg.substr(7);
             if (m == "dm") cfg.mode = MatchMode::DeathMatch;

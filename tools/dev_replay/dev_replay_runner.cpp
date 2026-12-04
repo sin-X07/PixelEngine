@@ -40,6 +40,7 @@ namespace {
 
 // --coach=llm 时初始化一次，整个批量共用（避免每局重启模型连接）
 std::unique_ptr<LLMBotController> g_llm;
+bool g_llmCompact05b = false;
 
 struct Options {
     int   ticks = 60 * 30;
@@ -315,6 +316,7 @@ Summary RunOne(const Options& opt, const std::string& map, int seed,
             g_llm->AskRaw(sys, usr, maxTok, std::move(cb), "COACH", schema);
         });
         game.SetCoachLlmEnabled(true);
+        game.SetCoachCompactPrompt(g_llmCompact05b);
         game.SetCoachLlmRoundStartOnly(opt.llmRoundStartOnly);
     }
     if (!planPath.empty()) game.EnablePlanTrace(planPath);
@@ -638,7 +640,20 @@ int main(int argc, char** argv) {
         if (!opt.llmModel.empty()) {
             cfg.modelPath = PathUtils::ResolveAppPath(opt.llmModel);
         }
-        if (opt.llmParallel > 0) {
+        {
+            std::string low = cfg.modelPath;
+            std::transform(low.begin(), low.end(), low.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            g_llmCompact05b = (low.find("0.5b") != std::string::npos ||
+                               low.find("pixel-coach") != std::string::npos);
+        }
+        if (g_llmCompact05b) {
+            cfg.ngl = 0;
+            cfg.threads = 2;
+            cfg.temperature = 0.65f;
+            cfg.ctxTokens = (opt.llmParallel > 0 ? opt.llmParallel : cfg.parallelSlots) * 1024;
+            if (opt.llmParallel > 0) cfg.parallelSlots = opt.llmParallel;
+        } else if (opt.llmParallel > 0) {
             cfg.parallelSlots = opt.llmParallel;
             cfg.ctxTokens = opt.llmParallel * 8192;   // 每槽 8k
         }

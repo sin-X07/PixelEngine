@@ -32,6 +32,8 @@ LLMConfig LLMConfig::FromFile(const std::string& iniPath) {
     cfg.jsonSchema     = ini.GetBool  ("launcher", "json_schema", cfg.jsonSchema);
     cfg.ctxTokens      = ini.GetInt   ("launcher", "ctx",          cfg.ctxTokens);
     cfg.parallelSlots  = ini.GetInt   ("launcher", "parallel",     cfg.parallelSlots);
+    cfg.threads        = ini.GetInt   ("launcher", "threads",      cfg.threads);
+    cfg.temperature    = ini.GetFloat ("launcher", "temperature",  cfg.temperature);
 
     return cfg;
 }
@@ -115,6 +117,10 @@ bool LLMBotController::Initialize(const LLMConfig& config) {
     killOnExit_ = config.killOnExit;
     schemaSupported_ = config.jsonSchema;
     kWorkers_ = std::clamp(config.parallelSlots, 1, 16);
+    temperature_ = std::clamp(config.temperature, 0.0f, 1.5f);
+    if (const char* envTemp = std::getenv("PE_COACH_TEMP"); envTemp && *envTemp) {
+        temperature_ = std::clamp(static_cast<float>(std::atof(envTemp)), 0.0f, 1.5f);
+    }
 
     // 0. 若存在上次运行遗留的 PID 文件，先校验是否仍有效
     const unsigned long stalePid = ReadPidFile();
@@ -156,7 +162,7 @@ bool LLMBotController::Initialize(const LLMConfig& config) {
         std::cout << "[LLM] 自动启动 llama-server..." << std::endl;
         if (LaunchServer(config.serverExePath, config.modelPath,
                          config.ctxTokens, config.parallelSlots,
-                         host, port, config.ngl)) {
+                         host, port, config.ngl, config.threads)) {
 
             // 4. 等待加载完成
             std::cout << "[LLM] 等待模型加载 (最多 " << config.startupWaitSec << " 秒)..." << std::endl;
@@ -309,12 +315,9 @@ bool LLMBotController::HealthCheck(int timeoutMs) {
 // ---- 启动 llama-server 子进程 ----
 bool LLMBotController::LaunchServer(const std::string& exePath, const std::string& modelPath,
                                     int ctxTokens, int parallelSlots,
-                                    const std::string& host, int port, int ngl) {
-    // 构造命令行: "llama-server.exe" -m model.gguf -ngl 99 --host 127.0.0.1 --port 9931
+                                    const std::string& host, int port, int ngl, int threads) {
+    // 构造命令行: "llama-server.exe" -m model.gguf -ngl 0 -t 2 --host 127.0.0.1 --port 9931
     std::ostringstream cmd;
-    // 教练层要两队并发请求，单槽会互相挤掉：开 2 个并行槽。
-    // -c 16384 分给 2 槽 ≈ 每槽 8192 tokens。教练 system prompt 含手册约 5~7k tokens，
-    // 之前 -c 8192（每槽 4096）会把请求挤爆：服务端直接 400 "exceeds context size"。
     cmd << "\"" << exePath << "\""
         << " -m \"" << modelPath << "\""
         << " -ngl " << ngl
@@ -322,6 +325,14 @@ bool LLMBotController::LaunchServer(const std::string& exePath, const std::strin
         << " --parallel " << parallelSlots
         << " --host " << host
         << " --port " << port;
+    if (ngl == 0) {
+        // 纯 CPU 模式彻底禁用 GPU/Vulkan 设备初始化并收缩 batch buffer，
+        // 将进程 WorkingSet 压进 550MB 以内（防止 Vulkan 运行时额外吃掉 ~1GB 内存）。
+        cmd << " --device none -b 512 -ub 512";
+    }
+    if (threads > 0) {
+        cmd << " -t " << threads;
+    }
 
     std::string cmdStr = cmd.str();
 
@@ -524,7 +535,7 @@ void LLMBotController::WorkerLoop() {
         } else {
         const bool useSchema = !schema.empty() && schemaSupported_.load();
         std::string req = PromptBuilder::BuildRequestBodyEx(
-            system, body, maxTokens, 0.55f, useSchema ? schema : std::string(), true, 0);
+            system, body, maxTokens, temperature_, useSchema ? schema : std::string(), true, 0);
 
         int status = 0;
         bool ok = DoHttpRequest(req, tag, raw, &status);
@@ -538,7 +549,7 @@ void LLMBotController::WorkerLoop() {
             }
             raw.clear();
             const std::string req2 = PromptBuilder::BuildRequestBodyEx(
-                system, body, maxTokens, 0.55f, std::string(), true, 0);
+                system, body, maxTokens, temperature_, std::string(), true, 0);
             DoHttpRequest(req2, tag, raw);
         } else if (ok && useSchema && !schemaLogged_.exchange(true)) {
             std::cout << "[LLM] json_schema 结构化输出已生效" << std::endl;
@@ -630,10 +641,6 @@ bool LLMBotController::DoHttpRequest(const std::string& requestBody,
         if (WinHttpReadData(hReq, buf, toRead, &rd)) resp.append(buf, rd);
     }
 
-    WinHttpCloseHandle(hReq);
-    WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
-
     if (outStatus) {
         DWORD statusCode = 0;
         DWORD sz = sizeof(statusCode);
@@ -644,6 +651,10 @@ bool LLMBotController::DoHttpRequest(const std::string& requestBody,
             *outStatus = static_cast<int>(statusCode);
         }
     }
+
+    WinHttpCloseHandle(hReq);
+    WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
 
     MiniJSON::Value root = MiniJSON::parse(resp);
     if (!root.is_object() || !root.contains("choices")) {

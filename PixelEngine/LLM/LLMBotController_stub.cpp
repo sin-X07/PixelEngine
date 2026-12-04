@@ -56,6 +56,11 @@ void LLMBotController::Shutdown() {
     busy_.store(false);
 }
 
+bool LLMBotController::WaitIdle(int timeoutMs) {
+    (void)timeoutMs;
+    return true;
+}
+
 void LLMBotController::AskRaw(const std::string& systemPrompt,
                               const std::string& userMessage,
                               int maxTokens,

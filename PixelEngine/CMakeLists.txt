@@ -162,6 +162,13 @@ if(WIN32)
     target_link_libraries(PixelNet PUBLIC ws2_32 winmm)
 endif()
 
+if(WIN32)
+    set(LLM_SOURCES LLM/LLMBotController.cpp)
+else()
+    # macOS / Linux: WinHTTP 不可用，使用桩实现（LLM 教练自动回退规则引擎）
+    set(LLM_SOURCES LLM/LLMBotController_stub.cpp)
+endif()
+
 # ---- 联机权威服务端与客户端会话核心库（零 SDL2 / OpenGL 依赖）----
 set(PIXEL_SERVER_CORE_SOURCES
     Server/LagHistoryBuffer.hpp
@@ -171,10 +178,14 @@ set(PIXEL_SERVER_CORE_SOURCES
     Net/EntityInterpolator.cpp
     Net/ClientSession.hpp
     Net/ClientSession.cpp
+    ${LLM_SOURCES}
 )
 add_library(PixelServerCore STATIC ${PIXEL_SERVER_CORE_SOURCES})
 target_include_directories(PixelServerCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(PixelServerCore PUBLIC PixelSim PixelNet)
+if(WIN32)
+    target_link_libraries(PixelServerCore PUBLIC winhttp)
+endif()
 
 # ---- 独立无头专用服务器 PixelServer ----
 add_executable(PixelServer Server/ServerMain.cpp)
@@ -230,14 +241,6 @@ set(CLIENT_SOURCES
     ThirdParty/imgui/backends/imgui_impl_sdl2.cpp
     ThirdParty/imgui/backends/imgui_impl_sdlrenderer2.cpp
 )
-
-if(WIN32)
-    set(LLM_SOURCES LLM/LLMBotController.cpp)
-else()
-    # macOS / Linux: WinHTTP 不可用，使用桩实现（LLM 教练自动回退规则引擎）
-    set(LLM_SOURCES LLM/LLMBotController_stub.cpp)
-endif()
-list(APPEND CLIENT_SOURCES ${LLM_SOURCES})
 
 add_executable(EngineApp ${CLIENT_SOURCES})
 

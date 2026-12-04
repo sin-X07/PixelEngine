@@ -409,6 +409,14 @@ void TestRosterAndSimEventBatch() {
               pingOut.senderName == "突破手",
           "PIX-56 TacticalPingBroadcast round-trip preserves kind, coords and sender");
 
+    PixelNet::Protocol::CoachBroadcast coachIn{Team::T, true, "诡诈", "假打A骗回防，主力转B"};
+    PixelNet::Protocol::CoachBroadcast coachOut;
+    Check(PixelNet::Protocol::DecodeCoachBroadcast(
+              PixelNet::Protocol::EncodeCoachBroadcast(coachIn), coachOut) &&
+              coachOut.team == Team::T && coachOut.isLlm &&
+              coachOut.style == "诡诈" && coachOut.text == "假打A骗回防，主力转B",
+          "PIX-49 CoachBroadcast round-trip preserves team, isLlm, style and UTF-8 text");
+
     // 错误包拒绝校验
     PixelNet::Protocol::WorldSnapshot badSnap;
     Check(!PixelNet::Protocol::DecodeWorldSnapshot({0x01, 0x02}, badSnap),

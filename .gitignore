@@ -22,3 +22,13 @@
 # LLM 模型和二进制文件 (>100MB, 通过脚本下载)
 /llm_bot/llama.cpp/
 /llm_bot/models/
+
+# PIX-49 0.5B 教练模型训练环境与大产物
+/tools/coach_train/.venv/
+/tools/coach_train/data/
+/tools/coach_train/models/
+/tools/coach_train/output/
+/tools/coach_train/llama.cpp-convert/
+/tools/coach_train/__pycache__/
+/tools/coach_train/.env
+

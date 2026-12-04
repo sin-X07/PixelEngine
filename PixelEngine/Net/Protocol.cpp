@@ -978,4 +978,26 @@ bool DecodeTacticalPingBroadcast(const std::vector<std::uint8_t>& packet, Tactic
     return true;
 }
 
+std::vector<std::uint8_t> EncodeCoachBroadcast(const CoachBroadcast& msg) {
+    ByteWriter w(kMaxPacketBytes);
+    w.WriteU8(static_cast<std::uint8_t>(MsgType::CoachBroadcast));
+    w.WriteU8(static_cast<std::uint8_t>(msg.team));
+    w.WriteBool(msg.isLlm);
+    w.WriteString(msg.style, 24);
+    w.WriteString(msg.text, 160);
+    return w.TakeBuffer();
+}
+
+bool DecodeCoachBroadcast(const std::vector<std::uint8_t>& packet, CoachBroadcast& out) {
+    ByteReader r(packet);
+    if (!BeginPacketDecode(packet, MsgType::CoachBroadcast, r)) return false;
+    const std::uint8_t tm = r.ReadU8();
+    out.isLlm = r.ReadBool();
+    out.style = r.ReadString(24);
+    out.text = r.ReadString(160);
+    if (!r.Ok() || !r.AtEnd() || tm > static_cast<std::uint8_t>(Team::CT)) return false;
+    out.team = static_cast<Team>(tm);
+    return true;
+}
+
 } // namespace PixelNet::Protocol

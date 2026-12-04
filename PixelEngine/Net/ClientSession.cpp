@@ -332,6 +332,25 @@ void ClientSession::HandlePacket(const NetEvent& ev, double nowSec) {
             }
             break;
         }
+        case Protocol::MsgType::CoachBroadcast: {
+            Protocol::CoachBroadcast cb;
+            if (Protocol::DecodeCoachBroadcast(ev.payload, cb) && !cb.text.empty()) {
+                ChatFeedItem item;
+                item.senderId = kInvalidActorId;
+                item.senderTeam = cb.team;
+                item.teamOnly = true;
+                item.senderName = cb.isLlm
+                    ? (cb.style.empty() ? "AI指挥官" : ("AI指挥官·" + cb.style))
+                    : "战术教练";
+                item.text = std::move(cb.text);
+                item.receivedSec = nowSec;
+                chatMessages_.push_back(std::move(item));
+                while (chatMessages_.size() > 32u) {
+                    chatMessages_.pop_front();
+                }
+            }
+            break;
+        }
         default:
             break;
     }

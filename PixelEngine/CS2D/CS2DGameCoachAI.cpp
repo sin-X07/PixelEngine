@@ -174,7 +174,7 @@ CoachAllowSet BuildAllowSet(Team team, const std::string& plantTarget, bool save
 
 // 固定前缀：角色 + 词表 + 区域表 + 输出契约
 // 按允许集合动态生成 json_schema 的 enum
-std::string BuildCoachSchema(const CoachAllowSet& allow) {
+std::string BuildCoachSchema(const CoachAllowSet& allow, bool compact = false) {
     if (!allow.plantTarget.empty()) {
         return R"({"type":"object","additionalProperties":false,"required":["tempo","ttl_s","reason"],"properties":{"tempo":{"enum":["slow","normal","fast"]},"ttl_s":{"type":"integer","minimum":3,"maximum":30},"reason":{"type":"string","maxLength":20}}})";
     }
@@ -195,15 +195,51 @@ std::string BuildCoachSchema(const CoachAllowSet& allow) {
     o << "]},"
          "\"tempo\":{\"enum\":[\"slow\",\"normal\",\"fast\"]},"
          "\"ttl_s\":{\"type\":\"integer\",\"minimum\":3,\"maximum\":30},"
-         "\"reason\":{\"type\":\"string\",\"maxLength\":20},"
-         "\"slots\":{\"type\":\"array\",\"maxItems\":5,"
-         "\"items\":{\"type\":\"object\",\"additionalProperties\":false,"
-         "\"required\":[\"slot\",\"role\"],"
-         "\"properties\":{"
-         "\"slot\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4},"
-         "\"role\":{\"enum\":[\"entry\",\"support\",\"lurk\",\"anchor\",\"awper\"]},"
-         "\"area\":{\"type\":\"string\"}}}}}}";
+         "\"reason\":{\"type\":\"string\",\"maxLength\":20}";
+    if (!compact) {
+        o << ",\"slots\":{\"type\":\"array\",\"maxItems\":5,"
+             "\"items\":{\"type\":\"object\",\"additionalProperties\":false,"
+             "\"required\":[\"slot\",\"role\"],"
+             "\"properties\":{"
+             "\"slot\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4},"
+             "\"role\":{\"enum\":[\"entry\",\"support\",\"lurk\",\"anchor\",\"awper\"]},"
+             "\"area\":{\"type\":\"string\"}}}}";
+    }
+    o << "}}";
     return o.str();
+}
+
+// 0.5B 精简模式专用 System Prompt（与 tools/coach_train/prompt_spec.py 一字不差，不塞 11KB 手册）
+std::string BuildCompactSystemPrompt(const std::string& mapId, bool postPlant, bool v2Style) {
+    if (postPlant) {
+        return "你是 PixelEngine CS2D 战术教练，地图:" + mapId +
+               "。C4已下包，引擎已锁定包点与站位。"
+               "严格只输出单个JSON对象：{\"tempo\":\"slow|normal|fast\",\"ttl_s\":3~30整数,\"reason\":\"20字内中文播报\"}。"
+               "不要解释，不要代码块。";
+    }
+    if (v2Style) {
+        return "你是 PixelEngine CS2D 战术教练，地图:" + mapId +
+               "。只做战术决策，不写slots。"
+               "严格遵循user首行「风格:稳健|激进|诡诈」的指挥性格，在允许列表中果断选择匹配战术（激进爱rush/split/重防，诡诈爱fake/split/反常赌点，稳健重运营）。"
+               "严格只输出单个JSON对象："
+               "{\"intent\":\"从允许列表选\",\"target\":\"A|B|MID|空\",\"tempo\":\"slow|normal|fast\","
+               "\"ttl_s\":3~30整数,\"reason\":\"20字内带性格的中文队内播报\"}。"
+               "不要解释，不要代码块。";
+    }
+    return "你是 PixelEngine CS2D 战术教练，地图:" + mapId +
+           "。只做战术决策，不写slots。"
+           "优先级:炸弹>经济>减员>情报>近局。"
+           "严格只输出单个JSON对象："
+           "{\"intent\":\"从允许列表选\",\"target\":\"A|B|MID|空\",\"tempo\":\"slow|normal|fast\","
+           "\"ttl_s\":3~30整数,\"reason\":\"20字内中文队内播报\"}。"
+           "不要解释，不要代码块。";
+}
+
+std::string NormalizeCoachStyle(const std::string& raw) {
+    if (raw == "激进" || Lower(raw) == "aggressive") return "激进";
+    if (raw == "诡诈" || Lower(raw) == "tricky")     return "诡诈";
+    if (raw == "稳健" || Lower(raw) == "steady")     return "稳健";
+    return "";
 }
 
 
@@ -839,16 +875,125 @@ void CS2DSimulation::CoachWarmupPlaybook() {
 }
 
 // ---------------------------------------------------------------------------
+// 训练/蒸馏数据采集：设置环境变量 PE_COACH_DUMP_PROMPTS=<jsonl路径> 时，
+// 即使在 --coach=rule 模式下，也会在每个高价值决策点把与线上 100% 一致的
+// StateDigest + allow 闭集 + 规则参考答案追加写盘（零玩法副作用，线程安全）。
+// ---------------------------------------------------------------------------
+static std::string EscapeJsonStr(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 16);
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"':  out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n";  break;
+            case '\r': out += "\\r";  break;
+            case '\t': out += "\\t";  break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+        }
+    }
+    return out;
+}
+
+static const char* TempoLabelStr(Tempo tp) {
+    switch (tp) {
+        case Tempo::Slow: return "slow";
+        case Tempo::Fast: return "fast";
+        default:          return "normal";
+    }
+}
+
+static const char* EventLabelStr(CoachEventType ev) {
+    switch (ev) {
+        case CoachEventType::RoundStart:    return "RoundStart";
+        case CoachEventType::BombPlanted:   return "BombPlanted";
+        case CoachEventType::DefuseStarted: return "DefuseStarted";
+        case CoachEventType::TimeLow:       return "TimeLow";
+        case CoachEventType::MatchPoint:    return "MatchPoint";
+        default:                            return "Other";
+    }
+}
+
+static void DumpCoachPromptSample(const std::string& dumpPath,
+                                  const std::string& mapId,
+                                  const std::string& playbookId,
+                                  int roundNo,
+                                  Team t,
+                                  CoachEventType evType,
+                                  const CoachAllowSet& allow,
+                                  const std::string& digest,
+                                  const TeamPlan& rulePlan) {
+    static std::mutex sDumpMutex;
+    std::lock_guard<std::mutex> lk(sDumpMutex);
+    std::ofstream ofs(dumpPath, std::ios::app | std::ios::binary);
+    if (!ofs) return;
+    ofs << "{"
+        << "\"map\":\"" << EscapeJsonStr(mapId) << "\","
+        << "\"playbook\":\"" << EscapeJsonStr(playbookId) << "\","
+        << "\"round\":" << roundNo << ","
+        << "\"team\":\"" << (t == Team::T ? "T" : "CT") << "\","
+        << "\"event\":\"" << EventLabelStr(evType) << "\","
+        << "\"post_plant\":" << (allow.plantTarget.empty() ? "false" : "true") << ","
+        << "\"plant_target\":\"" << EscapeJsonStr(allow.plantTarget) << "\","
+        << "\"save_required\":" << (allow.saveRequired ? "true" : "false") << ","
+        << "\"allow_intents\":[";
+    for (size_t i = 0; i < allow.intents.size(); ++i) {
+        if (i) ofs << ',';
+        ofs << "\"" << EscapeJsonStr(allow.intents[i]) << "\"";
+    }
+    ofs << "],\"allow_targets\":[";
+    for (size_t i = 0; i < allow.targets.size(); ++i) {
+        if (i) ofs << ',';
+        ofs << "\"" << EscapeJsonStr(allow.targets[i]) << "\"";
+    }
+    ofs << "],\"digest\":\"" << EscapeJsonStr(digest) << "\","
+        << "\"rule_plan\":{"
+        << "\"intent\":\"" << IntentLabel(rulePlan.intent) << "\","
+        << "\"target\":\"" << EscapeJsonStr(rulePlan.target) << "\","
+        << "\"tempo\":\"" << TempoLabelStr(rulePlan.tempo) << "\","
+        << "\"reason\":\"" << EscapeJsonStr(rulePlan.reason) << "\""
+        << "}}\n";
+}
+
+std::string CS2DSimulation::GetCoachStyle(Team t) const {
+    if (const char* envStyle = std::getenv("PE_COACH_STYLE"); envStyle && *envStyle) {
+        const std::string mapped = NormalizeCoachStyle(envStyle);
+        if (!mapped.empty()) return mapped;
+    }
+    const std::string& cfg = (t == Team::T) ? coachStyleT_ : coachStyleCT_;
+    const std::string mapped = NormalizeCoachStyle(cfg);
+    if (!mapped.empty()) return mapped;
+    // auto：按对局种子 + 每 3 回合轮换三大人格，让 AI 战队既有连贯性又有博弈不确定性
+    static const char* kStyles[3] = {"稳健", "激进", "诡诈"};
+    const unsigned idx = static_cast<unsigned>(coachStyleSeed_ + (round_.RoundNumber() / 3) +
+                                               (t == Team::CT ? 1u : 0u)) % 3u;
+    return kStyles[idx];
+}
+
+// ---------------------------------------------------------------------------
 // 发起计划请求
 // ---------------------------------------------------------------------------
 void CS2DSimulation::CoachTryLlm(Team t, const CoachEvent& ev) {
-    if (!coachLlmEnabled_ || !coachLlm_) return;
+    const char* dumpEnv = std::getenv("PE_COACH_DUMP_PROMPTS");
+    const bool wantDump = (dumpEnv && *dumpEnv);
+    const bool wantLlm  = (coachLlmEnabled_ && static_cast<bool>(coachLlm_));
+    if (!wantLlm && !wantDump) return;
     if (!world_) return;
 
     CoachState& st = CoachFor(t);
-    if (st.llmPending) return;      // 同时只允许一个在途请求
+    if (wantLlm && st.llmPending) return;      // 同时只允许一个在途请求
 
-    // 默认只在「回合开始 / 下包后」问 LLM：这两处信息价值最高，也等得起。
+    const bool compactMode = coachCompactPrompt_ || CoachEnvFlag("PE_COACH_COMPACT_PROMPT", false);
+
+    // 默认只在「回合开始 / 下包后」问 LLM；
+    // 0.5B 精简模式下单次仅 ~0.8s 且已充分训练 TimeLow/MatchPoint，因此默认放开这两个中残局事件。
     // PE_COACH_EVENTS=all 可恢复"所有关键事件都问"（A/B 校准用）。
     const bool allEvents = [] {
         const char* v = std::getenv("PE_COACH_EVENTS");
@@ -858,10 +1003,12 @@ void CS2DSimulation::CoachTryLlm(Team t, const CoachEvent& ev) {
         case CoachEventType::RoundStart:
         case CoachEventType::BombPlanted:
             break;
-        case CoachEventType::DefuseStarted:
         case CoachEventType::TimeLow:
         case CoachEventType::MatchPoint:
-            if (!allEvents) return;   // mid-round 事件等不起，直接交给规则层
+            if (!allEvents && !compactMode) return;
+            break;
+        case CoachEventType::DefuseStarted:
+            if (!allEvents) return;   // 拆包瞬时事件交由规则层处理
             break;
         case CoachEventType::Heartbeat:
             return;    // 心跳只刷新规则（规则层在 CoachThink 里已跑），不再烧 LLM
@@ -872,12 +1019,28 @@ void CS2DSimulation::CoachTryLlm(Team t, const CoachEvent& ev) {
     // 评估加速：只保留回合开始这一次决策（请求数约减半）
     if (coachLlmRoundStartOnly_ && ev.type != CoachEventType::RoundStart) return;
 
+    const bool plantRuleOnly = CoachEnvFlag("PE_COACH_PLANT_RULE", compactMode);
+    if (wantLlm && !wantDump && bombPlanted_ && plantRuleOnly) {
+        return; // 下包后直接交给规则模板（V4 验证胜率更高且省延迟）
+    }
+
     const std::string plantTarget = bombPlanted_ ? CoachBombSite(world_.get(), bombX_, bombY_) : "";
     if (bombPlanted_ && plantTarget.empty()) return;
     const CoachAllowSet allow = BuildAllowSet(t, plantTarget, ShouldSaveNow(t), CanRotateNow(t), world_.get());
-    const std::string user = BuildStateDigest(*this, t, ev, st.notes,
-                                              st.lastOrder, world_.get(),
-                                              st.memory, allow);
+    std::string user = BuildStateDigest(*this, t, ev, st.notes,
+                                        st.lastOrder, world_.get(),
+                                        st.memory, allow);
+
+    if (wantDump) {
+        DumpCoachPromptSample(dumpEnv, mapId_, playbookId_, round_.RoundNumber(),
+                              t, ev.type, allow, user, st.plan);
+        if (!wantLlm) return;
+    }
+
+    const bool useV2Style = compactMode && !CoachEnvFlag("PE_COACH_V1_NO_STYLE", false);
+    if (useV2Style && plantTarget.empty()) {
+        user = "风格:" + GetCoachStyle(t) + "\n" + user;
+    }
 
     if (std::getenv("PIXEL_LOG_COACH_DIGEST")) {
         std::cout << "[CoachDigest] team=" << TeamName(t) << "\n" << user
@@ -907,14 +1070,17 @@ void CS2DSimulation::CoachTryLlm(Team t, const CoachEvent& ev) {
         std::cout << "[CoachRawReq] " << TeamName(t) << " user_len=" << user.size()
                   << std::endl;
     }
-    const std::string system = plantTarget.empty()
-        ? BuildSystemPrompt(world_.get(), mapId_, playbookId_)
-        : "你是游戏战术教练。炸弹已安装，引擎已确定包点与队员槽位。"
-          "仅输出 JSON：tempo（slow/normal/fast）、ttl_s（3–30 的整数）、"
-          "reason（20 字以内）。结合剩余时间、队员与拆包状态选择节奏。";
-    const int tokenBudget = CoachEnvInt("PE_COACH_MAXTOK", plantTarget.empty() ? 192 : 80);
+    const std::string system = compactMode
+        ? BuildCompactSystemPrompt(mapId_, !plantTarget.empty(), useV2Style)
+        : (plantTarget.empty()
+               ? BuildSystemPrompt(world_.get(), mapId_, playbookId_)
+               : "你是游戏战术教练。炸弹已安装，引擎已确定包点与队员槽位。"
+                 "仅输出 JSON：tempo（slow/normal/fast）、ttl_s（3–30 的整数）、"
+                 "reason（20 字以内）。结合剩余时间、队员与拆包状态选择节奏。");
+    const int defaultTok = compactMode ? 96 : (plantTarget.empty() ? 192 : 80);
+    const int tokenBudget = CoachEnvInt("PE_COACH_MAXTOK", defaultTok);
     coachLlm_(system, user, tokenBudget,
-              BuildCoachSchema(allow),
+              BuildCoachSchema(allow, compactMode),
               [this, t, gen](const std::string& raw) {
                   if (std::getenv("PIXEL_LOG_COACH_RAW")) {
                       std::cout << "[CoachRaw] " << TeamName(t) << " " << raw
@@ -930,6 +1096,7 @@ void CS2DSimulation::CoachTryLlm(Team t, const CoachEvent& ev) {
 // ---------------------------------------------------------------------------
 void CS2DSimulation::CoachTryDebrief(Team t) {
     if (!coachLlmEnabled_ || !coachLlm_ || !world_) return;
+    if (coachCompactPrompt_ || CoachEnvFlag("PE_COACH_COMPACT_PROMPT", false)) return;
 
     CoachState& st = CoachFor(t);
     if (st.memory.empty()) return;
@@ -1098,6 +1265,36 @@ void CS2DSimulation::CoachDrainLlm() {
             plan.reshaped = true;
         }
 
+        // 提前标明来源为 llm，便于 SanitizeCoachPlan 识别 V2 多风格 CT 策略性赌点
+        plan.source = "llm";
+
+        // 开局无任何实时情报时，净化 0.5B 偶发编造“点空/仅1人/C4掉”的播报幻觉
+        if (st.llmEventType == static_cast<int>(CoachEventType::RoundStart) &&
+            IntelFor(r.team).ObservationCount() == 0 && !bombDropped_) {
+            static const char* kHallucTokens[] = {
+                "点空", "空点", "仅1人", "仅一人", "C4掉", "包掉", "没人"
+            };
+            bool hasHalluc = false;
+            for (const char* tok : kHallucTokens) {
+                if (plan.reason.find(tok) != std::string::npos) {
+                    hasHalluc = true;
+                    break;
+                }
+            }
+            if (hasHalluc) {
+                switch (plan.intent) {
+                    case PlanIntent::RushA:   plan.reason = "开局提速强攻A点撕开防线"; break;
+                    case PlanIntent::RushB:   plan.reason = "开局提速强攻B点撕开防线"; break;
+                    case PlanIntent::SplitA:  plan.reason = "道具配合中路夹击A点"; break;
+                    case PlanIntent::SplitB:  plan.reason = "道具配合中路夹击B点"; break;
+                    case PlanIntent::FakeThenOther: plan.reason = "佯攻骗回防，伺机转另一侧"; break;
+                    case PlanIntent::StackA:  plan.reason = "开局重兵设伏A点抓反清"; break;
+                    case PlanIntent::StackB:  plan.reason = "开局重兵设伏B点抓反清"; break;
+                    default:                  plan.reason = "开局默认控图先换信息"; break;
+                }
+            }
+        }
+
         // 防单点 / 防连续同侧：LLM 可能因上一局 A 赢了而一直压 A。
         SanitizeCoachPlan(r.team, plan);
 
@@ -1120,8 +1317,10 @@ void CS2DSimulation::CoachDrainLlm() {
         }
 
         // ---- 顾问模式：没有信息优势时只记录、不接管 ----
+        // 0.5B 精简多风格模式下默认放行（除非显式设 PE_COACH_HYBRID=1），让非常规开局战术真正落地。
+        const bool compactMode = coachCompactPrompt_ || CoachEnvFlag("PE_COACH_COMPACT_PROMPT", false);
         const bool advisoryExec = CoachEnvFlag("PE_COACH_ADVISORY_EXEC", false);
-        if (CoachEnvFlag("PE_COACH_HYBRID", true) && !advisoryExec) {
+        if (CoachEnvFlag("PE_COACH_HYBRID", !compactMode) && !advisoryExec) {
             const float heatA = IntelFor(r.team).HeatOfSide(world_.get(), "A");
             const float heatB = IntelFor(r.team).HeatOfSide(world_.get(), "B");
             const bool  hasIntel = IntelFor(r.team).ObservationCount() >= 2 &&
@@ -1180,6 +1379,9 @@ void CS2DSimulation::CoachDrainLlm() {
         TraceCoachDecision(r.team, "applied");
 
         CoachApplyPlan(r.team);
+        if (coachBroadcastCb_ && !plan.reason.empty()) {
+            coachBroadcastCb_(r.team, GetCoachStyle(r.team), plan.reason, true);
+        }
     }
 
     // 超时兜底

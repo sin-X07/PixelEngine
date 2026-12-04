@@ -1,11 +1,17 @@
 #include "ServerSession.hpp"
 #include "../CS2D/MapCatalog.hpp"
 #include "../Core/PathUtils.hpp"
+#include "../LLM/LLMBotController.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <iostream>
+
+ServerSession::ServerSession() = default;
+ServerSession::~ServerSession() { Shutdown(); }
 
 namespace {
 
@@ -40,8 +46,17 @@ bool ServerSession::Init(const ServerConfig& config) {
     sim_.SetMatchMode(config_.mode);
     sim_.SetRngSeed(config_.rngSeed);
     sim_.SetScoreToWin(config_.scoreToWin);
-    sim_.SetCoachLlmEnabled(config_.useLlmCoach);
     sim_.SetBotDifficulty(std::clamp<int>(config_.botDifficulty, 0, 3));
+    sim_.SetCoachBroadcastCallback(
+        [this](Team team, const std::string& style, const std::string& text, bool isLlm) {
+            PixelNet::Protocol::CoachBroadcast msg;
+            msg.team = team;
+            msg.isLlm = isLlm;
+            msg.style = style;
+            msg.text = text;
+            SendCoachBroadcastToTeam(msg);
+        });
+    ConfigureCoachLlm();
 
     if (!sim_.LoadMapHeadless(resolvedMapPath_, true)) {
         std::cerr << "[PixelServer] 地图加载失败: " << resolvedMapPath_ << std::endl;
@@ -111,6 +126,8 @@ bool ServerSession::Init(const ServerConfig& config) {
 }
 
 void ServerSession::Shutdown() {
+    ShutdownCoachLlm();
+    sim_.SetCoachBroadcastCallback({});
     for (auto* t : transports_) {
         if (t && t->IsRunning()) {
             t->Shutdown();
@@ -686,7 +703,7 @@ void ServerSession::HandleReliableAction(PeerKey key, const PixelNet::Protocol::
                 config_.botDifficulty = static_cast<std::uint8_t>(std::clamp<int>(action.botDifficulty, 0, 3));
                 config_.useLlmCoach = action.useLlmCoach;
                 sim_.SetBotDifficulty(config_.botDifficulty);
-                sim_.SetCoachLlmEnabled(config_.useLlmCoach);
+                ConfigureCoachLlm();
                 if (!action.mapId.empty() && action.mapId != sim_.GetMapId()) {
                     ReloadMapInLobby(action.mapId);
                 }
@@ -989,6 +1006,123 @@ void ServerSession::SendTacticalPingToTeam(const PixelNet::Protocol::TacticalPin
                                   PixelNet::DeliveryMode::Reliable, packet);
             transports_[ti]->Flush();
         }
+    }
+}
+
+void ServerSession::SendCoachBroadcastToTeam(const PixelNet::Protocol::CoachBroadcast& msg) {
+    if (msg.text.empty() || msg.team == Team::None) return;
+    const auto packet = PixelNet::Protocol::EncodeCoachBroadcast(msg);
+    for (const auto& kv : peerToActor_) {
+        const auto* target = sim_.FindActor(kv.second.actorId);
+        if (!target || target->team != msg.team) continue;
+        const auto ti = kv.first.transportIndex;
+        if (ti < transports_.size() && transports_[ti] && transports_[ti]->IsRunning()) {
+            transports_[ti]->Send(kv.first.peerId, PixelNet::Channel::Reliable,
+                                  PixelNet::DeliveryMode::Reliable, packet);
+            transports_[ti]->Flush();
+        }
+    }
+}
+
+void ServerSession::ShutdownCoachLlm() {
+    sim_.SetCoachLlmEnabled(false);
+    sim_.SetCoachLlm({});
+    if (llmCoach_) {
+        llmCoach_->WaitIdle(5000);
+        llmCoach_->Shutdown();
+        llmCoach_.reset();
+    }
+}
+
+void ServerSession::ConfigureCoachLlm() {
+    if (!config_.useLlmCoach) {
+        ShutdownCoachLlm();
+        return;
+    }
+    if (llmCoach_) {
+        sim_.SetCoachLlmEnabled(true);
+        return;
+    }
+
+    LLMConfig llmCfg = LLMConfig::FromFile(PathUtils::ResolveAppPath("assets/config/llm.ini"));
+    if (llmCfg.serverExePath.empty()) {
+        llmCfg.serverExePath = "llm_bot/llama.cpp/llama-server.exe";
+    }
+    llmCfg.serverExePath = PathUtils::ResolveAppPath(llmCfg.serverExePath);
+
+    // 优先自动发现 PIX-49 0.5B 量化模型（V2 多风格正式版 -> V1 稳健版 -> 通用 0.5B -> llm.ini）
+    static const char* kPreferred05b[] = {
+        "llm_bot/models/pixel-coach-0.5b-v2-q4_k_m.gguf",
+        "llm_bot/models/pixel-coach-0.5b-v1-q4_k_m.gguf",
+        "llm_bot/models/pixel-coach-0.5b-q4_k_m.gguf",
+    };
+    bool isCompact05b = false;
+    std::string chosenModel;
+    for (const char* rel : kPreferred05b) {
+        const std::string p = PathUtils::ResolveAppPath(rel);
+        if (std::filesystem::is_regular_file(p)) {
+            chosenModel = p;
+            isCompact05b = true;
+            break;
+        }
+    }
+    if (chosenModel.empty() && !llmCfg.modelPath.empty()) {
+        const std::string p = PathUtils::ResolveAppPath(llmCfg.modelPath);
+        if (std::filesystem::is_regular_file(p)) {
+            chosenModel = p;
+            std::string low = p;
+            std::transform(low.begin(), low.end(), low.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            isCompact05b = (low.find("0.5b") != std::string::npos ||
+                            low.find("pixel-coach") != std::string::npos);
+        }
+    }
+
+    if (chosenModel.empty() || !std::filesystem::is_regular_file(llmCfg.serverExePath)) {
+        std::cout << "[PixelServer] 未找到 0.5B LLM 模型或 llama-server，自动降级为 RuleCoach"
+                  << std::endl;
+        sim_.SetCoachLlmEnabled(false);
+        return;
+    }
+
+    llmCfg.modelPath = chosenModel;
+    llmCfg.autoLaunch = true;
+    llmCfg.killOnExit = true;
+    llmCfg.jsonSchema = true;
+    llmCfg.parallelSlots = 2;
+    if (isCompact05b) {
+        // PIX-49：服务端纯 CPU 异步运行 0.5B（低内存 ≤600MB、限 2 线程不抢 60Hz 对局 Tick）
+        llmCfg.ngl = 0;
+        llmCfg.ctxTokens = 2048;
+        llmCfg.threads = 2;
+        llmCfg.temperature = 0.65f;
+        llmCfg.startupWaitSec = 15;
+    }
+
+    auto ctrl = std::make_unique<LLMBotController>();
+    if (!ctrl->Initialize(llmCfg)) {
+        std::cout << "[PixelServer] LLM 教练启动失败，自动降级为 RuleCoach" << std::endl;
+        sim_.SetCoachLlmEnabled(false);
+        return;
+    }
+
+    llmCoach_ = std::move(ctrl);
+    sim_.SetCoachCompactPrompt(isCompact05b);
+    sim_.SetCoachLlmEnabled(true);
+    sim_.SetCoachLlm([this](const std::string& sys, const std::string& usr, int maxTok,
+                            const std::string& schema, std::function<void(const std::string&)> cb) {
+        if (!llmCoach_) {
+            if (cb) cb(std::string());
+            return;
+        }
+        llmCoach_->AskRaw(sys, usr, maxTok, std::move(cb), "ServerCoach", schema);
+    });
+    std::cout << "[PixelServer] 服务端异步 LLM 教练已启用 ("
+              << (isCompact05b ? "0.5B 纯CPU精简模式" : "标准模式")
+              << "): " << chosenModel << std::endl;
+    // 异步 1-token 预热请求：把首次 ~7s 的 CPU KV/内核冷启动提前消化在建房阶段，避免第 1 回合超时
+    if (isCompact05b && llmCoach_) {
+        llmCoach_->AskRaw("你是战术教练。", "预热", 1, [](const std::string&) {}, "Warmup");
     }
 }
 
