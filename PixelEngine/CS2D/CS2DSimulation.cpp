@@ -213,6 +213,7 @@ bool CS2DSimulation::LoadMapHeadless(const std::string& resolvedTMJPath, bool re
         EmitSimEvent(std::move(sr));
     }
     for (auto& intel : teamIntel_) intel.Build(world_.get(), clockSec_);
+    for (auto& ac : areaControl_) ac.Build(world_.get());
     return true;
 }
 
@@ -1264,6 +1265,7 @@ void CS2DSimulation::StepActors(float dt, const std::vector<std::pair<ActorId, A
     UpdateRoundFlow(dt);
     UpdateTeamContacts(dt);
     for (auto& intel : teamIntel_) intel.Update(dt);
+    UpdateAreaControl(dt);
 
     const bool frozen  = (mode_ != MatchMode::DeathMatch) && round_.IsFrozen();
     const bool canMove = !frozen;
@@ -1868,5 +1870,45 @@ void CS2DSimulation::UpdateNetworkRadarContacts(
     if (viewerTeam != Team::T && viewerTeam != Team::CT) return;
     for (const auto& ve : visibleEnemies) {
         ReportContact(viewerTeam, ve.first, ve.second.x, ve.second.y);
+    }
+}
+
+void CS2DSimulation::UpdateAreaControl(float dt) {
+    if (!world_) return;
+    // 5Hz（每 0.20s）执行一次区域状态与视野排点更新，避免 60Hz 高频射线扫描拖慢无头仿真
+    areaVisScanTimer_ += dt;
+    if (areaVisScanTimer_ < 0.20f) return;
+    const float stepDt = areaVisScanTimer_;
+    areaVisScanTimer_ = 0.0f;
+
+    for (Team team : {Team::T, Team::CT}) {
+        AreaControlMap& ac = AreaControlFor(team);
+        const int n = ac.AreaCount();
+        if (n <= 0) continue;
+
+        std::vector<int> allyCounts(static_cast<size_t>(n), 0);
+        std::vector<std::uint8_t> observedClear(static_cast<size_t>(n), 0);
+
+        for (const auto& actor : actors_) {
+            if (!actor.IsActive() || !actor.alive || actor.team != team) continue;
+            const int ownIdx = ac.FindAreaIndexAt(actor.x, actor.y);
+            if (ownIdx >= 0) {
+                ++allyCounts[static_cast<size_t>(ownIdx)];
+            }
+            const auto& areas = ac.Areas();
+            for (int i = 0; i < n; ++i) {
+                if (observedClear[static_cast<size_t>(i)] != 0) continue;
+                const float dx = areas[static_cast<size_t>(i)].cx - actor.x;
+                const float dy = areas[static_cast<size_t>(i)].cy - actor.y;
+                if (dx * dx + dy * dy > 420.0f * 420.0f) continue;
+                if (visibility_.IsVisibleToPlayer(actor.x, actor.y, actor.aimAngle,
+                                                  areas[static_cast<size_t>(i)].cx,
+                                                  areas[static_cast<size_t>(i)].cy)) {
+                    observedClear[static_cast<size_t>(i)] = 1;
+                }
+            }
+        }
+
+        ac.Update(stepDt, clockSec_, allyCounts, observedClear);
     }
 }

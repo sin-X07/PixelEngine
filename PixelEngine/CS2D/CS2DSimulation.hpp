@@ -6,6 +6,7 @@
 #include "Coach/CoachTypes.hpp"
 #include "Coach/TacticsTable.hpp"
 #include "TacticalIntel.hpp"
+#include "AreaControlMap.hpp"
 #include "SoundEvents.hpp"
 #include "Rounds/RoundManager.hpp"
 #include "Weapons/WeaponDef.hpp"
@@ -772,7 +773,6 @@ public:
     void EnablePlanTrace(const std::string& path);
     void ClosePlanTrace();
     void TraceCoachPlan(Team t);
-    void TraceCoachAdvisory(Team t, const TeamPlan& plan);
     void EnableWiringLog(const std::string& path);
     void CloseWiringLog();
     void TraceWiring(Team t, const char* guard, const char* sanitized, const char* templateKey);
@@ -903,6 +903,7 @@ public:
         return observedEnemyWeapons_[t == Team::CT ? 1 : 0];
     }
     const TacticalIntel& Intel(Team t) const { return IntelFor(t); }
+    const AreaControlMap& AreaControl(Team t) const { return AreaControlFor(t); }
     float GetLastDeathX() const { return lastDeathX_; }
     float GetLastDeathY() const { return lastDeathY_; }
     float GetLastDeathTimer() const { return lastDeathTimer_; }
@@ -1175,7 +1176,6 @@ public:
     }
     void PumpCoach() { CoachDrainLlm(); }
     void CoachTryLlm(Team t, const CoachEvent& ev);
-    void CoachTryDebrief(Team t);
     bool ShouldSaveNow(Team t) const;
     int  GetLossStreak(Team t) const { return economy_.LossStreak(t); }
     BuyPlan GetBuyPlan(Team t) const;
@@ -1316,7 +1316,7 @@ protected:
     uint32_t coachStyleSeed_ = 1u;
     std::string coachStyleT_  = "auto";
     std::string coachStyleCT_ = "auto";
-    struct CoachLlmResult { Team team; int gen; std::string raw; bool debrief = false; };
+    struct CoachLlmResult { Team team; int gen; std::string raw; };
     std::vector<CoachLlmResult> coachLlmResults_;
     std::mutex coachLlmMutex_;
     CoachState&       CoachFor(Team t);
@@ -1326,8 +1326,19 @@ protected:
     std::FILE* planTrace_ = nullptr;
     std::FILE* wiringLog_ = nullptr;
     std::FILE* coachRoundsLog_ = nullptr;
+    std::FILE* coachAuditLog_ = nullptr;
+    bool       coachAuditInit_ = false;
+    std::string lastRuleBranch_;
     std::string planTraceKey_;
-    std::string planTraceAdvKey_;
+
+    void AuditCoach(Team t, const char* node, const char* action,
+                    const char* eventName,
+                    const std::string& prevSrc, PlanIntent prevIntent,
+                    const std::string& prevTarget, bool prevSticky,
+                    const std::string& newSrc, PlanIntent newIntent,
+                    const std::string& newTarget,
+                    const std::string& detail = std::string());
+    void CloseCoachAuditLog();
 
     void CoachUpdate(float dt);
     void CoachOnEvent(Team t, CoachEventType type, const std::string& area = std::string());
@@ -1420,6 +1431,13 @@ protected:
     std::array<TacticalIntel, 2> teamIntel_;
     TacticalIntel& IntelFor(Team t) { return teamIntel_[t == Team::CT ? 1 : 0]; }
     const TacticalIntel& IntelFor(Team t) const { return teamIntel_[t == Team::CT ? 1 : 0]; }
+
+    // PIX-61：阵营独立区域控制与信念图（T=0, CT=1）
+    std::array<AreaControlMap, 2> areaControl_;
+    float areaVisScanTimer_ = 0.0f;
+    AreaControlMap& AreaControlFor(Team t) { return areaControl_[t == Team::CT ? 1 : 0]; }
+    const AreaControlMap& AreaControlFor(Team t) const { return areaControl_[t == Team::CT ? 1 : 0]; }
+    void UpdateAreaControl(float dt);
     float rotateCheckTimer_ = 0.0f;
     std::vector<EnemyContact> contactsT_;
     std::vector<EnemyContact> contactsCT_;

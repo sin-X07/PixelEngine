@@ -1456,6 +1456,9 @@ void CS2DSimulation::OnCombatantKilled(Player &victim, Player *killer, WeaponId 
     // 教练：记录阵亡点 + 双方减员事件
     {
         const std::string area = world_ ? world_->FindAreaAt(victim.x, victim.y) : std::string();
+        if (victim.team == Team::T || victim.team == Team::CT) {
+            AreaControlFor(victim.team).OnAllyDiedAt(victim.x, victim.y, clockSec_);
+        }
         for (Team t : {Team::T, Team::CT}) {
             RoundMemo::Death d;
             d.team = victim.team;
@@ -1468,7 +1471,6 @@ void CS2DSimulation::OnCombatantKilled(Player &victim, Player *killer, WeaponId 
         }
         if (victim.IsHuman()) {
             CoachOnEvent(victim.team, CoachEventType::HumanDied, area);
-            CoachOnEvent(TeamManager::Opponent(victim.team), CoachEventType::HumanDied, area);
         }
     }
 

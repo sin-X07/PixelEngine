@@ -92,6 +92,8 @@ void CS2DSimulation::PrepareRound() {
     contactsT_.clear();
     contactsCT_.clear();
     for (auto& intel : teamIntel_) intel.Reset();
+    for (auto& ac : areaControl_) ac.Reset();
+    areaVisScanTimer_ = 0.0f;
     rotateCheckTimer_ = 0.0f;
     CoachResetRound();
     AssignSquadRoles();

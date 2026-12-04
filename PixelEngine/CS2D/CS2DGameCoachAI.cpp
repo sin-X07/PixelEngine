@@ -698,6 +698,11 @@ std::string BuildStateDigest(const CS2DSimulation& game, Team team,
         }
     }
 
+    // ---- PIX-61 区域控制图摘要（中残局注入，开局 0 秒全未知不占 token）----
+    if (ev.type != CoachEventType::RoundStart && game.AreaControl(team).AreaCount() > 0) {
+        o << "\n" << game.AreaControl(team).BuildCompactSummary();
+    }
+
     o << "\n敌:";
     bool any = false;
     for (const auto& c : game.GetContactsOfTeam(team)) {
@@ -988,7 +993,28 @@ void CS2DSimulation::CoachTryLlm(Team t, const CoachEvent& ev) {
     if (!world_) return;
 
     CoachState& st = CoachFor(t);
-    if (wantLlm && st.llmPending) return;      // 同时只允许一个在途请求
+    auto evName = [](CoachEventType et) -> const char* {
+        switch (et) {
+            case CoachEventType::RoundStart:    return "round_start";
+            case CoachEventType::EnemySpotted:  return "enemy_spotted";
+            case CoachEventType::AllyDown:      return "ally_down";
+            case CoachEventType::EnemyDown:     return "enemy_down";
+            case CoachEventType::BombPlanted:   return "bomb_planted";
+            case CoachEventType::DefuseStarted: return "defuse_started";
+            case CoachEventType::DefuseAborted: return "defuse_aborted";
+            case CoachEventType::TimeLow:       return "time_low";
+            case CoachEventType::EconomyLow:    return "economy_low";
+            case CoachEventType::HumanDied:     return "human_died";
+            case CoachEventType::MatchPoint:    return "match_point";
+            default:                            return "heartbeat";
+        }
+    };
+    if (wantLlm && st.llmPending) {      // 同时只允许一个在途请求
+        AuditCoach(t, "llm_skip_pending", "skip", evName(ev.type),
+                   st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                   st.plan.source, st.plan.intent, st.plan.target, "");
+        return;
+    }
 
     const bool compactMode = coachCompactPrompt_ || CoachEnvFlag("PE_COACH_COMPACT_PROMPT", false);
 
@@ -1005,22 +1031,46 @@ void CS2DSimulation::CoachTryLlm(Team t, const CoachEvent& ev) {
             break;
         case CoachEventType::TimeLow:
         case CoachEventType::MatchPoint:
-            if (!allEvents && !compactMode) return;
+            if (!allEvents && !compactMode) {
+                AuditCoach(t, "llm_skip_event", "skip", evName(ev.type),
+                           st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                           st.plan.source, st.plan.intent, st.plan.target, "non_compact");
+                return;
+            }
             break;
         case CoachEventType::DefuseStarted:
-            if (!allEvents) return;   // 拆包瞬时事件交由规则层处理
+            if (!allEvents) {   // 拆包瞬时事件交由规则层处理
+                AuditCoach(t, "llm_skip_event", "skip", evName(ev.type),
+                           st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                           st.plan.source, st.plan.intent, st.plan.target, "defuse_rule");
+                return;
+            }
             break;
         case CoachEventType::Heartbeat:
+            AuditCoach(t, "llm_skip_event", "skip", evName(ev.type),
+                       st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                       st.plan.source, st.plan.intent, st.plan.target, "heartbeat_rule");
             return;    // 心跳只刷新规则（规则层在 CoachThink 里已跑），不再烧 LLM
         default:
+            AuditCoach(t, "llm_skip_event", "skip", evName(ev.type),
+                       st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                       st.plan.source, st.plan.intent, st.plan.target, "tactical_rule");
             return;                 // 战术级事件交给规则层
     }
 
     // 评估加速：只保留回合开始这一次决策（请求数约减半）
-    if (coachLlmRoundStartOnly_ && ev.type != CoachEventType::RoundStart) return;
+    if (coachLlmRoundStartOnly_ && ev.type != CoachEventType::RoundStart) {
+        AuditCoach(t, "llm_skip_round_start_only", "skip", evName(ev.type),
+                   st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                   st.plan.source, st.plan.intent, st.plan.target, "");
+        return;
+    }
 
     const bool plantRuleOnly = CoachEnvFlag("PE_COACH_PLANT_RULE", compactMode);
     if (wantLlm && !wantDump && bombPlanted_ && plantRuleOnly) {
+        AuditCoach(t, "llm_skip_plant_rule", "skip", evName(ev.type),
+                   st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                   st.plan.source, st.plan.intent, st.plan.target, "");
         return; // 下包后直接交给规则模板（V4 验证胜率更高且省延迟）
     }
 
@@ -1079,6 +1129,11 @@ void CS2DSimulation::CoachTryLlm(Team t, const CoachEvent& ev) {
                  "reason（20 字以内）。结合剩余时间、队员与拆包状态选择节奏。");
     const int defaultTok = compactMode ? 96 : (plantTarget.empty() ? 192 : 80);
     const int tokenBudget = CoachEnvInt("PE_COACH_MAXTOK", defaultTok);
+    AuditCoach(t, "llm_request_sent", "llm_req", evName(ev.type),
+               st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+               "llm", st.plan.intent, st.plan.target,
+               "req_gen=" + std::to_string(gen) + ";style=" + GetCoachStyle(t) +
+               ";compact=" + std::string(compactMode ? "1" : "0"));
     coachLlm_(system, user, tokenBudget,
               BuildCoachSchema(allow, compactMode),
               [this, t, gen](const std::string& raw) {
@@ -1087,42 +1142,7 @@ void CS2DSimulation::CoachTryLlm(Team t, const CoachEvent& ev) {
                                 << " [/CoachRaw]" << std::endl;
                   }
                   std::lock_guard<std::mutex> lock(coachLlmMutex_);
-                  coachLlmResults_.push_back(CoachLlmResult{t, gen, raw, false});
-              });
-}
-
-// ---------------------------------------------------------------------------
-// 回合复盘：请求一句话教训
-// ---------------------------------------------------------------------------
-void CS2DSimulation::CoachTryDebrief(Team t) {
-    if (!coachLlmEnabled_ || !coachLlm_ || !world_) return;
-    if (coachCompactPrompt_ || CoachEnvFlag("PE_COACH_COMPACT_PROMPT", false)) return;
-
-    CoachState& st = CoachFor(t);
-    if (st.memory.empty()) return;
-
-    const RoundMemo& m = st.memory.back();
-
-    std::ostringstream o;
-    o << "回合R" << m.roundNo << " 阵营" << (t == Team::T ? "T" : "CT")
-      << " 战术" << IntentLabel(m.plan)
-      << " 目标" << (m.target.empty() ? "-" : m.target)
-      << " 结果" << (m.won ? "胜" : "负")
-      << " 比分" << m.scoreT << ":" << m.scoreCT
-      << " 收尾存活" << m.aliveEnd
-      << (m.bombPlanted ? " 已下包" : " 未下包");
-    if (!m.firstContactArea.empty()) o << " 首接触@" << m.firstContactArea;
-
-    const std::string sys =
-        "只根据给定事实写一句不超过 18 个汉字的教训。"
-        "只允许写下包点、首接触区域、是否超时、攻防结果；"
-        "禁止猜测「习惯/性格/耐心」，不要写未出现的信息。只输出一句话，不要引号。";
-
-    const int gen = st.gen;
-    coachLlm_(sys, o.str(), 48, std::string(),
-              [this, t, gen](const std::string& raw) {
-                  std::lock_guard<std::mutex> lock(coachLlmMutex_);
-                  coachLlmResults_.push_back(CoachLlmResult{t, gen, raw, true});
+                  coachLlmResults_.push_back(CoachLlmResult{t, gen, raw});
               });
 }
 
@@ -1139,27 +1159,6 @@ void CS2DSimulation::CoachDrainLlm() {
     for (const auto& r : got) {
         CoachState& st = CoachFor(r.team);
 
-        // ---------- 复盘笔记 ----------
-        if (r.debrief) {
-            std::string note = r.raw;
-            note.erase(std::remove_if(note.begin(), note.end(),
-                                      [](unsigned char c) { return c == '\n' || c == '\r'; }),
-                       note.end());
-            while (!note.empty() && (note.front() == '"' || note.front() == ' ')) {
-                note.erase(note.begin());
-            }
-            while (!note.empty() && (note.back() == '"' || note.back() == ' ')) {
-                note.pop_back();
-            }
-            if (!note.empty()) {
-                if (note.size() > 60) note.resize(60);
-                st.notes.push_back(note);
-                while (st.notes.size() > 5) st.notes.pop_front();
-                std::cout << "[Coach] " << TeamName(r.team) << " 笔记: " << note << std::endl;
-            }
-            continue;
-        }
-
         st.llmPending = false;
         st.llmAnswered = true;
         // 墙钟延迟（秒）：runner 里仿真时钟会被"等决策"冻住，不能用 clockSec_ 量
@@ -1174,12 +1173,20 @@ void CS2DSimulation::CoachDrainLlm() {
         // 回包过期：代际号 / 回合号 / 炸弹状态任一变化都丢弃
         if (r.gen < st.gen) {
             std::cout << "[Coach] " << TeamName(r.team) << " LLM 回包过期(gen)，丢弃" << std::endl;
+            AuditCoach(r.team, "llm_drop_stale_gen", "llm_drop", "none",
+                       st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                       st.plan.source, st.plan.intent, st.plan.target,
+                       "resp_gen=" + std::to_string(r.gen) + ";cur_gen=" + std::to_string(st.gen));
+            TraceCoachDecision(r.team, "stale_gen");
             continue;
         }
         const std::string plantTarget = bombPlanted_ ? CoachBombSite(world_.get(), bombX_, bombY_) : "";
         if (st.llmRoundNo != round_.RoundNumber() || st.llmBombPlanted != bombPlanted_ ||
             st.llmPlantTarget != plantTarget) {
             std::cout << "[Coach] " << TeamName(r.team) << " LLM 回包状态已变，丢弃" << std::endl;
+            AuditCoach(r.team, "llm_drop_stale_state", "llm_drop", "none",
+                       st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                       st.plan.source, st.plan.intent, st.plan.target, "");
             TraceCoachDecision(r.team, "stale_state");
             continue;
         }
@@ -1194,12 +1201,19 @@ void CS2DSimulation::CoachDrainLlm() {
                 ++counters_.llmLate;
                 std::cout << "[Coach] " << TeamName(r.team) << " LLM 迟到丢弃("
                           << st.llmLatencyWall << "s, 期间有减员)" << std::endl;
+                AuditCoach(r.team, "llm_drop_late", "llm_drop", "none",
+                           st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                           st.plan.source, st.plan.intent, st.plan.target,
+                           "wall_s=" + std::to_string(st.llmLatencyWall));
                 TraceCoachDecision(r.team, "late");
                 continue;
             }
         }
         if (r.raw.empty()) {
             std::cout << "[Coach] " << TeamName(r.team) << " LLM 无回复，沿用规则计划" << std::endl;
+            AuditCoach(r.team, "llm_drop_empty", "llm_drop", "none",
+                       st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                       st.plan.source, st.plan.intent, st.plan.target, "");
             TraceCoachDecision(r.team, "empty");
             continue;
         }
@@ -1214,6 +1228,10 @@ void CS2DSimulation::CoachDrainLlm() {
         if (!ParseCoachPlan(r.raw, plan, world_.get(), allow, ttl, rejection)) {
             std::cout << "[CoachReject] team=" << TeamName(r.team) << " event=" << st.llmEventType
                       << " reason=" << rejection << " bytes=" << r.raw.size() << std::endl;
+            AuditCoach(r.team, "llm_drop_parse_invalid", "llm_drop", "none",
+                       st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                       st.plan.source, st.plan.intent, st.plan.target,
+                       rejection ? rejection : "parse_error");
             TraceCoachDecision(r.team, "invalid");
             continue;
         }
@@ -1231,6 +1249,9 @@ void CS2DSimulation::CoachDrainLlm() {
             if (r.team != Team::T || !ApplySlotTemplate(r.team, siteTemplate)) {
                 std::cout << "[CoachReject] team=" << TeamName(r.team)
                           << " reason=missing_plant_template site=" << plantTarget << std::endl;
+                AuditCoach(r.team, "llm_drop_missing_plant_tpl", "llm_drop", "none",
+                           st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                           "llm", plan.intent, plan.target, plantTarget);
                 TraceCoachDecision(r.team, "invalid_consistency");
                 continue;
             }
@@ -1248,6 +1269,9 @@ void CS2DSimulation::CoachDrainLlm() {
                       << " LLM 只改 target(" << plan.target
                       << ")、槽位未变 → 视为 no-op，保留规则计划" << std::endl;
             st.llmSnapshot = plan;
+            AuditCoach(r.team, "llm_drop_noop_target", "llm_drop", "none",
+                       st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                       "llm", plan.intent, plan.target, "");
             TraceCoachDecision(r.team, "noop_target");
             continue;
         }
@@ -1259,6 +1283,9 @@ void CS2DSimulation::CoachDrainLlm() {
                           << " LLM 计划不自洽(target=" << plan.target
                           << " 与槽位不匹配) → 沿用规则" << std::endl;
                 st.llmSnapshot = plan;
+                AuditCoach(r.team, "llm_drop_inconsistent", "llm_drop", "none",
+                           st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                           "llm", plan.intent, plan.target, "");
                 TraceCoachDecision(r.team, "invalid_consistency");
                 continue;
             }
@@ -1282,6 +1309,7 @@ void CS2DSimulation::CoachDrainLlm() {
                 }
             }
             if (hasHalluc) {
+                const std::string rawReason = plan.reason;
                 switch (plan.intent) {
                     case PlanIntent::RushA:   plan.reason = "开局提速强攻A点撕开防线"; break;
                     case PlanIntent::RushB:   plan.reason = "开局提速强攻B点撕开防线"; break;
@@ -1292,6 +1320,9 @@ void CS2DSimulation::CoachDrainLlm() {
                     case PlanIntent::StackB:  plan.reason = "开局重兵设伏B点抓反清"; break;
                     default:                  plan.reason = "开局默认控图先换信息"; break;
                 }
+                AuditCoach(r.team, "llm_halluc_cleaned", "sanitize", "round_start",
+                           "llm", plan.intent, plan.target, st.stickyLlm,
+                           "llm", plan.intent, plan.target, rawReason);
             }
         }
 
@@ -1315,31 +1346,12 @@ void CS2DSimulation::CoachDrainLlm() {
                 plan.slots[si] = st.plan.slots[si];
             }
         }
-
-        // ---- 顾问模式：没有信息优势时只记录、不接管 ----
-        // 0.5B 精简多风格模式下默认放行（除非显式设 PE_COACH_HYBRID=1），让非常规开局战术真正落地。
-        const bool compactMode = coachCompactPrompt_ || CoachEnvFlag("PE_COACH_COMPACT_PROMPT", false);
-        const bool advisoryExec = CoachEnvFlag("PE_COACH_ADVISORY_EXEC", false);
-        if (CoachEnvFlag("PE_COACH_HYBRID", !compactMode) && !advisoryExec) {
-            const float heatA = IntelFor(r.team).HeatOfSide(world_.get(), "A");
-            const float heatB = IntelFor(r.team).HeatOfSide(world_.get(), "B");
-            const bool  hasIntel = IntelFor(r.team).ObservationCount() >= 2 &&
-                                   std::max(heatA, heatB) >= 1.0f;
-            const int   gap = GetRoundStartEconomy(r.team) -
-                              GetRoundStartEconomy(TeamManager::Opponent(r.team));
-            if (!hasIntel && gap < 1500) {
-                plan.latencyWall = st.llmLatencyWall;
-                ++counters_.llmAdvisory;
-                TraceCoachAdvisory(r.team, plan);
-                std::cout << "[Coach] " << TeamName(r.team)
-                          << " LLM 顾问模式（无情报优势）→ 记录不执行: "
-                          << static_cast<int>(plan.intent) << std::endl;
-                st.llmSnapshot = plan;
-                TraceCoachDecision(r.team, "advisory");
-                continue;
-            }
-        }
         ++counters_.llmPlans;
+
+        const std::string prevSrc = st.plan.source;
+        const PlanIntent prevIntent = st.plan.intent;
+        const std::string prevTarget = st.plan.target;
+        const bool prevSticky = st.stickyLlm;
 
         st.llmSnapshot = plan;
         plan.source      = "llm";     // 评估用：这条计划来自模型
@@ -1376,6 +1388,12 @@ void CS2DSimulation::CoachDrainLlm() {
                   << IntentLabel(plan.intent)
                   << " 目标=" << (plan.target.empty() ? "-" : plan.target)
                   << " | " << plan.reason << " [sticky]" << std::endl;
+        AuditCoach(r.team, "llm_applied", "llm_apply", "none",
+                   prevSrc, prevIntent, prevTarget, prevSticky,
+                   "llm", plan.intent, plan.target,
+                   "wall_s=" + std::to_string(st.llmLatencyWall) +
+                   ";ttl=" + std::to_string(static_cast<int>(ttl)) +
+                   ";reshaped=" + std::string(plan.reshaped ? "1" : "0"));
         TraceCoachDecision(r.team, "applied");
 
         CoachApplyPlan(r.team);
@@ -1393,6 +1411,10 @@ void CS2DSimulation::CoachDrainLlm() {
             st.llmPending = false;
             st.llmAnswered = true;
             std::cout << "[Coach] " << TeamName(t) << " LLM 超时，沿用规则计划" << std::endl;
+            AuditCoach(t, "llm_timeout", "llm_drop", "none",
+                       st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                       st.plan.source, st.plan.intent, st.plan.target,
+                       "deadline=" + std::to_string(static_cast<int>(deadline)));
             TraceCoachDecision(t, "timeout");
         }
     }

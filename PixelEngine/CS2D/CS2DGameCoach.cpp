@@ -66,6 +66,23 @@ const char* IntentName(PlanIntent i) {
     }
 }
 
+const char* AuditEvName(CoachEventType type) {
+    switch (type) {
+        case CoachEventType::RoundStart:    return "round_start";
+        case CoachEventType::EnemySpotted:  return "enemy_spotted";
+        case CoachEventType::AllyDown:      return "ally_down";
+        case CoachEventType::EnemyDown:     return "enemy_down";
+        case CoachEventType::BombPlanted:   return "bomb_planted";
+        case CoachEventType::DefuseStarted: return "defuse_started";
+        case CoachEventType::DefuseAborted: return "defuse_aborted";
+        case CoachEventType::TimeLow:       return "time_low";
+        case CoachEventType::EconomyLow:    return "economy_low";
+        case CoachEventType::HumanDied:     return "human_died";
+        case CoachEventType::MatchPoint:    return "match_point";
+        default:                            return "heartbeat";
+    }
+}
+
 } // namespace
 
 CS2DSimulation::CoachState& CS2DSimulation::CoachFor(Team t) {
@@ -237,6 +254,13 @@ void CS2DSimulation::CoachUpdate(float dt) {
         const int their = AliveCount(TeamManager::Opponent(t));
         if (bombPlanted_ || !round_.IsLive() ||
             round_.PhaseRemaining() < 25.0f || mine + 2 <= their) {
+            const char* abortWhy = bombPlanted_ ? "bomb_planted"
+                : (!round_.IsLive() ? "not_live"
+                : (round_.PhaseRemaining() < 25.0f ? "time_low" : "manpower_down"));
+            const std::string prevSrc = st.plan.source;
+            const PlanIntent prevIntent = st.plan.intent;
+            const std::string prevTarget = st.plan.target;
+            const bool prevSticky = st.stickyLlm;
             std::cout << "[Rotate] " << TeamName(t) << " 中止(";
             if (bombPlanted_)                          std::cout << "已下包";
             else if (!round_.IsLive())                 std::cout << "非交战期";
@@ -252,6 +276,9 @@ void CS2DSimulation::CoachUpdate(float dt) {
             st.plan.valid     = true;
             st.plan.expiresAt = clockSec_ + 10.0f;
             st.planExpiresAt  = st.plan.expiresAt;
+            AuditCoach(t, "rotate_abort", "plan_override", "none",
+                       prevSrc, prevIntent, prevTarget, prevSticky,
+                       st.plan.source, st.plan.intent, st.plan.target, abortWhy);
             CoachApplyPlan(t);
         }
     }
@@ -316,10 +343,19 @@ void CS2DSimulation::CoachUpdate(float dt) {
             shaped.valid     = true;
             shaped.reason    = "时间差：切换到 " + std::string(IntentName(next.intent));
 
+            const std::string prevSrc = st.plan.source;
+            const PlanIntent prevIntent = st.plan.intent;
+            const std::string prevTarget = st.plan.target;
+            const bool prevSticky = st.stickyLlm;
             st.plan   = shaped;
             st.reason = shaped.reason;
+            st.stickyLlm = false;
             std::cout << "[Coach] " << TeamName(t) << " 分支触发 -> "
                       << IntentName(shaped.intent) << std::endl;
+            AuditCoach(t, "branch_trigger", "plan_override", "none",
+                       prevSrc, prevIntent, prevTarget, prevSticky,
+                       st.plan.source, st.plan.intent, st.plan.target,
+                       std::string("sticky_after=") + (st.stickyLlm ? "1" : "0"));
             CoachApplyPlan(t);
         }
     }
@@ -333,15 +369,24 @@ void CS2DSimulation::CoachUpdate(float dt) {
 
         const bool silentTooLong =
             (clockSec_ - st.plan.createdAt) >= Tuning::ai::SilentSeconds;
-        if (!silentTooLong) {
+        if (!silentTooLong || st.stickyLlm) {
             st.planExpiresAt  = clockSec_ + Tuning::ai::IntentRenewSec;
             st.plan.expiresAt = st.planExpiresAt;
             ++counters_.renewals;
-            std::cout << "[Coach] " << TeamName(t) << " 计划续期（无新信息）"
+            std::cout << "[Coach] " << TeamName(t) << " 计划续期（"
+                      << (st.stickyLlm ? "LLM粘性保持" : "无新信息") << "）"
                       << " intent=" << IntentName(st.plan.intent) << std::endl;
+            AuditCoach(t, "plan_renew", "renew", "none",
+                       st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                       st.plan.source, st.plan.intent, st.plan.target,
+                       st.stickyLlm ? "sticky_llm_keep" : "");
             continue;
         }
         {
+            const std::string prevSrc = st.plan.source;
+            const PlanIntent prevIntent = st.plan.intent;
+            const std::string prevTarget = st.plan.target;
+            const bool prevSticky = st.stickyLlm;
             st.planExpiresAt = clockSec_ + Tuning::ai::IntentRenewSec;
             CoachEvent ev;
             ev.type = CoachEventType::RoundStart;
@@ -358,6 +403,9 @@ void CS2DSimulation::CoachUpdate(float dt) {
             st.stickyLlm = false; // plan expiry sticky clear
             std::cout << "[Coach] " << TeamName(t) << " 沉默期重评估 -> "
                       << IntentName(p.intent) << std::endl;
+            AuditCoach(t, "silent_replan", "plan_override", "none",
+                       prevSrc, prevIntent, prevTarget, prevSticky,
+                       st.plan.source, st.plan.intent, st.plan.target, lastRuleBranch_);
             CoachApplyPlan(t);
         }
     }
@@ -380,6 +428,9 @@ void CS2DSimulation::CoachUpdate(float dt) {
             hb.atSec = clockSec_;
             st.pending.push_back(hb);
             st.mergeWindow = 0.0f;
+            AuditCoach(t, "heartbeat_enqueue", "enqueue", "heartbeat",
+                       st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                       st.plan.source, st.plan.intent, st.plan.target, "");
         }
 
         if (st.pending.empty()) continue;
@@ -391,7 +442,12 @@ void CS2DSimulation::CoachUpdate(float dt) {
         const CoachEvent ev = *best;
         st.pending.clear();
 
-        if (st.callsThisRound >= 8) continue;   // 每队每回合上限 8 次
+        if (st.callsThisRound >= 8) {   // 每队每回合上限 8 次
+            AuditCoach(t, "cap_calls_8", "blocked", AuditEvName(ev.type),
+                       st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                       st.plan.source, st.plan.intent, st.plan.target, "");
+            continue;
+        }
         ++st.callsThisRound;
         CoachThink(t, ev);
     }
@@ -403,8 +459,12 @@ void CS2DSimulation::CoachThink(Team t, const CoachEvent& ev) {
     // P2-2: the last 20s of a round without a plant is as critical as TimeLow --
     // a replan here must rush (T) / hold sites (CT), never drift back to Default.
     const bool lateRound = !bombPlanted_ && round_.IsLive() && GetRoundRemaining() <= 20.0f;
-    if (clockSec_ < st.tacticalOrderUntil && !bombPlanted_ && !bombDropped_ && !lateRound)
+    if (clockSec_ < st.tacticalOrderUntil && !bombPlanted_ && !bombDropped_ && !lateRound) {
+        AuditCoach(t, "block_tactical_order", "blocked", AuditEvName(ev.type),
+                   st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                   st.plan.source, st.plan.intent, st.plan.target, "");
         return;
+    }
     const bool criticalEv =
         ev.type == CoachEventType::RoundStart ||
         ev.type == CoachEventType::BombPlanted ||
@@ -430,6 +490,9 @@ void CS2DSimulation::CoachThink(Team t, const CoachEvent& ev) {
 
     if (st.plan.valid && clockSec_ < st.planExpiresAt && !bombPlanted_ && softEv) {
         if (st.callsThisRound > 0) --st.callsThisRound;
+        AuditCoach(t, "keep_soft_event", "blocked", AuditEvName(ev.type),
+                   st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                   st.plan.source, st.plan.intent, st.plan.target, "");
         std::cout << "[Coach] " << TeamName(t) << " KEEP plan "
                   << IntentName(st.plan.intent)
                   << " target=" << (st.plan.target.empty() ? "-" : st.plan.target)
@@ -443,6 +506,9 @@ void CS2DSimulation::CoachThink(Team t, const CoachEvent& ev) {
     if (st.stickyLlm && st.plan.valid && clockSec_ < st.planExpiresAt &&
         !bombPlanted_ && !criticalEv) {
         if (st.callsThisRound > 0) --st.callsThisRound;
+        AuditCoach(t, "keep_sticky_llm", "blocked", AuditEvName(ev.type),
+                   st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                   st.plan.source, st.plan.intent, st.plan.target, "");
         std::cout << "[Coach] " << TeamName(t) << " KEEP LLM plan "
                   << IntentName(st.plan.intent)
                   << " (unexpired, ev#" << static_cast<int>(ev.type)
@@ -462,6 +528,9 @@ void CS2DSimulation::CoachThink(Team t, const CoachEvent& ev) {
         ev.type != CoachEventType::MatchPoint &&
          ev.type != CoachEventType::BombPlanted && !lateRound) {
         if (st.callsThisRound > 0) --st.callsThisRound;
+        AuditCoach(t, "lock_t_18s", "blocked", AuditEvName(ev.type),
+                   st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                   st.plan.source, st.plan.intent, st.plan.target, "");
         std::cout << "[Coach] T 执行锁定 " << st.plan.target
                   << " (ev#" << static_cast<int>(ev.type) << " no-replan)" << std::endl;
         return;
@@ -487,6 +556,10 @@ void CS2DSimulation::CoachThink(Team t, const CoachEvent& ev) {
             if (st.callsThisRound > 0) --st.callsThisRound;
             // T05：预算拦截写进结构化日志（guards 字段，验收检测用）。
             TraceWiring(t, budgetOut ? "budget-blocked" : "min-hold", "", nullptr);
+            AuditCoach(t, "block_budget", "blocked", AuditEvName(ev.type),
+                       st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                       st.plan.source, st.plan.intent, st.plan.target,
+                       budgetOut ? "budget_out" : (manpowerEv ? "manpower_cd" : "min_hold"));
             std::cout << "[Coach] " << TeamName(t) << " 变更预算拦截（"
                       << (budgetOut ? "次数已满" : "保持期未到")
                       << "）keep " << IntentName(st.plan.intent) << std::endl;
@@ -494,10 +567,16 @@ void CS2DSimulation::CoachThink(Team t, const CoachEvent& ev) {
         }
     }
 
+    const std::string prevSrc = st.plan.source;
+    const PlanIntent prevIntent = st.plan.intent;
+    const std::string prevTarget = st.plan.target;
+    const bool prevSticky = st.stickyLlm;
+    const bool prevPending = st.llmPending;
     ++st.gen;
     TeamPlan plan = RuleCoach(t, ev);
 
     // ---- C4 相关决策（规则层）----
+    bool c4DropOverride = false;
     if (mode_ == MatchMode::BombDefusal && !bombPlanted_) {
         if (bombDropped_) {
             const std::string area = world_ ? world_->FindAreaAt(bombDropX_, bombDropY_)
@@ -508,6 +587,7 @@ void CS2DSimulation::CoachThink(Team t, const CoachEvent& ev) {
                 plan.target = area;
                 plan.tempo  = Tempo::Fast;
                 plan.reason = "C4掉落，先取回再下包";
+                c4DropOverride = true;
             } else if (bombIntel_) {
                 // CT：已知 C4 掉落位置 → 去卡那个区域（T29：按实际掉落侧发 Stack，不再写死 StackA）
                 const std::string ia = world_ ? world_->FindAreaAt(bombIntelX_, bombIntelY_)
@@ -517,8 +597,14 @@ void CS2DSimulation::CoachThink(Team t, const CoachEvent& ev) {
                 plan.target = ia;
                 plan.tempo  = Tempo::Normal;
                 plan.reason = "发现掉落C4，收缩卡点";
+                c4DropOverride = true;
             }
         }
+    }
+    if (c4DropOverride) {
+        AuditCoach(t, "rule_c4_drop_override", "plan_override", AuditEvName(ev.type),
+                   prevSrc, prevIntent, prevTarget, prevSticky,
+                   "rule", plan.intent, plan.target, t == Team::T ? "t_recover" : "ct_guard");
     }
     plan.gen       = st.gen;
     plan.createdAt = clockSec_;
@@ -547,6 +633,15 @@ void CS2DSimulation::CoachThink(Team t, const CoachEvent& ev) {
         if (!plan.target.empty()) o << "->" << plan.target;
         st.lastOrder = o.str();
     }
+
+    AuditCoach(t, "think_rule_plan",
+               (prevSrc == "llm" || prevSticky) ? "plan_override" : "plan_set",
+               AuditEvName(ev.type),
+               prevSrc, prevIntent, prevTarget, prevSticky,
+               plan.source, plan.intent, plan.target,
+               "branch=" + lastRuleBranch_ +
+               (prevPending ? ";llm_inflight_gen_bumped=1" : "") +
+               (plan.reshaped ? ";sanitized=1" : ""));
 
     std::cout << "[Coach] " << TeamName(t) << " 第" << st.callsThisRound << "次"
               << " 事件#" << static_cast<int>(ev.type)
@@ -641,6 +736,7 @@ TeamPlan CS2DSimulation::RuleCoach(Team t, const CoachEvent& ev) {
 }
 
 TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
+    lastRuleBranch_ = "unknown";
     CoachState& st = CoachFor(t);
     TeamPlan plan;
     plan.intent = PlanIntent::Default;
@@ -709,11 +805,13 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
 
         if (isT) {
             if (aliveT < aliveCT) {
+                lastRuleBranch_ = "post_plant_t_disadv";
                 plan.intent = onB ? PlanIntent::StackB : PlanIntent::StackA;
                 plan.target = onB ? "B" : "A";
                 plan.tempo  = Tempo::Normal;
                 plan.reason = "人数落后，守包点架枪等拆包声";
             } else {
+                lastRuleBranch_ = "post_plant_t_even";
                 plan.intent = onB ? PlanIntent::StackB : PlanIntent::StackA;
                 plan.target = onB ? "B" : "A";
                 plan.tempo  = (bombLeft < 15.0f) ? Tempo::Fast : Tempo::Normal;
@@ -734,6 +832,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
         }
         const float rushThreshold = anyKit ? 5.0f : 11.0f;
         const bool mustRush = (bombLeft <= rushThreshold);
+        lastRuleBranch_ = mustRush ? "post_plant_ct_rush" : "post_plant_ct_normal";
         plan.intent = onB ? PlanIntent::RetakeB : PlanIntent::RetakeA;
         plan.target = onB ? "B" : "A";
         plan.tempo  = mustRush ? Tempo::Fast : Tempo::Normal;
@@ -755,59 +854,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
         return plan;
     }
 
-
-    // ---- 事件优先 ----
-    if (ev.type == CoachEventType::BombPlanted) {
-        plan.tempo = Tempo::Fast;
-        // 判断包点在哪一侧
-        std::string lower = siteArea;
-        std::transform(lower.begin(), lower.end(), lower.begin(),
-                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-        const bool onB = (lower.find("b_") != std::string::npos ||
-                          lower.find("b site") != std::string::npos);
-        if (isT) {
-            plan.intent = onB ? PlanIntent::StackB : PlanIntent::StackA;
-            plan.target = onB ? "B" : "A";
-            plan.reason = "包已下，全员守包";
-            plan.slots[0] = holdSlot(CoachRole::Anchor, onB ? bLong : aLong, false);
-            plan.slots[1] = holdSlot(CoachRole::Anchor, onB ? mid : aShort, false);
-            plan.slots[2] = holdSlot(CoachRole::Anchor, onB ? bLong : aLong, false);
-            plan.slots[3] = holdSlot(CoachRole::Anchor, onB ? bLong : aShort, false);
-            plan.slots[4] = holdSlot(CoachRole::Anchor, mid, false);
-        } else {
-            plan.intent = onB ? PlanIntent::RetakeB : PlanIntent::RetakeA;
-            plan.target = onB ? "B" : "A";
-            plan.reason = "包已下，全员回防";
-            for (auto& sl : plan.slots) sl = { CoachRole::Entry, siteArea, true, false };
-        }
-        return plan;
-    }
-    if (ev.type == CoachEventType::DefuseStarted) {
-        // 按实际包点分侧（原来写死 StackA，B 点会错；CT 也从未进这个分支）
-        std::string lower = siteArea;
-        std::transform(lower.begin(), lower.end(), lower.begin(),
-                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-        const bool onB = (lower.find("b_") != std::string::npos ||
-                          lower.find("b site") != std::string::npos);
-
-        plan.tempo = Tempo::Fast;
-        if (isT) {
-            plan.intent = onB ? PlanIntent::StackB : PlanIntent::StackA;
-            plan.target = onB ? "B" : "A";
-            plan.reason = "有人在拆包，回防包点";
-            plan.slots[0] = holdSlot(CoachRole::Entry, onB ? bLong : aLong, false);
-            plan.slots[1] = holdSlot(CoachRole::Entry, onB ? mid : aShort, false);
-            plan.slots[2] = holdSlot(CoachRole::Entry, onB ? bLong : aLong, false);
-            plan.slots[3] = holdSlot(CoachRole::Entry, onB ? bLong : aShort, false);
-            plan.slots[4] = holdSlot(CoachRole::Entry, mid, false);
-        } else {
-            plan.intent = onB ? PlanIntent::RetakeB : PlanIntent::RetakeA;
-            plan.target = onB ? "B" : "A";
-            plan.reason = "正在拆包，掩护拆弹";
-            for (auto& sl : plan.slots) sl = { CoachRole::Anchor, siteArea, true, false };
-        }
-        return plan;
-    }
+    // 注：BombPlanted / DefuseStarted 触发时 bombPlanted_ 必为 true，已由上方分支统一返回。
     // P1-1: manpower change grows real slots instead of Default split + tempo.
     // Decided by the LIVE manpower diff (not the event alone -- a trade can
     // leave the count even). Slots are written directly, NOT via assign():
@@ -825,6 +872,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
         const int mine   = AliveCount(t);
         const int theirs = AliveCount(TeamManager::Opponent(t));
         if (mine - theirs >= 1) {
+            lastRuleBranch_ = "ev_manpower_up";
             // Up a man: press and control -- 2 push mid, 2 hold A/B sites, 1 free.
             plan.intent = PlanIntent::Default;
             plan.target = "MID";
@@ -851,6 +899,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
             return plan;
         }
         if (theirs - mine >= 1) {
+            lastRuleBranch_ = "ev_manpower_down";
             // Down a man: contract -- a pair holds each site, 1 watches mid.
             plan.intent = PlanIntent::Default;
             plan.target.clear();
@@ -871,6 +920,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
             return plan;
         }
         // Even count (a trade): keep the old behaviour (Default split + tempo).
+        lastRuleBranch_ = "ev_manpower_even";
         plan.intent = PlanIntent::Default;
         plan.tempo  = (ev.type == CoachEventType::EnemyDown) ? Tempo::Fast : Tempo::Slow;
         plan.reason = (ev.type == CoachEventType::EnemyDown) ? "对面减员，前压抓人"
@@ -880,6 +930,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
         return plan;
     }
     if (ev.type == CoachEventType::EconomyLow && ShouldSaveNow(t)) {
+        lastRuleBranch_ = "ev_economy_low_save";
         plan.intent = PlanIntent::Save;
         plan.tempo  = Tempo::Slow;
         plan.reason = "经济不足，少打少拼保枪";
@@ -891,6 +942,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
     }
     if (ev.type == CoachEventType::TimeLow ||
         (!bombPlanted_ && round_.IsLive() && GetRoundRemaining() <= 20.0f)) {
+        lastRuleBranch_ = isT ? "ev_time_low_t" : "ev_time_low_ct";
         plan.tempo = Tempo::Fast;
         if (isT) {
             // 跟随当前主攻侧，不要每次 TimeLow 都硬切 A。
@@ -941,6 +993,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
 
     // T19：赛点分支——强起 + 提速（除非已下包/残局）。
     if (ev.type == CoachEventType::MatchPoint) {
+        lastRuleBranch_ = isT ? "ev_match_point_t" : "ev_match_point_ct";
         plan.tempo = Tempo::Fast;
         if (isT) {
             std::string side = st.plan.target;
@@ -967,6 +1020,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
 
     // T17：玩家阵亡——规则重算（T 转收缩/残局，CT 收位守点）。
     if (ev.type == CoachEventType::HumanDied) {
+        lastRuleBranch_ = "ev_human_died";
         if (isT) {
             plan.intent = PlanIntent::Default;
             plan.tempo  = Tempo::Slow;
@@ -1025,6 +1079,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
     // 经济崩溃就别硬打（回合开始时的第一道判断）
     const bool broke = (ev.type == CoachEventType::RoundStart && ShouldSaveNow(t));
     if (broke) {
+        lastRuleBranch_ = "round_start_broke_save";
         plan.intent = PlanIntent::Save;
         plan.tempo  = Tempo::Slow;
         plan.reason = "经济平均不健康，保枪存钱";
@@ -1183,6 +1238,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
             return { (coldSide == "B") ? PlanIntent::RushB : PlanIntent::RushA, coldSide, Tempo::Fast };
         };
         if (plan.intent == PlanIntent::Default && plan.target == "MID") {
+            lastRuleBranch_ = "t_score_default_mid";
             // T11: MID control -- 2 push mid + 1 anchor per site + 1 free lurk.
             plan.slots[0] = { CoachRole::Entry,   mid,   true, true  };
             plan.slots[1] = { CoachRole::Support, mid,   true, true  };
@@ -1214,6 +1270,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
                 plan.branchTempo = bp.tempo;
             }
         } else if (plan.intent == PlanIntent::RushA || plan.intent == PlanIntent::RushB) {
+            lastRuleBranch_ = "t_score_rush";
             const bool b = (plan.intent == PlanIntent::RushB);
             plan.tempo = Tempo::Fast;
             plan.reason = b ? "B 点条件有利，速推 B" : "A 点条件有利，速推 A";
@@ -1221,6 +1278,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
             plan.slots[4] = { CoachRole::Anchor, b ? bSite : aSite, true, false };
             plan.templateDefault = true;
         } else if (plan.intent == PlanIntent::SplitA || plan.intent == PlanIntent::SplitB) {
+            lastRuleBranch_ = "t_score_split";
             const bool b = (plan.intent == PlanIntent::SplitB);
             plan.tempo = Tempo::Fast;
             plan.reason = b ? "分路夹击 B" : "分路夹击 A";
@@ -1231,6 +1289,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
             plan.slots[4] = { CoachRole::Anchor,  b ? bSite : aSite, true, false };
             plan.templateDefault = true;
         } else if (plan.intent == PlanIntent::FakeThenOther) {
+            lastRuleBranch_ = "t_score_fake";
             plan.tempo = Tempo::Normal;
             // T06：Fake 也带分支——佯攻后按情报转另一侧。
             const bool attackB = (plan.target == "B");  // P2-4: kept -- the slot shape below still uses it.
@@ -1247,6 +1306,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
             plan.slots[4] = { CoachRole::Anchor, attackB ? bSite : aSite, true, false };
             plan.templateDefault = true;
         } else {
+            lastRuleBranch_ = "t_score_default_split";
             // Default 分兵。
             plan.intent = PlanIntent::Default;
             plan.target.clear();
@@ -1299,6 +1359,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
         const bool stackB = enemyRepeatsB || (IntelFor(t).ObservationCount() >= 1 && heatB - heatA >= 0.4f);
 
         if (stackA) {
+            lastRuleBranch_ = "ct_stack_a";
             plan.intent = PlanIntent::StackA;
             plan.target = "A";
             plan.reason = "敌方主攻 A，重防 A";
@@ -1309,6 +1370,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
             plan.slots[4] = { CoachRole::Lurk,    mid,    true, true  };
             plan.templateDefault = true;
         } else if (stackB) {
+            lastRuleBranch_ = "ct_stack_b";
             plan.intent = PlanIntent::StackB;
             plan.target = "B";
             plan.reason = "敌方主攻 B，重防 B";
@@ -1319,6 +1381,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
             plan.slots[4] = { CoachRole::Lurk,    aShort, true, true  };
             plan.templateDefault = true;
         } else {
+            lastRuleBranch_ = (sniper >= 2) ? "ct_default_sniper_slow" : "ct_default";
             plan.slots[0] = { CoachRole::Anchor,  aSite,  true, false };
             plan.slots[1] = { CoachRole::Support, aShort, true, false };
             plan.slots[2] = { CoachRole::Entry,   mid,    true, true  };
@@ -1401,32 +1464,6 @@ bool CS2DSimulation::ApplySlotTemplate(Team t, TeamPlan& plan) {
     if (!tpl) return false;
     plan.slots = *tpl;
     return true;
-}
-
-void CS2DSimulation::TraceCoachAdvisory(Team t, const TeamPlan& plan) {
-    if (!planTrace_) return;
-    std::string slotSig;
-    for (const auto& so : plan.slots) slotSig += so.area + ";";
-    const std::string key = std::to_string(round_.RoundNumber()) + "|" + TeamName(t) +
-                            "|" + IntentKey(plan.intent) + "|" + plan.target + "|" + slotSig;
-    if (key == planTraceAdvKey_) return;
-    planTraceAdvKey_ = key;
-
-    std::string reason = plan.reason;
-    for (char& c : reason) {
-        if (c == ',' || c == '"' || c == '\n' || c == '\r') c = ';';
-    }
-    if (reason.size() > 80) {
-        size_t cut = 80;
-        while (cut > 0 && (static_cast<unsigned char>(reason[cut]) & 0xC0) == 0x80) --cut;
-        reason.resize(cut);
-    }
-    std::fprintf(planTrace_, "%d,%.1f,%s,%s,%s,%s,%s,%.2f,%d,\"%s\"\n",
-                 round_.RoundNumber(), GetRoundElapsed(), TeamName(t),
-                 IntentKey(plan.intent),
-                 plan.target.empty() ? "-" : plan.target.c_str(),
-                 TempoKey(plan.tempo), "llm_advisory", plan.latencyWall,
-                 plan.reshaped ? 1 : 0, reason.c_str());
 }
 
 // ---------------------------------------------------------------------------
@@ -1808,6 +1845,55 @@ void CS2DSimulation::TraceCoachRound(Team t) {
     std::fflush(coachRoundsLog_);
 }
 
+void CS2DSimulation::CloseCoachAuditLog() {
+    if (!coachAuditLog_) return;
+    std::fclose(coachAuditLog_);
+    coachAuditLog_ = nullptr;
+}
+
+void CS2DSimulation::AuditCoach(Team t, const char* node, const char* action,
+                                const char* eventName,
+                                const std::string& prevSrc, PlanIntent prevIntent,
+                                const std::string& prevTarget, bool prevSticky,
+                                const std::string& newSrc, PlanIntent newIntent,
+                                const std::string& newTarget,
+                                const std::string& detail) {
+    if (!coachAuditInit_) {
+        coachAuditInit_ = true;
+        if (const char* path = std::getenv("PE_COACH_AUDIT_LOG"); path && *path) {
+            coachAuditLog_ = std::fopen(path, "wb");
+            if (coachAuditLog_) {
+                std::cout << "[CoachAudit] 审计日志已开启: " << path << std::endl;
+            }
+        }
+    }
+    if (!coachAuditLog_) return;
+
+    const CoachState& st = CoachFor(t);
+    std::string o;
+    o.reserve(512);
+    o += "{\"clock_s\":" + std::to_string(clockSec_);
+    o += ",\"round\":" + std::to_string(round_.RoundNumber());
+    o += ",\"elapsed_s\":" + std::to_string(GetRoundElapsed());
+    o += ",\"team\":\"" + std::string(TeamName(t)) + "\"";
+    o += ",\"node\":\"" + std::string(node ? node : "") + "\"";
+    o += ",\"action\":\"" + std::string(action ? action : "") + "\"";
+    o += ",\"event\":\"" + std::string(eventName ? eventName : "") + "\"";
+    o += ",\"prev_src\":\"" + JsonEscape(prevSrc) + "\"";
+    o += ",\"prev_intent\":\"" + std::string(IntentKey(prevIntent)) + "\"";
+    o += ",\"prev_target\":\"" + JsonEscape(prevTarget) + "\"";
+    o += ",\"prev_sticky\":" + std::string(prevSticky ? "true" : "false");
+    o += ",\"new_src\":\"" + JsonEscape(newSrc) + "\"";
+    o += ",\"new_intent\":\"" + std::string(IntentKey(newIntent)) + "\"";
+    o += ",\"new_target\":\"" + JsonEscape(newTarget) + "\"";
+    o += ",\"gen\":" + std::to_string(st.gen);
+    o += ",\"bomb_planted\":" + std::string(bombPlanted_ ? "true" : "false");
+    o += ",\"detail\":\"" + JsonEscape(detail) + "\"";
+    o += "}\n";
+    std::fwrite(o.data(), 1, o.size(), coachAuditLog_);
+    std::fflush(coachAuditLog_);
+}
+
 void CS2DSimulation::SanitizeCoachPlan(Team t, TeamPlan& plan) {
     if (!world_ || bombPlanted_) return;
 
@@ -1896,8 +1982,13 @@ void CS2DSimulation::SanitizeCoachPlan(Team t, TeamPlan& plan) {
     if (isT) {
         // 1) "default" 但 slots 全在同一侧：改成 A/B 分兵
         if (plan.intent == PlanIntent::Default && allOneSide) {
+            const PlanIntent oldIntent = plan.intent;
+            const std::string oldTarget = plan.target;
             reshapeDefault();
             plan.reason = "A/B双路分兵控图";
+            AuditCoach(t, "sanitize_reshape", "sanitize", "none",
+                       plan.source, oldIntent, oldTarget, st.stickyLlm,
+                       plan.source, plan.intent, plan.target, "t_default_oneside");
             std::cout << "[Coach] T 防单点：default 全在一侧 → A/B 分兵" << std::endl;
             return;
         }
@@ -1911,8 +2002,13 @@ void CS2DSimulation::SanitizeCoachPlan(Team t, TeamPlan& plan) {
             plan.intent == PlanIntent::SplitA || plan.intent == PlanIntent::SplitB ||
             plan.intent == PlanIntent::FakeThenOther;
         if (aggressive && !side.empty() && side == st.lastAttackSide) {
+            const PlanIntent oldIntent = plan.intent;
+            const std::string oldTarget = plan.target;
             reshapeDefault();
             plan.reason = "连打" + side + "受阻，改默认分兵控图";
+            AuditCoach(t, "sanitize_reshape", "sanitize", "none",
+                       plan.source, oldIntent, oldTarget, st.stickyLlm,
+                       plan.source, plan.intent, plan.target, "t_repeat_side:" + side);
             std::cout << "[Coach] T 防重复：连续压 " << side
                       << " → 改 A/B 分兵" << std::endl;
         }
@@ -1921,8 +2017,13 @@ void CS2DSimulation::SanitizeCoachPlan(Team t, TeamPlan& plan) {
 
     // CT：默认分兵全堆一侧 → 改 A/B/中路
     if (plan.intent == PlanIntent::Default && allOneSide) {
+        const PlanIntent oldIntent = plan.intent;
+        const std::string oldTarget = plan.target;
         reshapeDefault();
         plan.reason = "常规分守A/B与中路";
+        AuditCoach(t, "sanitize_reshape", "sanitize", "none",
+                   plan.source, oldIntent, oldTarget, st.stickyLlm,
+                   plan.source, plan.intent, plan.target, "ct_default_oneside");
         std::cout << "[Coach] CT 防单点：default 全在一侧 → A/B/中路" << std::endl;
         return;
     }
@@ -1936,19 +2037,34 @@ void CS2DSimulation::SanitizeCoachPlan(Team t, TeamPlan& plan) {
         const float heatOther = IntelFor(t).HeatOfSide(world_.get(), other);
         const bool hasIntel = (IntelFor(t).ObservationCount() >= 1 && heatSide - heatOther >= 0.4f);
         const std::string style = GetCoachStyle(t);
+        const bool compactEnv = []() {
+            const char* v = std::getenv("PE_COACH_COMPACT_PROMPT");
+            if (!v || !*v) return false;
+            const std::string s(v);
+            return s != "0" && s != "false" && s != "off";
+        }();
         const bool allowLlmGamble =
-            (plan.source == "llm") && coachCompactPrompt_ &&
+            (plan.source == "llm") && (coachCompactPrompt_ || compactEnv) &&
             (style == "激进" || style == "诡诈") &&
             (side != st.lastAttackSide);
         if (!hasIntel && !allowLlmGamble) {
+            const PlanIntent oldIntent = plan.intent;
+            const std::string oldTarget = plan.target;
             reshapeDefault();
             plan.reason = (side == st.lastAttackSide)
                 ? ("不重复赌" + side + "，改常规分守")
                 : "暂无情报，常规分守A/B";
+            AuditCoach(t, "sanitize_reshape", "sanitize", "none",
+                       plan.source, oldIntent, oldTarget, st.stickyLlm,
+                       plan.source, plan.intent, plan.target,
+                       (side == st.lastAttackSide) ? "ct_repeat_gamble" : "ct_no_intel_stack");
             std::cout << "[Coach] CT 防单点：stack_" << side
                       << " 无足够情报 → 改默认分兵" << std::endl;
         } else if (allowLlmGamble) {
             st.lastAttackSide = side;
+            AuditCoach(t, "sanitize_ct_gamble_allow", "sanitize", "none",
+                       plan.source, plan.intent, plan.target, st.stickyLlm,
+                       plan.source, plan.intent, plan.target, "style=" + style);
         }
     }
 }
@@ -2273,9 +2389,6 @@ void CS2DSimulation::CoachRecordRound(Team t, bool won) {
     // T36：写老师数据行（一行一队一回合；未开启零开销）。
     TraceCoachRound(t);
 
-    // 回合结束额外调用一次复盘（异步，不阻塞）
-    CoachTryDebrief(t);
-
     st.deaths.clear();
     st.firstContactArea.clear();
     st.timeLowFired    = false;
@@ -2344,6 +2457,10 @@ void CS2DSimulation::CoachBeginRound() {
                   << IntentName(plan.intent)
                   << " 购买=" << BuyPlanLabel(st.buyPlan)
                   << " | " << plan.reason << std::endl;
+        AuditCoach(t, "begin_round_rule", "plan_set", "round_start",
+                   "", PlanIntent::Default, "", false,
+                   plan.source, plan.intent, plan.target,
+                   "branch=" + lastRuleBranch_ + ";buy=" + BuyPlanLabel(st.buyPlan));
         CoachApplyPlan(t);
         if (!(coachLlmEnabled_ && coachLlm_) && std::getenv("PE_COACH_DUMP_PROMPTS")) {
             CoachTryLlm(t, ev);
@@ -2485,7 +2602,9 @@ bool CS2DSimulation::CanRotateNow(Team t) const {
     if (!state.plan.valid || state.plan.intent == PlanIntent::Save ||
         clockSec_ - state.rotateAt < Tuning::ai::TacticalOrderCooldown) return false;
     if (t == Team::CT) return round_.PhaseRemaining() >= 12.0f;
-    if (IntelFor(t).ObservationCount() < 2) return false;
+    const bool anySiteSafe = AreaControl(Team::T).IsSiteSafeToPlant("A") ||
+                             AreaControl(Team::T).IsSiteSafeToPlant("B");
+    if (IntelFor(t).ObservationCount() < (anySiteSafe ? 1 : 2)) return false;
     const auto* carrier = FindActor(bombCarrier_);
     return carrier && carrier->alive && carrier->team == t && carrier->plantProgress <= 0.0f &&
            !world_->FindBombSiteAt(carrier->x, carrier->y) && round_.PhaseRemaining() >= 20.0f;
@@ -2520,8 +2639,12 @@ void CS2DSimulation::CoachTryRotate(Team t) {
         if (pressure[1] >= 2 && pressure[1] > pressure[0] + 1) to = 'B';
     } else if (from == 'A' || from == 'B') {
         const int current = from == 'B' ? 1 : 0;
-        if (pressure[current] >= 2 && pressure[current] > pressure[1 - current] + 1)
-            to = from == 'A' ? 'B' : 'A';
+        const char otherSide = (from == 'A') ? 'B' : 'A';
+        const bool otherSafe = AreaControl(Team::T).IsSiteSafeToPlant(std::string(1, otherSide));
+        if ((pressure[current] >= 2 && pressure[current] > pressure[1 - current] + 1) ||
+            (pressure[current] >= 1 && pressure[1 - current] == 0 && otherSafe)) {
+            to = otherSide;
+        }
     }
     if (to != state.pressureSide) {
         state.pressureSide = to;
@@ -2609,6 +2732,12 @@ void CS2DSimulation::CoachTryRotate(Team t) {
     }
     if (moved == 0) return;
 
+    const std::string prevSrc = state.plan.source;
+    const PlanIntent prevIntent = state.plan.intent;
+    const std::string prevTarget = state.plan.target;
+    const bool prevSticky = state.stickyLlm;
+    const bool prevPending = state.llmPending;
+
     const std::string target(1, to);
     state.plan.intent = defending ? (to == 'A' ? PlanIntent::StackA : PlanIntent::StackB)
                                   : (to == 'A' ? PlanIntent::RotateA : PlanIntent::RotateB);
@@ -2632,5 +2761,13 @@ void CS2DSimulation::CoachTryRotate(Team t) {
     ++counters_.intentChanges;
     ++state.changesThisRound;
     state.appliedIntent = static_cast<int>(state.plan.intent);
+    AuditCoach(t, "rotate_apply",
+               (prevSrc == "llm" || prevSticky) ? "plan_override" : "plan_set",
+               "none",
+               prevSrc, prevIntent, prevTarget, prevSticky,
+               state.plan.source, state.plan.intent, state.plan.target,
+               std::string(defending ? "ct_reinforce" : "t_rotate") +
+               ";moved=" + std::to_string(moved) +
+               (prevPending ? ";llm_inflight_gen_bumped=1" : ""));
     TraceCoachPlan(t);
 }

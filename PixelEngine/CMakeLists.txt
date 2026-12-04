@@ -122,6 +122,7 @@ set(PIXEL_SIM_SOURCES
     CS2D/Visibility/VisibilityQuery.cpp
     CS2D/Visibility/BodyGeometry.cpp
     CS2D/TacticalIntel.cpp
+    CS2D/AreaControlMap.cpp
     CS2D/Navigation/PathFinder.cpp
     CS2D/Rounds/RoundManager.cpp
     CS2D/CS2DSimulation.cpp
@@ -227,6 +228,7 @@ set(CLIENT_SOURCES
     CS2D/CS2DGameRender.cpp
     CS2D/Visibility/VisibilityQuery.hpp
     CS2D/TacticalIntel.hpp
+    CS2D/AreaControlMap.hpp
     CS2D/SoundEvents.hpp
     CS2D/NadePhysics.hpp
     CS2D/Coach/CoachTypes.hpp
@@ -325,6 +327,15 @@ if(BUILD_GAMEPLAY_TESTS)
         target_link_options(pixelsim_event_test PRIVATE -mconsole -static -static-libgcc -static-libstdc++)
     endif()
     add_dependencies(pixelsim_event_test SyncEngineAssets)
+
+    add_executable(area_control_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/area_control_test.cpp"
+    )
+    target_link_libraries(area_control_test PRIVATE PixelSim)
+    if(MINGW)
+        target_link_options(area_control_test PRIVATE -mconsole -static -static-libgcc -static-libstdc++)
+    endif()
+    add_dependencies(area_control_test SyncEngineAssets)
 
     add_executable(bot_improver_test
         "${CMAKE_CURRENT_SOURCE_DIR}/../tools/bot_improver_test.cpp"

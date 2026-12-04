@@ -89,6 +89,11 @@ void CS2DSimulation::EmitSound(SoundEventType type, float x, float y, Team team,
             ai.alertY = y;
             ai.alertTimer = Tuning::SoundAlertMemory;
             ai.alertSource = sourceId;
+            // PIX-61：敌方战术声源（枪声/换弹/投掷/爆炸，不含个人脚步）写入听者阵营的区域控制图
+            if (type != SoundEventType::Footstep &&
+                (listener.team == Team::T || listener.team == Team::CT)) {
+                AreaControlFor(listener.team).OnEnemySoundAt(x, y, clockSec_);
+            }
             // 听声辨械：仅依据真实听到的敌方开枪声记录该敌人的当前枪械（诱饵弹传近距离/非实弹源或非持枪时跳过）
             if (type == SoundEventType::Gunshot && sourceId >= 0) {
                 if (const Player* src = FindActor(sourceId)) {

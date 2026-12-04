@@ -244,6 +244,32 @@ void CS2DSimulation::UpdateBotWatch(Player& bot, BotRuntime& ai, float dt) {
                 })) directions.push_back(angle);
             };
             addDirection(desired);
+            // PIX-61：优先把当前区域的高威胁/未排点邻区方向加入架枪方向集合，防盯着已清后方发呆
+            if (bot.team == Team::T || bot.team == Team::CT) {
+                const AreaControlMap& ac = AreaControl(bot.team);
+                const int curIdx = ac.FindAreaIndexAt(bot.x, bot.y);
+                if (const AreaBelief* cur = ac.Area(curIdx)) {
+                    int bestNb = -1;
+                    float bestThreat = 0.40f;
+                    for (int nb : cur->neighbors) {
+                        const AreaBelief* na = ac.Area(nb);
+                        if (!na) continue;
+                        if (na->threat > bestThreat) {
+                            bestThreat = na->threat;
+                            bestNb = nb;
+                        }
+                    }
+                    if (bestNb >= 0) {
+                        const AreaBelief* na = ac.Area(bestNb);
+                        const float nbAng = std::atan2(na->cy - bot.y, na->cx - bot.x);
+                        addDirection(nbAng);
+                        if (na->threat >= 0.80f && clearance(nbAng) >= 0.28f) {
+                            // 邻区刚出现明确敌情，立即把首选方向切过去提前预瞄
+                            directions.insert(directions.begin(), nbAng);
+                        }
+                    }
+                }
+            }
             if (!ai.saveGun && !ai.goalArea.empty()) {
                 const auto* configured = tactics_.Look((bot.team == Team::CT ? "CT." : "T.") + ai.goalArea);
                 if (!configured) configured = tactics_.Look(ai.goalArea);
@@ -1364,12 +1390,43 @@ void CS2DSimulation::UpdateBOTs(float dt) {
             }
         }
 
-        // 静步时机（下包后强拆/紧急最后 22s 不开静步拖慢速度）
+        // 静步时机（结合 PIX-61 区域控制意识：
+        //   - 后方已确认安全（本区与直连邻区均 Controlled/Cleared）时放心全速赶路；
+        //   - 踏入高威胁邻区前线且非速推/非紧急残局时主动切静步防暴露脚步）
         {
-            const bool saving = GetCoachPlan(bot.team).intent == PlanIntent::Save;
+            const auto& plan = GetCoachPlan(bot.team);
+            const bool saving = plan.intent == PlanIntent::Save;
+            const bool fastPush = plan.tempo == Tempo::Fast;
             const bool urgentObjective = bombPlanted_ || (round_.IsLive() && GetRoundRemaining() < 22.0f);
-            bot.stealth = !target && !urgentObjective &&
-                          (saving || order.canRotate || bStep);
+
+            bool safeRear = false;
+            bool frontierHot = false;
+            if (bot.team == Team::T || bot.team == Team::CT) {
+                const AreaControlMap& ac = AreaControl(bot.team);
+                const int curIdx = ac.FindAreaIndexAt(bot.x, bot.y);
+                if (const AreaBelief* cur = ac.Area(curIdx)) {
+                    const bool curSafe = (cur->status == AreaStatus::Controlled ||
+                                          cur->status == AreaStatus::Cleared);
+                    bool anyDangerNb = false;
+                    for (int nb : cur->neighbors) {
+                        const AreaBelief* na = ac.Area(nb);
+                        if (!na) continue;
+                        if (na->status == AreaStatus::EnemyHeld || na->status == AreaStatus::Contested) {
+                            frontierHot = true;
+                            anyDangerNb = true;
+                        } else if (na->status == AreaStatus::Unknown) {
+                            anyDangerNb = true;
+                        }
+                    }
+                    safeRear = curSafe && !anyDangerNb;
+                }
+            }
+
+            if (target || urgentObjective || (safeRear && !saving)) {
+                bot.stealth = false;
+            } else {
+                bot.stealth = saving || order.canRotate || bStep || (frontierHot && !fastPush);
+            }
         }
 
         // 首次接火：每队每回合只报一次
@@ -1408,11 +1465,69 @@ void CS2DSimulation::UpdateBOTs(float dt) {
             }
         }
 
-        // C4 携带者已经站进包点且没有可见敌人：停下来让 UpdateObjective 推进下包。
+        // PIX-61 安全下包意识：C4 携带者站进包点且没有可见敌人时，先确认包点是否安全；
+        // 若包点/直连入口仍有贴脸高威胁且时间充裕且有队友协同，则先面向威胁入口架枪清点，不顶脸强下白给。
         if (bombCarrier_ == bot.id && !bombPlanted_ && !bombDropped_ &&
-            !target && world_ && world_->FindBombSiteAt(bot.x, bot.y)) {
-            bot.vx = bot.vy = 0.0f;
-            continue;
+            !target && world_) {
+            if (const auto* site = world_->FindBombSiteAt(bot.x, bot.y)) {
+                const bool safePlant = AreaControl(Team::T).IsSiteSafeToPlant(site->name);
+                const bool mustForcePlant = (round_.IsLive() && GetRoundRemaining() < 16.0f) ||
+                                            (AliveCount(Team::T) <= 1);
+                if (safePlant || mustForcePlant) {
+                    bot.vx = bot.vy = 0.0f;
+                    continue;
+                }
+                // 包点未完全清干净：把朝向转往最高威胁邻区协同架枪，暂不贸然下包
+                const AreaControlMap& ac = AreaControl(Team::T);
+                const int siteIdx = ac.FindAreaIndexAt(bot.x, bot.y);
+                if (const AreaBelief* sa = ac.Area(siteIdx)) {
+                    for (int nb : sa->neighbors) {
+                        const AreaBelief* na = ac.Area(nb);
+                        if (na && na->threat >= 0.80f) {
+                            ai.alertX = na->cx;
+                            ai.alertY = na->cy;
+                            ai.alertTimer = std::max(ai.alertTimer, 0.4f);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // PIX-61 下包掩护意识：当己方 C4 携带者正在包点内准备/执行下包时，
+        // 附近无可见敌人的 T 队友自动分摊架住包点的高威胁/未知邻区入口，防止背身被偷。
+        if (bot.team == Team::T && bot.id != bombCarrier_ && !bombPlanted_ && !bombDropped_ &&
+            !target && world_) {
+            if (const Player* carrier = FindActor(bombCarrier_)) {
+                if (carrier->alive &&
+                    (carrier->plantProgress > 0.0f || world_->FindBombSiteAt(carrier->x, carrier->y))) {
+                    const float cdx = carrier->x - bot.x;
+                    const float cdy = carrier->y - bot.y;
+                    if (cdx * cdx + cdy * cdy <= 380.0f * 380.0f) {
+                        const AreaControlMap& ac = AreaControl(Team::T);
+                        const int siteIdx = ac.FindAreaIndexAt(carrier->x, carrier->y);
+                        if (const AreaBelief* sa = ac.Area(siteIdx)) {
+                            std::vector<int> watchNbs;
+                            for (int nb : sa->neighbors) {
+                                const AreaBelief* na = ac.Area(nb);
+                                if (na && (na->status == AreaStatus::EnemyHeld ||
+                                           na->status == AreaStatus::Contested ||
+                                           na->status == AreaStatus::Unknown)) {
+                                    watchNbs.push_back(nb);
+                                }
+                            }
+                            if (!watchNbs.empty()) {
+                                const int pick = watchNbs[static_cast<size_t>(bot.id) % watchNbs.size()];
+                                if (const AreaBelief* na = ac.Area(pick)) {
+                                    ai.alertX = na->cx;
+                                    ai.alertY = na->cy;
+                                    ai.alertTimer = std::max(ai.alertTimer, 0.35f);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // 听到敌人脚步：只有听见的这只 BOT 去查，不写入团队情报。
@@ -1832,15 +1947,26 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                 if (!haveSearchDest) {
                     const int ti = (bot.team == Team::T) ? 0 : 1;
                     auto& book = areaSearchedAt_[ti];
-                    float bestD2 = Tuning::ai::SearchMaxDetour * Tuning::ai::SearchMaxDetour;
+                    const AreaControlMap& ac = AreaControl(bot.team);
+                    float bestScore = Tuning::ai::SearchMaxDetour * Tuning::ai::SearchMaxDetour;
                     std::string bestArea;
-                    for (const auto& [name, when] : book) {
-                        if (GetRoundElapsed() - when < 5.0f) continue;   // 刚确认过的不重复查
-                        float ax = 0.0f, ay = 0.0f;
-                        if (!AreaCenterByName(name, ax, ay)) continue;
-                        const float dx = ax - bot.x, dy = ay - bot.y;
-                        const float d2 = dx * dx + dy * dy;
-                        if (d2 < bestD2) { bestD2 = d2; bestArea = name; bx = ax; by = ay; }
+                    // PIX-61：优先从 AreaControlMap::GetSuspectAreas() 中挑最近的高危/未知排点目标
+                    for (int aIdx : ac.GetSuspectAreas(16)) {
+                        const AreaBelief* ab = ac.Area(aIdx);
+                        if (!ab) continue;
+                        auto it = book.find(ab->name);
+                        if (it != book.end() && GetRoundElapsed() - it->second < 5.0f) continue;
+                        const float dx = ab->cx - bot.x, dy = ab->cy - bot.y;
+                        float score = dx * dx + dy * dy;
+                        if (ab->status == AreaStatus::EnemyHeld || ab->status == AreaStatus::Contested) {
+                            score *= 0.25f;
+                        }
+                        if (score < bestScore) {
+                            bestScore = score;
+                            bestArea = ab->name;
+                            bx = ab->cx;
+                            by = ab->cy;
+                        }
                     }
                     if (!bestArea.empty()) {
                         if (ai.searchArea != bestArea && ai.reactionLogCooldown <= 0.0f) {
