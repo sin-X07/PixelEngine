@@ -454,10 +454,18 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                     case RoundEventKind::RoundStart:
                         StopActionAudio(audio);
                         pendingBolts_ = {};
-                        announcement_ = ev.intParam == TeamManager::kHalfRounds + 1
-                            ? "半场换边 · 第 13 回合"
-                            : "第 " + std::to_string(ev.intParam) + " 回合";
-                        announcementTimer_ = 2.2f;
+                        announcement_ = "第 " + std::to_string(ev.intParam) + " 回合";
+                        announcementTimer_ = 2.0f;
+                        ResetScope(sim, Presentation::ScopeResetReason::RoundRestart);
+                        SpectatorEnd();
+                        deathPresentation_ = {};
+                        deathCam_ = false;
+                        break;
+                    case RoundEventKind::HalftimeStart:
+                        StopActionAudio(audio);
+                        pendingBolts_ = {};
+                        announcement_.clear();
+                        announcementTimer_ = 0.0f;
                         ResetScope(sim, Presentation::ScopeResetReason::RoundRestart);
                         SpectatorEnd();
                         deathPresentation_ = {};

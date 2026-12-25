@@ -16,10 +16,11 @@
 // ============================================================================
 
 struct RoundConfig {
-    float freezeTime  = 2.0f;    // 冻结（可购买）
-    float buyTime     = 6.0f;    // 购买期（仍不可移动）
-    float roundTime   = 90.0f;   // 交战期
-    float endTime     = 4.0f;    // 回合结算展示
+    float freezeTime       = 2.0f;    // 冻结（可购买）
+    float buyTime          = 6.0f;    // 购买期（仍不可移动）
+    float roundTime        = 90.0f;   // 交战期
+    float endTime          = 4.0f;    // 回合结算展示
+    float halftimeDuration = 4.8f;    // 中场换边转场时长
 };
 
 class RoundManager {
@@ -37,12 +38,18 @@ public:
     Team       LastWinner() const   { return lastWinner_; }
 
     bool IsFrozen() const {
-        return phase_ == RoundPhase::Freeze || phase_ == RoundPhase::Buy;
+        return phase_ == RoundPhase::Freeze || phase_ == RoundPhase::Buy ||
+               phase_ == RoundPhase::Halftime;
     }
+    bool IsHalftime() const { return phase_ == RoundPhase::Halftime; }
     bool IsLive() const { return phase_ == RoundPhase::Live; }
     bool IsDecided() const { return decided_; }
     float DecidedAt() const { return decidedAt_; }
     float ResultRemaining() const { return resultTimer_; }
+
+    // 进入中场换边转场阶段（持续 cfg_.halftimeDuration 秒后自动进入 Freeze）
+    void EnterHalftime() { EnterPhase(RoundPhase::Halftime); }
+    void SetRoundNumber(int n) { roundNumber_ = (n > 0) ? n : 1; }
 
     // 立即结束当前回合（外部判定出胜负后调用）
     void EndRound(Team winner);

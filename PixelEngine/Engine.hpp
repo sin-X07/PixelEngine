@@ -102,6 +102,7 @@ private:
 
     // 分辨率
     int currentResW_ = 800, currentResH_ = 600, currentResIdx_ = 0;
+    int outputW_ = 0, outputH_ = 0;
 
     // ---- 页面转场 ----
     // 每帧先渲染到离屏纹理，再把上一帧与新页面合成到窗口；
@@ -111,6 +112,8 @@ private:
     int          sceneWrite_ = 0;
     int          sceneW_ = 0, sceneH_ = 0;
     bool         sceneValid_ = false;
+    SDL_Texture* gameplayTex_ = nullptr;
+    int          gameplayW_ = 0, gameplayH_ = 0;
     GameState    lastRenderedState_ = MAIN_MENU;
     TransitionKind transitionKind_ = TransitionKind::None;
     float        transitionElapsed_ = 0.0f;
@@ -118,7 +121,9 @@ private:
     int          transitionSlideDir_ = 1;
     Uint64       lastRenderTicks_ = 0;
 
+    void QueryOutputSize(int& outW, int& outH) const;
     bool EnsureSceneTextures(int w, int h);
+    bool EnsureGameplayTexture(int w, int h);
     void BeginTransition(GameState from, GameState to);
     void DrawTransition(SDL_Texture* oldTex, SDL_Texture* newTex);
     bool IsTransitionActive() const {
@@ -173,6 +178,11 @@ private:
     Uint64 showcaseStarted_ = 0;
     int showcaseW_=0,showcaseH_=0;
     void DrawSideMapPreview();
+    void DrawHalftimeMapBackdrop();
+    bool halftimeFxActive_ = false;
+    bool halftimeSwapSfxPlayed_ = false;
+    bool debugHalftime_ = false;
+    bool debugHalftimePending_ = false;
     int          hovered3D_ = -1;
     int          focused3D_ = -1;
     uint64_t     focusAnimStartMs_ = 0;
@@ -325,6 +335,7 @@ public:
     // --buymenu：进入对局后自动打开一次购买菜单（验收截图用）
     void SetDebugBuyMenu(bool on) { debugBuyMenu_ = on; }
     void SetDebugKillPlayer(bool on) { debugKillPlayer_ = on; }
+    void SetDebugHalftime(bool on) { debugHalftime_ = on; }
 
     bool Initialize(const char* title, int width, int height, bool autostart = false,
                     bool fastRound = false, int startMode = 1, bool coachLlm = false,

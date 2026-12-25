@@ -437,7 +437,7 @@ inline void DrawWheel(ImDrawList* dl, const Layout& layout,
     dl->AddCircle(ImVec2(cx, cy), rOut + UI(6.0f),
                   Controls::Tint(164, 148, 108, 60, op), 72, UI(1.2f));
 
-    ImFont* baseFont = style.ui ? style.ui->GetFont(16) : ImGui::GetFont();
+    ImFont* baseFont = style.ui ? style.ui->GetFont(20) : ImGui::GetFont();
     if (!baseFont) baseFont = ImGui::GetFont();
 
     const int segs = std::clamp(160 / std::max(1, n), 16, 42);

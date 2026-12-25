@@ -14,6 +14,13 @@ class ImGuiUI {
 private:
     ImGuiStyle baseStyle_{};     // 基准样式（缩放前）
     float      uiScaleApplied_ = 0.0f;
+    float      fbScaleX_ = 1.0f;
+    float      fbScaleY_ = 1.0f;
+    float      bakedUiScale_ = 0.0f;
+    float      bakedDensity_ = 0.0f;
+    bool       fontsDirty_ = false;
+    Uint64     fontsDirtySinceMs_ = 0;
+    std::string resolvedFontPath_;
     bool       styleReady_ = false;   // ImGui 上下文创建后才允许改样式
     SDL_Texture* controlGrain_ = nullptr;
     SDL_Texture* frostCapture_ = nullptr;
@@ -21,6 +28,8 @@ private:
     int frostWidth_ = 0, frostHeight_ = 0;
     bool frostPrepared_ = false;
     std::vector<Uint8> frostPixels_, frostScratch_, frostReadback_;
+
+    bool RebuildFonts();
 public:
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
@@ -47,8 +56,10 @@ public:
     SDL_Texture* ControlGrain() const { return controlGrain_; }
     void BeginFrame();   // ImGui_ImplSDL2_NewFrame + ImGui_ImplSDLRenderer2_NewFrame + ImGui::NewFrame
     void PrepareFrostedGlass();
-    // 设置全局 UI 缩放（字体 + 控件尺寸）
+    // 设置全局 UI 缩放（按逻辑尺寸烘焙字体 + 控件尺寸）
     void SetUiScale(float scale);
+    // 设置逻辑画布到物理输出纹理的倍率（用于原生像素密度烘焙与 1:1 渲染）
+    void SetFramebufferScale(float sx, float sy);
     void EndFrame();     // ImGui::Render + ImGui_ImplSDLRenderer2_RenderDrawData
 
     // 返回最接近 size 的字号档位字体；越界/无字体返回默认字体（nullptr 表示 ImGui 默认字体）

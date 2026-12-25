@@ -24,8 +24,11 @@ struct HudScale {
     float uiScale = g_uiScale;
     float fontScale = ImGui::GetIO().FontGlobalScale;
     HudScale() {
-        g_uiScale = ImGui::GetIO().DisplaySize.y / 1080.0f;
-        ImGui::GetIO().FontGlobalScale = g_uiScale;
+        const float hudScale = ImGui::GetIO().DisplaySize.y / 1080.0f;
+        g_uiScale = hudScale;
+        // 字体已按 uiScale 原生烘焙（FontGlobalScale 通常为 1.0），这里仅补偿 HUD 与常规 UI 缩放比差值，
+        // 避免在低渲染缩放（renderScale < 100%）下被二次缩小。
+        ImGui::GetIO().FontGlobalScale = (uiScale > 0.001f) ? (fontScale * hudScale / uiScale) : fontScale;
     }
     ~HudScale() {
         g_uiScale = uiScale;
@@ -130,14 +133,21 @@ void DrawPageHeader(ImGuiUI* ui, ImDrawList* dl, const ImVec2& pos, const ImVec2
                     const char* kicker, const char* title, const char* subtitle,
                     const char* hint) {
     const float x = pos.x + UI(72.0f);
-    DrawImGuiText(ui, kicker, x, pos.y + UI(32.0f), 126, 150, 176, 255, 12);
-    DrawImGuiText(ui, title, x, pos.y + UI(50.0f), 242, 246, 252, 255, 32);
-    dl->AddRectFilled(ImVec2(x, pos.y + UI(92.0f)),
-                      ImVec2(x + UI(46.0f), pos.y + UI(95.0f)),
-                      IM_COL32(130,158,180,255));
-    DrawImGuiText(ui, subtitle, x, pos.y + UI(102.0f), 126, 146, 168, 255, 14);
-    if (hint) {
-        DrawImGuiTextRight(ui, hint, pos.x + size.x - UI(72.0f), pos.y + UI(56.0f),
+    const bool hasKicker = kicker && kicker[0];
+    const float titleY = pos.y + UI(hasKicker ? 50.0f : 34.0f);
+    if (hasKicker) {
+        DrawImGuiText(ui, kicker, x, pos.y + UI(32.0f), 126, 150, 176, 255, 12);
+    }
+    DrawImGuiText(ui, title, x, titleY, 242, 246, 252, 255, 32);
+    const float lineY = titleY + UI(42.0f);
+    dl->AddRectFilled(ImVec2(x, lineY),
+                      ImVec2(x + UI(46.0f), lineY + UI(3.0f)),
+                      IM_COL32(130, 158, 180, 255));
+    if (subtitle && subtitle[0]) {
+        DrawImGuiText(ui, subtitle, x, lineY + UI(10.0f), 126, 146, 168, 255, 14);
+    }
+    if (hint && hint[0]) {
+        DrawImGuiTextRight(ui, hint, pos.x + size.x - UI(72.0f), titleY + UI(6.0f),
                            136, 156, 178, 235, 13);
     }
 }
@@ -514,9 +524,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
 
         DrawPageBackdrop(dl, wp, ws);
-        DrawPageHeader(imGuiUI_, dl, wp, ws,
-                       "SYSTEM / CONFIGURATION", "设置",
-                       "操作 · 显示 · 瞄准 · 音频", "ESC  返回");
+        DrawPageHeader(imGuiUI_, dl, wp, ws, nullptr, "设置", nullptr, nullptr);
 
         // Shared muted controls and visible focus states.
         ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, ImVec4(0,0,0,.65f));
@@ -544,7 +552,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
         static int settingsSection = 0;
         const char* sections[] = { "操作与显示", "准星与瞄准线", "雷达", "音频", "键位" };
         const float navigationW = std::min(UI(1200.0f), ws.x - UI(120.0f));
-        ImGui::SetCursorPos(ImVec2((ws.x - navigationW) * 0.5f, UI(126.0f)));
+        ImGui::SetCursorPos(ImVec2((ws.x - navigationW) * 0.5f, UI(104.0f)));
         ImGui::BeginChild("##settingsNavigation", ImVec2(navigationW, UI(36.0f)), false,
                           ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         if (ImGui::BeginTabBar("##settingsSections")) {
@@ -577,7 +585,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
         const float fieldX = UI(170.0f);
         const float fieldW = colW - fieldX - UI(26.0f);
         const float rowH   = UI(44.0f);
-        const float header = UI(62.0f);
+        const float header = UI(56.0f);
 
         auto rowPos = [&](float x, float y, int i) {
             return ImVec2(x + fieldX, y + header + static_cast<float>(i) * rowH);
@@ -596,14 +604,14 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
                                IM_COL32(23, 27, 33, 255), UI(10.0f));
             cdl->AddRect(ImVec2(x, y), ImVec2(x + colW, y + h),
                          IM_COL32(58, 65, 74, 180), UI(10.0f), 0, UI(1.0f));
-            cdl->AddRectFilled(ImVec2(x + UI(22.0f), y + UI(16.0f)),
+            cdl->AddRectFilled(ImVec2(x + UI(22.0f), y + UI(18.0f)),
                                ImVec2(x + UI(26.0f), y + UI(38.0f)), accent, UI(2.0f));
-            DrawImGuiText(imGuiUI_, title, x + UI(34.0f), y + UI(12.0f), 236, 242, 250, 255, 19);
-            if (tag) {
-                DrawImGuiText(imGuiUI_, tag, x + UI(34.0f), y + UI(36.0f), 116, 136, 156, 220, 12);
+            DrawImGuiText(imGuiUI_, title, x + UI(34.0f), y + UI(16.0f), 236, 242, 250, 255, 19);
+            if (tag && tag[0]) {
+                DrawImGuiText(imGuiUI_, tag, x + UI(34.0f), y + UI(38.0f), 116, 136, 156, 220, 12);
             }
             ImGui::PushID(static_cast<int>(section));
-            ImGui::SetCursorScreenPos(ImVec2(x + colW - UI(114), y + UI(17)));
+            ImGui::SetCursorScreenPos(ImVec2(x + colW - UI(114), y + UI(15)));
             if (Controls::Button(imGuiUI_, "恢复默认", ImVec2(UI(94), UI(28))) && actions.resetSettingsSection)
                 actions.resetSettingsSection(section);
             ImGui::PopID();
@@ -618,7 +626,8 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
         float rightY = topY;
 
         if (settingsSection == 0) {
-            leftY += drawCard(leftX, leftY, "操作", "INPUT & DISPLAY", 8, UI(40),
+            const float displayErrExtra = ctx.displayError.empty() ? UI(10.0f) : UI(36.0f);
+            leftY += drawCard(leftX, leftY, "操作与显示", nullptr, 8, displayErrExtra,
                               IM_COL32(130, 158, 180, 255), SettingsSection::InputDisplay, [&](float x, float y) {
                 rowLabel(x, y, 5, "BOT 难度");
                 ImGui::SetCursorScreenPos(rowPos(x, y, 5));
@@ -669,15 +678,14 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
                 if (Controls::Field(imGuiUI_, ImGui::Checkbox("垂直同步", &vsync), Controls::FieldShape::Square) && actions.setVSync) actions.setVSync(vsync);
                 ImGui::SetCursorScreenPos(rowPos(x, y, 7));
                 Controls::Field(imGuiUI_, ImGui::Checkbox("单机 LLM 教练", &ctx.settings->singlePlayerLlm), Controls::FieldShape::Square);
-                const char* displayHint = ctx.displayError.empty()
-                    ? (ctx.isFullscreen ? "全屏下请用渲染缩放调清晰度" : "帧率上限设为 0 表示不限帧")
-                    : ctx.displayError.c_str();
-                DrawImGuiText(imGuiUI_, displayHint, x + UI(28), y + header + rowH * 8,
-                              155, 174, 190, 255, 13);
+                if (!ctx.displayError.empty()) {
+                    DrawImGuiText(imGuiUI_, ctx.displayError.c_str(), x + UI(28), y + header + rowH * 8,
+                                  242, 132, 124, 255, 14);
+                }
             }) + UI(16.0f);
 
             if (!twoColumns) rightY = leftY;
-            rightY += drawCard(rightX, rightY, "视野 / 开镜", "VISION & SCOPE", 5, 0.0f,
+            rightY += drawCard(rightX, rightY, "视野 / 开镜", nullptr, 5, UI(10.0f),
                                IM_COL32(150, 170, 220, 255), SettingsSection::VisionScope, [&](float x, float y) {
                 rowLabel(x, y, 0, "迷雾透明度");
                 ImGui::SetCursorScreenPos(rowPos(x, y, 0));
@@ -718,7 +726,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
             }) + UI(16.0f);
 
         } else if (settingsSection == 1) {
-            leftY += drawCard(leftX, leftY, "准星", "CROSSHAIR", 6, 0.0f,
+            leftY += drawCard(leftX, leftY, "准星", nullptr, 6, UI(10.0f),
                                IM_COL32(130, 158, 180, 255), SettingsSection::Crosshair, [&](float x, float y) {
                 rowLabel(x, y, 0, "颜色");
                 ImGui::SetCursorScreenPos(rowPos(x, y, 0));
@@ -767,7 +775,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
             }) + UI(16.0f);
 
             if (!twoColumns) rightY = leftY;
-            rightY += drawCard(rightX, rightY, "瞄准线", "AIM LINE", 9, 0.0f,
+            rightY += drawCard(rightX, rightY, "瞄准线", nullptr, 9, UI(10.0f),
                                IM_COL32(130, 158, 180, 255), SettingsSection::AimLine, [&](float x, float y) {
                 ImGui::SetCursorScreenPos(rowPos(x, y, 0));
                 bool enabled = ctx.aimLine;
@@ -816,7 +824,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
             }) + UI(16.0f);
 
         } else if (settingsSection == 2) {
-            leftY += drawCard(leftX, leftY, "雷达", "RADAR", 7, 0.0f,
+            leftY += drawCard(leftX, leftY, "雷达", nullptr, 7, UI(10.0f),
                                IM_COL32(130, 158, 180, 255), SettingsSection::Radar, [&](float x, float y) {
                 ImGui::SetCursorScreenPos(rowPos(x, y, 0));
                 bool pc = ctx.radarPlayerCentered;
@@ -885,7 +893,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
                     }
                 }
             }
-            leftY += drawCard(leftX, leftY, "键位", nullptr, GameActionCount + 2, 0.0f,
+            leftY += drawCard(leftX, leftY, "键位", nullptr, GameActionCount + (input.captureAction >= 0 ? 1 : 0), UI(10.0f),
                 IM_COL32(130, 158, 180, 255), SettingsSection::Bindings, [&](float x, float y) {
                 for (int i = 0; i < GameActionCount; ++i) {
                     ImGui::PushID(i);
@@ -899,7 +907,9 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
                     ImGui::EndDisabled();
                     ImGui::PopID();
                 }
-                rowLabel(x, y, GameActionCount, "Esc 取消捕获");
+                if (input.captureAction >= 0) {
+                    rowLabel(x, y, GameActionCount, "按 Esc 取消");
+                }
             });
             ImGui::SetNextWindowPos(ImVec2(wp.x + ws.x/2, wp.y + ws.y/2), ImGuiCond_Always, ImVec2(.5f,.5f));
             ImGui::SetNextWindowSize(ImVec2(UI(520), 0), ImGuiCond_Always);
@@ -923,7 +933,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
                 ImGui::EndPopup();
             }
         } else {
-            leftY += drawCard(leftX, leftY, "音频", "VOLUME & SOUNDTRACK", 6, 0.0f,
+            leftY += drawCard(leftX, leftY, "音频", nullptr, 6, UI(10.0f),
                               IM_COL32(130,158,180,255), SettingsSection::Audio, [&](float x, float y) {
                 rowLabel(x, y, 0, "主音量");
                 ImGui::SetCursorScreenPos(rowPos(x, y, 0));
@@ -997,10 +1007,6 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
         if (Controls::Button(imGuiUI_, "返回", ImVec2(UI(150.0f), UI(42.0f)))) {
             doClick([&] { actions.goState(ctx.settingsReturnState); });
         }
-
-        DrawImGuiTextRight(imGuiUI_, "所有改动即时生效并自动保存",
-                           wp.x + ws.x - UI(72.0f), wp.y + vpH - UI(46.0f),
-                           112, 132, 152, 210, 12);
 
         ImGui::PopStyleVar(2);
         ImGui::PopStyleColor(15);
@@ -1177,10 +1183,6 @@ void GameUI::DrawMapOverlay(const MenuCtx& ctx, const Actions& actions) {
         return;
     }
 
-    DrawImGuiTextCentered(imGuiUI_, "← → 切换地图      Enter 开始      Esc 返回",
-                          btnY + btnH + UI(18.0f), 130, 154, 176,
-                          static_cast<int>(235 * fade), 14);
-
     if (interactive) {
         if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) && ctx.mapOverlaySelected > 0) {
             if (actions.selectMapChoice) actions.selectMapChoice(ctx.mapOverlaySelected - 1);
@@ -1245,17 +1247,12 @@ void GameUI::DrawFocusWheel(const MenuCtx& ctx, const Actions& actions) {
                       ImVec2(wp.x + ws.x, wp.y + ws.y),
                       IM_COL32(4, 7, 10, static_cast<int>(156.0f * open)));
 
-    // 左侧标题（加暗底阴影提高在亮色 3D 场景中的可读性）
-    const char* kind = ctx.focusChicken ? "小鸡定制" : (ctx.focusObject == 0 ? "T" : "CT");
+    // 左侧标题（简洁单行胶囊）
+    const char* kind = ctx.focusChicken ? "小鸡定制" : (ctx.focusObject == 0 ? "T 角色定制" : "CT 角色定制");
     dl->AddRectFilled(ImVec2(wp.x + UI(40.0f), wp.y + UI(32.0f)),
-                      ImVec2(wp.x + UI(310.0f), wp.y + UI(108.0f)),
+                      ImVec2(wp.x + UI(210.0f), wp.y + UI(76.0f)),
                       IM_COL32(8, 12, 18, static_cast<int>(165.0f * open)), UI(8.0f));
-    dl->AddRectFilled(ImVec2(wp.x + UI(40.0f), wp.y + ws.y - UI(66.0f)),
-                      ImVec2(wp.x + UI(350.0f), wp.y + ws.y - UI(30.0f)),
-                      IM_COL32(8, 12, 18, static_cast<int>(165.0f * open)), UI(6.0f));
-    DrawImGuiText(imGuiUI_, kind, wp.x + UI(54.0f), wp.y + UI(40.0f), 246, 222, 162, 255, 24);
-    DrawImGuiText(imGuiUI_, "左键选择 · Esc 或中心返回", wp.x + UI(54.0f), wp.y + UI(74.0f), 196, 214, 230, 245, 15);
-    DrawImGuiText(imGuiUI_, "数字 1-N / 方向键 / Enter 均可操作", wp.x + UI(54.0f), wp.y + ws.y - UI(58.0f), 186, 202, 218, 235, 14);
+    DrawImGuiText(imGuiUI_, kind, wp.x + UI(56.0f), wp.y + UI(42.0f), 246, 222, 162, 255, 24);
 
     // 轮盘圆心置于右半屏中央，半径随可用短边自适应
     const float maxAvailW = ws.x * 0.46f;
@@ -1451,9 +1448,7 @@ void GameUI::DrawLoadout(const MenuCtx& ctx, const Actions& actions) {
         DrawMenuBackdrop(dl, wp, ws);
     }
 
-    DrawPageHeader(imGuiUI_, dl, wp, ws,
-                   "PRE-MATCH / LOADOUT", "武器配装",
-                   "配置 T 与 CT 各 15 个局内商店槽位", "ESC  返回大厅");
+    DrawPageHeader(imGuiUI_, dl, wp, ws, nullptr, "武器配装", nullptr, nullptr);
 
     struct DragPayload {
         bool                   fromCandidate;
@@ -1469,7 +1464,7 @@ void GameUI::DrawLoadout(const MenuCtx& ctx, const Actions& actions) {
     // ---- 顶部阵营切换 ----
     const float marginX = std::max(UI(44.0f), ws.x * 0.045f);
     const float contentW = ws.x - marginX * 2.0f;
-    const float topBarY = wp.y + UI(132.0f);
+    const float topBarY = wp.y + UI(106.0f);
     {
         const float tabW = UI(210.0f);
         const float tabH = UI(40.0f);
@@ -1650,14 +1645,10 @@ void GameUI::DrawLoadout(const MenuCtx& ctx, const Actions& actions) {
         };
 
         const int cols5 = (slotAreaW < UI(620.0f)) ? 3 : 5;
-        renderGroup("起始手枪", loadoutEditT_ ? "T 默认 Glock-18" : "CT 可选 USP-S / P2000",
-                    WeaponDB::LoadoutGroup::StartingPistol, 1, cols5);
-        renderGroup("手枪", "4 个手枪槽位",
-                    WeaponDB::LoadoutGroup::Pistol, 4, std::min(4, cols5));
-        renderGroup("中型武器", "冲锋枪 · 霰弹枪 · 机枪",
-                    WeaponDB::LoadoutGroup::Midtier, 5, cols5);
-        renderGroup("步枪", "步枪 · 狙击枪",
-                    WeaponDB::LoadoutGroup::Rifle, 5, cols5);
+        renderGroup("起始手枪", nullptr, WeaponDB::LoadoutGroup::StartingPistol, 1, cols5);
+        renderGroup("手枪", nullptr, WeaponDB::LoadoutGroup::Pistol, 4, std::min(4, cols5));
+        renderGroup("中型武器", nullptr, WeaponDB::LoadoutGroup::Midtier, 5, cols5);
+        renderGroup("步枪", nullptr, WeaponDB::LoadoutGroup::Rifle, 5, cols5);
     }
     ImGui::EndChild();
 
@@ -1959,7 +1950,7 @@ void GameUI::DrawMapSelect(const MapSelectCtx& ctx, const Actions& actions) {
 
     // ---------- 标题 ----------
     DrawImGuiTextCentered(imGuiUI_, "选择地图", wp.y + UI(42.0f), 240, 246, 255, 255, 32);
-    DrawImGuiTextCentered(imGuiUI_, "爆破模式 · 选择本局战场", wp.y + UI(88.0f),
+    DrawImGuiTextCentered(imGuiUI_, "爆破模式", wp.y + UI(88.0f),
                           150, 178, 200, 255, 18);
     dl->AddRectFilled(ImVec2(centerX - UI(70.0f), wp.y + UI(120.0f)),
                       ImVec2(centerX + UI(70.0f), wp.y + UI(123.0f)),
@@ -2051,12 +2042,6 @@ void GameUI::DrawMapSelect(const MapSelectCtx& ctx, const Actions& actions) {
         if (actions.goState) actions.goState(OFFLINE_HUB);
     }
 
-    // ---------- 快捷键提示 ----------
-    char hint[128];
-    snprintf(hint, sizeof(hint), "← → 切换地图      Enter 开始      Esc 返回      (%d / %d)",
-             ctx.selected + 1, kMapCatalogCount);
-    DrawImGuiTextCentered(imGuiUI_, hint, btnY + btnH + UI(18.0f), 118, 142, 164, 235, 15);
-
     // ---------- 键盘操作 ----------
     if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) && ctx.selected > 0) {
         if (actions.selectMap) actions.selectMap(ctx.selected - 1);
@@ -2122,13 +2107,11 @@ void GameUI::DrawHistory(const HistoryCtx& ctx, const Actions& actions) {
     const float kd = (deaths > 0) ? (static_cast<float>(kills) / static_cast<float>(deaths))
                                   : static_cast<float>(kills);
 
-    char sub[128];
-    snprintf(sub, sizeof(sub), "最近 %d 场对局 · 最多保留 %d 场", count, MatchHistory::kMaxRecords);
-    DrawPageHeader(imGuiUI_, dl, wp, ws, "CS2D / MATCH LOG", "历史记录", sub, "ESC  返回");
+    DrawPageHeader(imGuiUI_, dl, wp, ws, nullptr, "历史记录", nullptr, nullptr);
 
     const float panelW = std::min(UI(1000.0f), ws.x - UI(120.0f));
     const float panelX = wp.x + (ws.x - panelW) * 0.5f;
-    float y = wp.y + UI(146.0f);
+    float y = wp.y + UI(114.0f);
 
     // ---- 统计卡 ----
     {
@@ -2162,11 +2145,8 @@ void GameUI::DrawHistory(const HistoryCtx& ctx, const Actions& actions) {
 
     if (count == 0) {
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        DrawImGuiText(imGuiUI_, "还没有对局记录", p.x + panelW * 0.5f - UI(80.0f),
-                      p.y + UI(110.0f), 150, 170, 190, 255, 20);
-        DrawImGuiText(imGuiUI_, "完成一场比赛后，结果会整理在这里",
-                      p.x + panelW * 0.5f - UI(120.0f), p.y + UI(146.0f),
-                      110, 130, 150, 220, 14);
+        DrawImGuiText(imGuiUI_, "还没有对局记录", p.x + panelW * 0.5f - UI(76.0f),
+                      p.y + UI(120.0f), 150, 170, 190, 255, 20);
         ImGui::Dummy(ImVec2(listW, UI(220.0f)));
     } else {
         // 表头
@@ -2293,10 +2273,10 @@ void GameUI::DrawHistoryDetail(const MatchRecord& record, const Actions& actions
     const float width = std::min(UI(1160), ws.x - UI(144));
     const float x = wp.x + (ws.x - width) * .5f;
     DrawPageHeader(imGuiUI_, dl, ImVec2(x - UI(72), wp.y), ImVec2(width + UI(144), ws.y),
-                   "历史记录", "对局详情", subtitle.c_str(), "ESC  返回历史记录");
+                   nullptr, "对局详情", subtitle.c_str(), nullptr);
     const float gap = UI(12);
     const float chipW = (width - gap * 3) / 4;
-    float y = wp.y + UI(138);
+    float y = wp.y + UI(124);
     char score[40], personal[32], rounds[24], duration[24];
     snprintf(score, sizeof(score), "%d  :  %d", record.scoreT, record.scoreCT);
     snprintf(personal, sizeof(personal), "%d / %d", record.kills, record.deaths);
@@ -2966,7 +2946,7 @@ void GameUI::DrawSidePopup(const SideSelectCtx& ctx, const Actions& actions,
         IM_COL32(4, 7, 10, static_cast<int>(178.0f * alpha)));
 
     const float w = UI(680.0f);
-    const float h = UI(400.0f);
+    const float h = UI(352.0f);
     ImGui::SetNextWindowPos(
         ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f,
                vp->WorkPos.y + vp->WorkSize.y * 0.5f),
@@ -2982,7 +2962,7 @@ void GameUI::DrawSidePopup(const SideSelectCtx& ctx, const Actions& actions,
                  ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings);
 
     const char* title = "选择阵营";
-    ImFont* titleFont = imGuiUI_ ? imGuiUI_->GetFont(static_cast<int>(UI(28.0f))) : nullptr;
+    ImFont* titleFont = imGuiUI_ ? imGuiUI_->GetFont(28) : nullptr;
     if (titleFont) ImGui::PushFont(titleFont);
     const float titleW = ImGui::CalcTextSize(title).x;
     ImGui::SetCursorPos(ImVec2((w - titleW) * 0.5f, UI(20.0f)));
@@ -2990,24 +2970,21 @@ void GameUI::DrawSidePopup(const SideSelectCtx& ctx, const Actions& actions,
     if (titleFont) ImGui::PopFont();
 
     if (!ctx.mapName.empty()) {
-        const std::string sub = "地图：" + ctx.mapName;
-        const float subW = ImGui::CalcTextSize(sub.c_str()).x;
+        const float subW = ImGui::CalcTextSize(ctx.mapName.c_str()).x;
         ImGui::SetCursorPos(ImVec2((w - subW) * 0.5f, UI(62.0f)));
-        ImGui::TextDisabled("%s", sub.c_str());
+        ImGui::TextDisabled("%s", ctx.mapName.c_str());
     }
 
     const float btnW = (w - UI(72.0f)) * 0.5f;
-    const float btnH = UI(112.0f);
-    const float btnY = UI(124.0f);
+    const float btnY = UI(118.0f);
 
     auto sideCard = [&](int side, const char* name, const char* role,
-                        const char* desc, ImVec4 accent, float x) {
+                        ImVec4 accent, float x) {
         ImGui::SetCursorPos(ImVec2(x, btnY));
         ImGui::BeginGroup();
         ImGui::TextColored(accent, "%s", name);
         ImGui::TextDisabled("%s", role);
-        ImGui::TextWrapped("%s", desc);
-        ImGui::Dummy(ImVec2(0.0f, UI(16.0f)));
+        ImGui::Dummy(ImVec2(0.0f, UI(18.0f)));
         char label[64];
         snprintf(label, sizeof(label), "以 %s 开始", side == 0 ? "T" : "CT");
         if (Controls::Button(imGuiUI_, label, ImVec2(btnW, UI(46.0f)), Controls::Finish::Steel)) {
@@ -3022,26 +2999,18 @@ void GameUI::DrawSidePopup(const SideSelectCtx& ctx, const Actions& actions,
         return ImVec4(color.r / 255.0f, color.g / 255.0f,
                       color.b / 255.0f, color.a / 255.0f);
     };
-    sideCard(0, "T  恐怖分子", ctx.bombMode ? "进攻方 · 携带 C4" : "T 方 · 团队协作",
-             ctx.bombMode ? "拿到炸弹后按住 E 在包点安装" : "与队友配合，歼灭全部敌人",
+    sideCard(0, "T  恐怖分子", ctx.bombMode ? "进攻方 · 安装 C4" : "进攻方",
              accentFor(Team::T), UI(24.0f));
-    sideCard(1, "CT  反恐精英", ctx.bombMode ? "防守方 · 拆除 C4" : "CT 方 · 团队协作",
-             ctx.bombMode ? "阻止下包，或在包点按住 E 拆弹" : "与队友配合，歼灭全部敌人",
+    sideCard(1, "CT  反恐精英", ctx.bombMode ? "防守方 · 拆除 C4" : "防守方",
              accentFor(Team::CT), UI(24.0f) + btnW + UI(24.0f));
 
     const float rndW = UI(190.0f);
     const float rndH = UI(40.0f);
-    ImGui::SetCursorPos(ImVec2((w - rndW) * 0.5f, UI(304.0f)));
+    ImGui::SetCursorPos(ImVec2((w - rndW) * 0.5f, UI(278.0f)));
     if (Controls::Button(imGuiUI_, "随机分配", ImVec2(rndW, rndH))) {
         if (actions.playClick) actions.playClick();
         if (actions.chooseSide) actions.chooseSide(-1);
     }
-
-    ImGui::SetCursorPos(ImVec2(0.0f, h - UI(26.0f)));
-    const char* hint = "选择后将重建首回合（不重新加载地图）";
-    const float hintW = ImGui::CalcTextSize(hint).x;
-    ImGui::SetCursorPosX((w - hintW) * 0.5f);
-    ImGui::TextDisabled("%s", hint);
 
     ImGui::End();
     ImGui::PopStyleVar(3);
@@ -3706,7 +3675,12 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
                 rows.push_back(item);
                 continue;
             }
-            if (grenades.empty()) rows.push_back({"", "grenade-row", controls[GameAction::Slot4].Label(), 1, false, 3});
+            if (grenades.empty()) {
+                const auto slot4Binding = controls[GameAction::Slot4];
+                const std::string slot4Label =
+                    slot4Binding.device == InputBinding::Device::None ? "" : slot4Binding.Label();
+                rows.push_back({"", "grenade-row", slot4Label, 1, false, 3});
+            }
             grenades.push_back(&item);
         }
         auto rowHeight = [&](const InGameCtx::EquipmentView& item) {
@@ -3754,23 +3728,25 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
             const int alpha = static_cast<int>(255 * row.alpha);
             const float h = rowHeight(item);
             if (item.slot == 3) {
-                DrawImGuiText(imGuiUI, item.binding.c_str(), x + UI(10), y + UI(20), 119, 139, 154, alpha, 12);
-                const float cellW = (w - UI(44)) / std::max(4, static_cast<int>(grenades.size()));
+                const bool hasSlotKey = !item.binding.empty();
+                if (hasSlotKey) {
+                    DrawImGuiText(imGuiUI, FitHudText(imGuiUI, item.binding, UI(21), 12).c_str(),
+                                  x + UI(10), y + UI(20), 119, 139, 154, alpha, 12);
+                }
+                const float startX = hasSlotKey ? (x + UI(32)) : (x + UI(10));
+                const float rowSpan = hasSlotKey ? (w - UI(44)) : (w - UI(20));
+                const float cellW = rowSpan / std::max(4, static_cast<int>(grenades.size()));
                 for (size_t i = 0; i < grenades.size(); ++i) {
                     const auto& grenade = *grenades[i];
-                    const float left = x + UI(32) + cellW * i;
+                    const float left = startX + cellW * i;
                     if (grenade.selected) {
                         fg->AddRectFilled(ImVec2(left, y + UI(5)), ImVec2(left + cellW - UI(3), y + h - UI(5)),
                                           IM_COL32(102,134,153,55), UI(4));
                         fg->AddLine(ImVec2(left + UI(6), y + h - UI(5)),
                                     ImVec2(left + cellW - UI(9), y + h - UI(5)), IM_COL32(166,210,232,alpha), UI(2));
                     }
-                    weaponImage(grenade.icon, left + UI(5), y + UI(8), cellW - UI(13), UI(35),
+                    weaponImage(grenade.icon, left + UI(5), y + UI(10), cellW - UI(13), UI(36),
                                 static_cast<int>((grenade.selected ? 255 : 190) * row.alpha), true);
-                    if (!grenade.binding.empty()) {
-                        const auto key = FitHudText(imGuiUI, grenade.binding, cellW - UI(8), 10);
-                        DrawImGuiText(imGuiUI, key.c_str(), left + UI(5), y + UI(41), 220, 230, 238, alpha, 10);
-                    }
                 }
                 continue;
             }
@@ -3787,8 +3763,10 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
                           y + UI(9), item.selected ? 238 : 165, item.selected ? 243 : 176,
                           item.selected ? 248 : 187, alpha, 14);
             fg->PopClipRect();
-            DrawImGuiText(imGuiUI, FitHudText(imGuiUI, item.binding, UI(21), 12).c_str(), x + UI(10),
-                          y + UI(11), 119, 139, 154, alpha * 235 / 255, 12);
+            if (!item.binding.empty()) {
+                DrawImGuiText(imGuiUI, FitHudText(imGuiUI, item.binding, UI(21), 12).c_str(), x + UI(10),
+                              y + UI(11), 119, 139, 154, alpha * 235 / 255, 12);
+            }
             if (item.count > 1) {
                 const std::string count = "x" + std::to_string(item.count);
                 DrawImGuiText(imGuiUI, count.c_str(), x + w - UI(35), y + UI(25), 174, 194, 208, alpha, 12);
@@ -3991,6 +3969,365 @@ void GameUI::DrawDamageDirections(const std::array<Presentation::DamageDirection
         }
         edgeStart+=lengths[edge];
     }
+}
+
+void GameUI::DrawHalftimeOverlay(const HalftimeCtx& ctx) {
+    const HudScale hudScale;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 wp = vp->WorkPos;
+    const ImVec2 ws = vp->WorkSize;
+    if (ws.x <= 1.0f || ws.y <= 1.0f) return;
+
+    if (imGuiUI_) imGuiUI_->PrepareFrostedGlass();
+
+    ImGui::SetNextWindowPos(wp);
+    ImGui::SetNextWindowSize(ws);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    ImGui::Begin("##halftimeOverlay", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                 ImGuiWindowFlags_NoInputs);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float dur = std::max(0.1f, ctx.duration);
+    const float t = std::clamp(ctx.elapsed, 0.0f, dur);
+    const float cx = wp.x + ws.x * 0.5f;
+    const float cy = wp.y + ws.y * 0.5f;
+
+    auto smooth = [](float v) {
+        v = std::clamp(v, 0.0f, 1.0f);
+        return v * v * (3.0f - 2.0f * v);
+    };
+    auto easeOutCubic = [](float v) {
+        v = std::clamp(v, 0.0f, 1.0f);
+        const float inv = 1.0f - v;
+        return 1.0f - inv * inv * inv;
+    };
+    auto easeInCubic = [](float v) {
+        v = std::clamp(v, 0.0f, 1.0f);
+        return v * v * v;
+    };
+    auto easeInOutCubic = [](float v) {
+        v = std::clamp(v, 0.0f, 1.0f);
+        return (v < 0.5f) ? (4.0f * v * v * v) : (1.0f - std::pow(-2.0f * v + 2.0f, 3.0f) * 0.5f);
+    };
+
+    // 1. 全屏动态毛玻璃 + 压暗层 + CS2 风格冷暖氛围边光
+    const float bgIn  = smooth(t / 0.45f);
+    const float bgOut = 1.0f - smooth((t - 3.55f) / 0.80f);
+    const float bgAlpha = std::clamp(bgIn * bgOut, 0.0f, 1.0f);
+
+    if (bgAlpha > 0.005f) {
+        if (Palette::frostTexture) {
+            Palette::DrawGlassPanel(dl, wp, ImVec2(wp.x + ws.x, wp.y + ws.y),
+                                    IM_COL32(8, 12, 18, static_cast<int>(158.0f * bgAlpha)), 0.0f);
+        } else {
+            dl->AddRectFilled(wp, ImVec2(wp.x + ws.x, wp.y + ws.y),
+                              IM_COL32(8, 12, 18, static_cast<int>(188.0f * bgAlpha)));
+        }
+
+        const SDL_Color tCol  = GetTeamVisualStyle(Team::T).accent;
+        const SDL_Color ctCol = GetTeamVisualStyle(Team::CT).accent;
+        const int sideGlowA = static_cast<int>(38.0f * bgAlpha);
+        // 左侧暖橙微光（T 阵营侧）
+        dl->AddRectFilledMultiColor(
+            wp, ImVec2(cx, wp.y + ws.y),
+            IM_COL32(tCol.r, tCol.g, tCol.b, sideGlowA),
+            IM_COL32(tCol.r, tCol.g, tCol.b, 0),
+            IM_COL32(tCol.r, tCol.g, tCol.b, 0),
+            IM_COL32(tCol.r, tCol.g, tCol.b, sideGlowA));
+        // 右侧冷蓝微光（CT 阵营侧）
+        dl->AddRectFilledMultiColor(
+            ImVec2(cx, wp.y), ImVec2(wp.x + ws.x, wp.y + ws.y),
+            IM_COL32(ctCol.r, ctCol.g, ctCol.b, 0),
+            IM_COL32(ctCol.r, ctCol.g, ctCol.b, sideGlowA),
+            IM_COL32(ctCol.r, ctCol.g, ctCol.b, sideGlowA),
+            IM_COL32(ctCol.r, ctCol.g, ctCol.b, 0));
+
+        // 上下电影暗角，突出中央横幅视觉焦点
+        const int vigA = static_cast<int>(115.0f * bgAlpha);
+        dl->AddRectFilledMultiColor(
+            wp, ImVec2(wp.x + ws.x, wp.y + ws.y * 0.24f),
+            IM_COL32(3, 5, 8, vigA), IM_COL32(3, 5, 8, vigA),
+            IM_COL32(3, 5, 8, 0),    IM_COL32(3, 5, 8, 0));
+        dl->AddRectFilledMultiColor(
+            ImVec2(wp.x, wp.y + ws.y * 0.76f), ImVec2(wp.x + ws.x, wp.y + ws.y),
+            IM_COL32(3, 5, 8, 0),    IM_COL32(3, 5, 8, 0),
+            IM_COL32(3, 5, 8, vigA), IM_COL32(3, 5, 8, vigA));
+    }
+
+    // 2. 极简居中标题（「中场休息」 → 「交换阵营」）+ 展开细线
+    const float uiOut = 1.0f - easeInCubic((t - 3.95f) / 0.55f);
+    const float title1Alpha = smooth((t - 0.05f) / 0.40f) * (1.0f - smooth((t - 1.38f) / 0.22f));
+    const float title2Alpha = smooth((t - 1.52f) / 0.28f) * uiOut;
+    const float titleBaseY = cy - UI(136.0f);
+
+    if (title1Alpha > 0.01f) {
+        const float lift = (1.0f - easeOutCubic((t - 0.05f) / 0.42f)) * UI(14.0f);
+        DrawImGuiTextCentered(imGuiUI_, "中场休息", titleBaseY + lift,
+                              236, 241, 248, static_cast<Uint8>(255.0f * title1Alpha), 34);
+    }
+    if (title2Alpha > 0.01f) {
+        const float lift = (1.0f - easeOutCubic((t - 1.52f) / 0.30f)) * UI(10.0f);
+        DrawImGuiTextCentered(imGuiUI_, "交换阵营", titleBaseY + lift,
+                              248, 224, 162, static_cast<Uint8>(255.0f * title2Alpha), 34);
+    }
+
+    const float lineExpand = easeOutCubic((t - 0.14f) / 0.45f) * uiOut;
+    if (lineExpand > 0.01f) {
+        const float halfW = UI(118.0f) * lineExpand;
+        const float ly = titleBaseY + UI(48.0f);
+        dl->AddRectFilled(ImVec2(cx - halfW, ly), ImVec2(cx + halfW, ly + std::max(1.5f, UI(2.0f))),
+                          IM_COL32(232, 192, 110, static_cast<int>(210.0f * lineExpand)));
+    }
+
+    // 3. 14° 斜切双色阵营横幅（左右两支队伍实体随分数交叉换位并翻转阵营）
+    const float cardW = UI(344.0f);
+    const float cardH = UI(106.0f);
+    const float skew  = UI(26.0f); // ~13.8° CS2 经典斜切角
+    const float baseOffset = UI(218.0f);
+
+    const float slideIn  = easeOutCubic((t - 0.46f) / 0.58f);
+    const float slideOut = easeInCubic((t - 3.92f) / 0.62f);
+    const float swapRaw  = std::clamp((t - 1.55f) / 0.70f, 0.0f, 1.0f);
+    const float swapEase = easeInOutCubic(swapRaw);
+    const float lockRaw  = std::clamp((t - 2.25f) / 0.62f, 0.0f, 1.0f); // 落锁香槟金扫光
+    const float cardAlpha = std::clamp(smooth((t - 0.42f) / 0.25f) * (1.0f - slideOut), 0.0f, 1.0f);
+
+    struct SquadCard {
+        Team  beforeTeam;
+        Team  afterTeam;
+        int   score;
+        bool  isPlayer;
+        float startSide; // -1 左, +1 右
+        float endSide;   // +1 右, -1 左
+    };
+    // 队伍 A：上半场 T → 下半场 CT（分数保持 beforeScoreT == afterScoreCT）
+    // 队伍 B：上半场 CT → 下半场 T（分数保持 beforeScoreCT == afterScoreT）
+    const SquadCard squads[2] = {
+        { Team::T,  Team::CT, ctx.beforeScoreT,  ctx.beforePlayerTeam == Team::T,  -1.0f, +1.0f },
+        { Team::CT, Team::T,  ctx.beforeScoreCT, ctx.beforePlayerTeam == Team::CT, +1.0f, -1.0f },
+    };
+
+    auto drawSkewCard = [&](const SquadCard& sq) {
+        if (cardAlpha <= 0.01f) return;
+
+        // 水平轨迹：进场 → 定格 → 交叉换位 → 退场
+        const float startX = cx + sq.startSide * (baseOffset + (1.0f - slideIn) * UI(440.0f));
+        const float endX   = cx + sq.endSide   * (baseOffset + slideOut * UI(480.0f));
+        const float cardCx = startX + (endX - startX) * swapEase;
+
+        // 交叉时错层弧线：玩家队走前景上弧，对手走后景下弧，清晰错开不遮挡
+        const float arcSin = std::sin(swapRaw * 3.14159265f);
+        const float arcY   = arcSin * UI(34.0f) * (sq.isPlayer ? -1.0f : 1.0f);
+        const float scale  = 1.0f + arcSin * (sq.isPlayer ? 0.045f : -0.055f);
+        const float dim    = sq.isPlayer ? 1.0f : (1.0f - 0.18f * arcSin);
+
+        const float w  = cardW * scale;
+        const float h  = cardH * scale;
+        const float sk = skew * scale;
+        const float x0 = cardCx - w * 0.5f;
+        const float y0 = cy + arcY - h * 0.5f;
+        const float x1 = x0 + w;
+        const float y1 = y0 + h;
+
+        // 过交叉中点（swapRaw >= 0.5）翻转为新阵营色与徽标
+        const bool swapped = (swapRaw >= 0.5f);
+        const Team activeTeam = swapped ? sq.afterTeam : sq.beforeTeam;
+        const bool onRightSide = (swapped ? (sq.endSide > 0.0f) : (sq.startSide > 0.0f));
+        const TeamVisualStyle st = GetTeamVisualStyle(activeTeam);
+
+        // 翻面瞬间（0.42..0.58）的一抹柔和白金闪光
+        const float flipFlash = std::max(0.0f, 1.0f - std::abs(swapRaw - 0.5f) / 0.10f);
+        const float a = cardAlpha * dim;
+
+        // 14° 斜切平行四边形四顶点（上边向右偏 sk/2，下边向左偏 sk/2）
+        const ImVec2 poly[4] = {
+            ImVec2(x0 + sk * 0.5f, y0),
+            ImVec2(x1 + sk * 0.5f, y0),
+            ImVec2(x1 - sk * 0.5f, y1),
+            ImVec2(x0 - sk * 0.5f, y1)
+        };
+
+        // 底部投影
+        const ImVec2 shadow[4] = {
+            ImVec2(poly[0].x + UI(4.0f), poly[0].y + UI(7.0f)),
+            ImVec2(poly[1].x + UI(4.0f), poly[1].y + UI(7.0f)),
+            ImVec2(poly[2].x + UI(4.0f), poly[2].y + UI(7.0f)),
+            ImVec2(poly[3].x + UI(4.0f), poly[3].y + UI(7.0f))
+        };
+        dl->AddConvexPolyFilled(shadow, 4, IM_COL32(0, 0, 0, static_cast<int>(110.0f * a)));
+
+        // 深暗底板 + 阵营色侧向柔和着色
+        const int bgR = static_cast<int>(18 + st.accent.r * 0.09f + 40.0f * flipFlash);
+        const int bgG = static_cast<int>(23 + st.accent.g * 0.09f + 36.0f * flipFlash);
+        const int bgB = static_cast<int>(30 + st.accent.b * 0.09f + 24.0f * flipFlash);
+        dl->AddConvexPolyFilled(poly, 4, IM_COL32(std::min(255, bgR), std::min(255, bgG), std::min(255, bgB),
+                                                  static_cast<int>(236.0f * a)));
+
+        // 外侧 6px 阵营主色斜边条
+        const float barW = UI(6.0f) * scale;
+        ImVec2 bar[4];
+        if (!onRightSide) {
+            bar[0] = poly[0];
+            bar[1] = ImVec2(poly[0].x + barW, poly[0].y);
+            bar[2] = ImVec2(poly[3].x + barW, poly[3].y);
+            bar[3] = poly[3];
+        } else {
+            bar[0] = ImVec2(poly[1].x - barW, poly[1].y);
+            bar[1] = poly[1];
+            bar[2] = poly[2];
+            bar[3] = ImVec2(poly[2].x - barW, poly[2].y);
+        }
+        dl->AddConvexPolyFilled(bar, 4, IM_COL32(st.accent.r, st.accent.g, st.accent.b,
+                                                 static_cast<int>(248.0f * a)));
+
+        // 落锁 14° 香槟金斜向扫光（2.25s ~ 2.87s）
+        if (lockRaw > 0.0f && lockRaw < 1.0f) {
+            const float sweepX = (x0 - UI(60.0f)) + (w + UI(120.0f)) * easeOutCubic(lockRaw);
+            const float bandW = UI(46.0f) * scale;
+            const float lx0 = std::clamp(sweepX - bandW * 0.5f, x0, x1);
+            const float lx1 = std::clamp(sweepX + bandW * 0.5f, x0, x1);
+            if (lx1 > lx0 + 1.0f) {
+                const float sheenA = std::sin(lockRaw * 3.14159265f) * (sq.isPlayer ? 82.0f : 42.0f) * a;
+                const ImVec2 sheen[4] = {
+                    ImVec2(lx0 + sk * 0.5f, y0),
+                    ImVec2(lx1 + sk * 0.5f, y0),
+                    ImVec2(lx1 - sk * 0.5f, y1),
+                    ImVec2(lx0 - sk * 0.5f, y1)
+                };
+                dl->AddConvexPolyFilled(sheen, 4, IM_COL32(252, 224, 152, static_cast<int>(sheenA)));
+            }
+        }
+
+        // 边框：玩家新阵营落锁后香槟金高亮脉冲，其余精致淡金属描边
+        const float playerPulse = (sq.isPlayer && swapped && lockRaw > 0.0f)
+            ? std::sin(std::min(1.0f, lockRaw) * 3.14159265f) : 0.0f;
+        const bool highlightPlayer = sq.isPlayer && swapped;
+        const ImU32 borderCol = highlightPlayer
+            ? IM_COL32(240, 200, 114, static_cast<int>((200.0f + 55.0f * playerPulse) * a))
+            : IM_COL32(st.accent.r, st.accent.g, st.accent.b, static_cast<int>(115.0f * a));
+        dl->AddPolyline(poly, 4, borderCol, ImDrawFlags_Closed,
+                        highlightPlayer ? UI(2.2f) : UI(1.2f));
+
+        // 顶部细高光条（玩家侧亮金，对手侧微白）
+        dl->AddLine(ImVec2(poly[0].x + UI(8.0f), poly[0].y + UI(1.0f)),
+                    ImVec2(poly[1].x - UI(8.0f), poly[1].y + UI(1.0f)),
+                    sq.isPlayer
+                        ? IM_COL32(246, 208, 124, static_cast<int>((swapped ? 240.0f : 135.0f) * a))
+                        : IM_COL32(230, 238, 246, static_cast<int>(45.0f * a)),
+                    sq.isPlayer && swapped ? UI(2.5f) : UI(1.2f));
+
+        // 阵营几何徽标（T=暖橙菱形，CT=冷蓝圆环+实心）
+        const float badgeR = UI(14.0f) * scale;
+        const float badgeX = !onRightSide ? (x0 + UI(42.0f) * scale) : (x1 - UI(42.0f) * scale);
+        const float badgeY = y0 + h * 0.5f;
+        const ImU32 badgeFill = IM_COL32(st.accent.r, st.accent.g, st.accent.b, static_cast<int>(240.0f * a));
+        const ImU32 badgeRing = IM_COL32(st.accent.r, st.accent.g, st.accent.b, static_cast<int>(90.0f * a));
+        if (st.badge == TeamVisualStyle::BadgeShape::Diamond) {
+            const ImVec2 outerD[4] = {
+                ImVec2(badgeX, badgeY - badgeR * 1.25f), ImVec2(badgeX + badgeR * 1.25f, badgeY),
+                ImVec2(badgeX, badgeY + badgeR * 1.25f), ImVec2(badgeX - badgeR * 1.25f, badgeY)
+            };
+            const ImVec2 innerD[4] = {
+                ImVec2(badgeX, badgeY - badgeR * 0.78f), ImVec2(badgeX + badgeR * 0.78f, badgeY),
+                ImVec2(badgeX, badgeY + badgeR * 0.78f), ImVec2(badgeX - badgeR * 0.78f, badgeY)
+            };
+            dl->AddPolyline(outerD, 4, badgeRing, ImDrawFlags_Closed, UI(1.5f));
+            dl->AddConvexPolyFilled(innerD, 4, badgeFill);
+        } else {
+            dl->AddCircle(ImVec2(badgeX, badgeY), badgeR * 1.15f, badgeRing, 24, UI(1.5f));
+            dl->AddCircleFilled(ImVec2(badgeX, badgeY), badgeR * 0.72f, badgeFill, 24);
+        }
+
+        // 阵营名称 + 极简「你的阵营」微标（仅落锁后的玩家新阵营显示）
+        const char* teamLabel = (activeTeam == Team::T) ? "恐怖分子" : "反恐精英";
+        ImFont* nameFont = imGuiUI_ ? imGuiUI_->GetFont(23) : ImGui::GetFont();
+        if (!nameFont) nameFont = ImGui::GetFont();
+        const float nameSz = UI(23.0f) * scale;
+        const ImVec2 nSize = nameFont->CalcTextSizeA(nameSz, FLT_MAX, 0.0f, teamLabel);
+
+        const bool showNewTag = sq.isPlayer && swapped;
+        const float nameY = showNewTag ? (badgeY - nSize.y * 0.85f) : (badgeY - nSize.y * 0.5f);
+        const float nameX = !onRightSide
+            ? (badgeX + badgeR + UI(16.0f) * scale)
+            : (badgeX - badgeR - UI(16.0f) * scale - nSize.x);
+        dl->AddText(nameFont, nameSz, ImVec2(nameX, nameY),
+                    IM_COL32(238, 243, 250, static_cast<int>(255.0f * a)), teamLabel);
+
+        if (showNewTag) {
+            const float tagAlpha = smooth((t - 2.15f) / 0.25f) * a;
+            if (tagAlpha > 0.01f) {
+                ImFont* tagFont = imGuiUI_ ? imGuiUI_->GetFont(17) : ImGui::GetFont();
+                if (!tagFont) tagFont = ImGui::GetFont();
+                const float tagSz = UI(16.0f) * scale;
+                const char* tagText = "你的阵营";
+                const ImVec2 tSize = tagFont->CalcTextSizeA(tagSz, FLT_MAX, 0.0f, tagText);
+                const float tagX = !onRightSide ? nameX : (nameX + nSize.x - tSize.x);
+                dl->AddText(tagFont, tagSz, ImVec2(tagX, nameY + nSize.y + UI(4.0f) * scale),
+                            IM_COL32(244, 206, 122, static_cast<int>(248.0f * tagAlpha)), tagText);
+            }
+        }
+
+        // 大号比分（靠中心轴一侧，与顶部比分条排布一致）
+        char scoreBuf[16];
+        std::snprintf(scoreBuf, sizeof(scoreBuf), "%d", sq.score);
+        ImFont* scoreFont = imGuiUI_ ? imGuiUI_->GetFont(34) : ImGui::GetFont();
+        if (!scoreFont) scoreFont = ImGui::GetFont();
+        const float scoreSz = UI(40.0f) * scale;
+        const ImVec2 sSize = scoreFont->CalcTextSizeA(scoreSz, FLT_MAX, 0.0f, scoreBuf);
+        const float scoreX = !onRightSide
+            ? (x1 - UI(34.0f) * scale - sSize.x)
+            : (x0 + UI(34.0f) * scale);
+        const float scoreY = badgeY - sSize.y * 0.5f;
+        dl->AddText(scoreFont, scoreSz, ImVec2(scoreX, scoreY),
+                    IM_COL32(st.accent.r, st.accent.g, st.accent.b, static_cast<int>(255.0f * a)), scoreBuf);
+    };
+
+    // 后景对手先画，前景玩家队后画，交叉时自然叠压
+    const int backIdx  = squads[0].isPlayer ? 1 : 0;
+    const int frontIdx = 1 - backIdx;
+    drawSkewCard(squads[backIdx]);
+    drawSkewCard(squads[frontIdx]);
+
+    // 4. 中心矢量旋转双向交换图标（卡片掠过正中时自动柔和避让，落锁后再度凸显）
+    const float crossDip = 1.0f - 0.85f * std::sin(swapRaw * 3.14159265f);
+    const float iconAlpha = cardAlpha * crossDip;
+    if (iconAlpha > 0.01f) {
+        const float angle = swapEase * 3.14159265f;
+        const float cs = std::cos(angle);
+        const float sn = std::sin(angle);
+        auto rotPt = [&](float lx, float ly) {
+            return ImVec2(cx + lx * cs - ly * sn, cy + lx * sn + ly * cs);
+        };
+
+        const float ringR = UI(24.0f);
+        const float flash = (lockRaw > 0.0f && lockRaw < 1.0f) ? std::sin(lockRaw * 3.14159265f) : 0.0f;
+        dl->AddCircleFilled(ImVec2(cx, cy), ringR, IM_COL32(14, 19, 26, static_cast<int>(225.0f * iconAlpha)), 32);
+        dl->AddCircle(ImVec2(cx, cy), ringR,
+                      IM_COL32(236, 196, 112, static_cast<int>((130.0f + 125.0f * flash) * iconAlpha)),
+                      32, UI(1.6f));
+
+        const ImU32 arrowCol = IM_COL32(244, 214, 146, static_cast<int>(245.0f * iconAlpha));
+        const float thick = std::max(1.6f, UI(2.0f));
+        const float aLen = UI(10.5f);
+        const float aOff = UI(4.6f);
+        const float head = UI(4.2f);
+        // 上箭头（向右）
+        dl->AddLine(rotPt(-aLen, -aOff), rotPt(aLen, -aOff), arrowCol, thick);
+        dl->AddLine(rotPt(aLen - head, -aOff - head * 0.85f), rotPt(aLen, -aOff), arrowCol, thick);
+        dl->AddLine(rotPt(aLen - head, -aOff + head * 0.85f), rotPt(aLen, -aOff), arrowCol, thick);
+        // 下箭头（向左）
+        dl->AddLine(rotPt(aLen, aOff), rotPt(-aLen, aOff), arrowCol, thick);
+        dl->AddLine(rotPt(-aLen + head, aOff - head * 0.85f), rotPt(-aLen, aOff), arrowCol, thick);
+        dl->AddLine(rotPt(-aLen + head, aOff + head * 0.85f), rotPt(-aLen, aOff), arrowCol, thick);
+    }
+
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
 }
 
 void GameUI::DrawCombatHints(const KeyBindings &bindings) {
@@ -4435,10 +4772,13 @@ void DrawTacticalCard(ImGuiUI* ui, ImDrawList* dl, const ImVec2& p0, const ImVec
     dl->AddLine(ImVec2(p0.x + r, p0.y + UI(1.0f)), ImVec2(p1.x - r, p0.y + UI(1.0f)),
                 IM_COL32(210, 224, 240, hovered ? 65 : 32), UI(1.0f));
     if (title && title[0]) {
-        dl->AddRectFilled(ImVec2(p0.x + UI(22.0f), p0.y + UI(18.0f)),
-                          ImVec2(p0.x + UI(26.0f), p0.y + UI(40.0f)), accent, UI(2.0f));
-        DrawImGuiText(ui, title, p0.x + UI(34.0f), p0.y + UI(13.0f), 238, 244, 250, 255, 19);
-        if (tag && tag[0]) {
+        const bool hasTag = tag && tag[0];
+        const float barY = p0.y + UI(hasTag ? 18.0f : 20.0f);
+        const float titleY = p0.y + UI(hasTag ? 13.0f : 18.0f);
+        dl->AddRectFilled(ImVec2(p0.x + UI(22.0f), barY),
+                          ImVec2(p0.x + UI(26.0f), barY + UI(22.0f)), accent, UI(2.0f));
+        DrawImGuiText(ui, title, p0.x + UI(34.0f), titleY, 238, 244, 250, 255, 19);
+        if (hasTag) {
             DrawImGuiText(ui, tag, p0.x + UI(34.0f), p0.y + UI(37.0f), 116, 138, 160, 225, 12);
         }
     }
@@ -4544,30 +4884,25 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
     }
 
     DrawSubPageBackdrop(dl, wp, ws, ctx);
-    DrawPageHeader(imGuiUI_, dl, wp, ws,
-                   "OFFLINE / TRAINING & BOTS", "离线训练 / 人机对战",
-                   "爆破模式 · 团队歼灭 · 死斗模式 · 跑图模式", "ESC  返回主菜单");
+    DrawPageHeader(imGuiUI_, dl, wp, ws, nullptr, "离线训练 / 人机对战", nullptr, nullptr);
 
     PushTacticalControlTheme();
 
     const float marginX = std::max(UI(44.0f), (ws.x - UI(1240.0f)) * 0.5f);
     const float contentW = ws.x - marginX * 2.0f;
-    const float bodyTop = wp.y + UI(148.0f);
+    const float bodyTop = wp.y + UI(120.0f);
     const float footerH = UI(88.0f);
-    const float availH = std::max(UI(340.0f), ws.y - UI(148.0f) - footerH);
+    const float availH = std::max(UI(320.0f), ws.y - UI(120.0f) - footerH);
 
     const float gap = UI(16.0f);
     const float cardW = (contentW - gap * 3.0f) / 4.0f;
-    const float cardH = std::min(UI(455.0f), availH - UI(16.0f));
-    const float cardY = bodyTop + std::max(0.0f, (availH - cardH) * 0.35f);
+    const float cardH = std::min(UI(360.0f), availH - UI(16.0f));
+    const float cardY = bodyTop + std::max(0.0f, (availH - cardH) * 0.38f);
 
     struct OfflineModeCard {
         const char* title;
-        const char* tag;
         const char* badge;
-        const char* desc1;
-        const char* desc2;
-        const char* desc3;
+        const char* desc;
         const char* btnLabel;
         ImU32 accent;
         Controls::Finish finish;
@@ -4578,11 +4913,8 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
     const OfflineModeCard cards[4] = {
         {
             "爆破模式",
-            "DEFUSAL / BOMB",
             "5v5 攻防 · 13 回合制",
-            "• A/B 包点下包与拆包博弈",
-            "• 完整经济购买与配装体系",
-            "• 自由选择多张经典战场图",
+            "包点攻防与完整经济配装",
             "开始爆破模式",
             IM_COL32(236, 174, 76, 255),
             Controls::Finish::Steel,
@@ -4593,11 +4925,8 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
         },
         {
             "团队歼灭",
-            "TEAM ELIMINATION",
             "5v5 交火 · 歼灭制胜",
-            "• 无炸弹包点，专注正面火力",
-            "• 歼灭全部敌方赢下当前局",
-            "• 紧凑节奏演练配合与残局",
+            "无包点，专注团队正面交火",
             "开始团队歼灭",
             IM_COL32(108, 188, 245, 255),
             Controls::Finish::Steel,
@@ -4608,11 +4937,8 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
         },
         {
             "死斗模式",
-            "DEATHMATCH",
             "个人混战 · 无限重生",
-            "• 阵亡即刻复活高频遇敌",
-            "• 自由切换主副武器随选随打",
-            "• 专注定位、压枪与急停对抗",
+            "即刻复活，专注枪法对抗",
             "开始死斗模式",
             IM_COL32(90, 218, 130, 255),
             Controls::Finish::Steel,
@@ -4623,11 +4949,8 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
         },
         {
             "跑图模式",
-            "PRACTICE / FREE ROAM",
             "30 分钟 · 全图无限购",
-            "• 全图任意位置可买全装备",
-            "• 金钱始终叠满 $16000 无限用",
-            "• 无 BOT 干扰，30 分钟自由练图",
+            "无 BOT 干扰，自由跑图与投掷练习",
             "开始跑图模式",
             IM_COL32(190, 146, 245, 255),
             Controls::Finish::Steel,
@@ -4651,7 +4974,7 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
 
         // 顶部实景预览图
         const float pad = UI(14.0f);
-        const float imgH = std::min(UI(158.0f), cardH * 0.37f);
+        const float imgH = std::min(UI(168.0f), cardH * 0.46f);
         void* tex = (c.previewIdx >= 0 && c.previewIdx < 3 && ctx.menuScenePreviews[c.previewIdx])
                   ? ctx.menuScenePreviews[c.previewIdx]
                   : ctx.menuScenePreviews[0];
@@ -4662,24 +4985,12 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
                           ImVec2(p1.x - pad, p0.y + pad + imgH),
                           imGuiUI_, mapLabel, c.badge, c.accent, false);
 
-        // 标题与副标
-        const float titleY = p0.y + pad + imgH + UI(16.0f);
+        // 标题与精简说明
+        const float titleY = p0.y + pad + imgH + UI(18.0f);
         dl->AddRectFilled(ImVec2(p0.x + pad, titleY + UI(3.0f)),
                           ImVec2(p0.x + pad + UI(4.0f), titleY + UI(24.0f)), c.accent, UI(2.0f));
-        DrawImGuiText(imGuiUI_, c.title, p0.x + pad + UI(13.0f), titleY - UI(2.0f), 240, 246, 252, 255, 19);
-        DrawImGuiText(imGuiUI_, c.tag, p0.x + pad + UI(13.0f), titleY + UI(23.0f), 118, 140, 162, 230, 11);
-
-        // 分割线
-        const float sepY = titleY + UI(45.0f);
-        dl->AddLine(ImVec2(p0.x + pad, sepY), ImVec2(p1.x - pad, sepY),
-                    IM_COL32(62, 74, 88, 140), UI(1.0f));
-
-        // 三条玩法要点
-        const float descY = sepY + UI(14.0f);
-        const float lineStep = UI(25.0f);
-        DrawImGuiText(imGuiUI_, c.desc1, p0.x + pad, descY, 188, 202, 218, 245, 13);
-        DrawImGuiText(imGuiUI_, c.desc2, p0.x + pad, descY + lineStep, 188, 202, 218, 245, 13);
-        DrawImGuiText(imGuiUI_, c.desc3, p0.x + pad, descY + lineStep * 2.0f, 162, 178, 196, 235, 13);
+        DrawImGuiText(imGuiUI_, c.title, p0.x + pad + UI(13.0f), titleY - UI(2.0f), 240, 246, 252, 255, 20);
+        DrawImGuiText(imGuiUI_, c.desc, p0.x + pad + UI(13.0f), titleY + UI(30.0f), 156, 174, 194, 240, 14);
 
         // 底部全宽启动按钮
         const float btnH = UI(42.0f);
@@ -4800,12 +5111,7 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
         // 状态 B：准备大厅（已创建或已加入房间）
         // ====================================================================
         const std::string roomTitle = ctx.lobbyRoomName.empty() ? "5v5 爆破竞技房" : ctx.lobbyRoomName;
-        char subBuf[160];
-        std::snprintf(subBuf, sizeof(subBuf), "战场地图：%s  ·  当前身份：%s  ·  支持房主在阵营栏自由增减双方 BOT",
-                      mapDisplayName(ctx.lobbyMapId), ctx.netIsHost ? "房主" : "成员");
-        DrawPageHeader(imGuiUI_, dl, wp, ws,
-                       "MATCH LOBBY / READY ROOM", roomTitle.c_str(),
-                       subBuf, "ESC  返回联机爆破");
+        DrawPageHeader(imGuiUI_, dl, wp, ws, nullptr, roomTitle.c_str(), nullptr, nullptr);
 
         // 统计大厅人数与准备数
         int ctCount = 0, tCount = 0, ctHumans = 0, tHumans = 0, humanCount = 0, readyCount = 0;
@@ -4833,7 +5139,7 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
         const int curDiff   = std::clamp(ctx.lobbyBotDifficulty, 0, 3);
 
         // 顶部房间规则卡片
-        const float cfgTop = wp.y + UI(136.0f);
+        const float cfgTop = wp.y + UI(108.0f);
         const float cfgH = UI(92.0f);
         DrawTacticalCard(imGuiUI_, dl,
                          ImVec2(wp.x + marginX, cfgTop),
@@ -5055,17 +5361,17 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
                 ImGui::PopID();
             }
             if (rowIdx == 0) {
-                DrawImGuiText(imGuiUI_, "当前阵营暂无成员（点击右上角「+」添加 BOT 或切换阵营加入）",
+                DrawImGuiText(imGuiUI_, "暂无成员",
                               ImGui::GetCursorScreenPos().x + UI(8.0f),
                               ImGui::GetCursorScreenPos().y + UI(18.0f),
-                              118, 138, 160, 210, 13);
+                              118, 138, 160, 210, 14);
             }
             ImGui::EndChild();
         };
 
-        drawTeamPanel(wp.x + marginX, "##lobbyCT", "CT 反恐精英", "COUNTER-TERRORISTS",
+        drawTeamPanel(wp.x + marginX, "##lobbyCT", "CT 反恐精英", nullptr,
                       2, ctCount, ctHumans, curCtBots, IM_COL32(108, 188, 245, 255));
-        drawTeamPanel(wp.x + marginX + colW + colGap, "##lobbyT", "T 恐怖分子", "TERRORISTS",
+        drawTeamPanel(wp.x + marginX + colW + colGap, "##lobbyT", "T 恐怖分子", nullptr,
                       1, tCount, tHumans, curTBots, IM_COL32(236, 174, 76, 255));
 
         // 底部操作栏
@@ -5124,12 +5430,10 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
         // ====================================================================
         // 状态 A：未入房（房间列表 / 创建房间 / 快速直连）
         // ====================================================================
-        DrawPageHeader(imGuiUI_, dl, wp, ws,
-                       "MULTIPLAYER / ONLINE DEFUSAL", "联机爆破",
-                       "局域网自动发现 · 创建竞技房间 · 公网 / Tailscale 直连", "ESC  返回主菜单");
+        DrawPageHeader(imGuiUI_, dl, wp, ws, nullptr, "联机爆破", nullptr, nullptr);
 
         // 顶部大页签导航栏（对齐 LOADOUT 风格）
-        const float navY = wp.y + UI(134.0f);
+        const float navY = wp.y + UI(108.0f);
         const float tabW = UI(188.0f);
         const float tabH = UI(40.0f);
         const float tabGap = UI(12.0f);
@@ -5305,23 +5609,16 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
             }
 
             if (shownCount == 0) {
-                const float cy = ImGui::GetCursorScreenPos().y + std::max(UI(28.0f), (listH - UI(160.0f)) * 0.35f);
+                const float cy = ImGui::GetCursorScreenPos().y + std::max(UI(28.0f), (listH - UI(120.0f)) * 0.38f);
                 const float cx = wp.x + marginX + contentW * 0.5f;
                 const char* emptyTitle = "暂未发现局域网房间";
-                const char* emptySub = "同一局域网下的房主会自动出现在此；跨网联机请切换「快速直连」输入公网或 Tailscale IP";
-                ImFont* f18 = imGuiUI_ ? imGuiUI_->GetFont(18) : nullptr;
+                ImFont* f18 = imGuiUI_ ? imGuiUI_->GetFont(19) : nullptr;
                 if (f18) ImGui::PushFont(f18);
                 const float tw = ImGui::CalcTextSize(emptyTitle).x;
                 rdl->AddText(ImVec2(cx - tw * 0.5f, cy), IM_COL32(204, 216, 230, 235), emptyTitle);
                 if (f18) ImGui::PopFont();
 
-                ImFont* f13 = imGuiUI_ ? imGuiUI_->GetFont(13) : nullptr;
-                if (f13) ImGui::PushFont(f13);
-                const float sw = ImGui::CalcTextSize(emptySub).x;
-                rdl->AddText(ImVec2(cx - sw * 0.5f, cy + UI(30.0f)), IM_COL32(126, 146, 168, 220), emptySub);
-                if (f13) ImGui::PopFont();
-
-                ImGui::SetCursorScreenPos(ImVec2(cx - UI(92.0f), cy + UI(64.0f)));
+                ImGui::SetCursorScreenPos(ImVec2(cx - UI(92.0f), cy + UI(42.0f)));
                 if (Controls::Button(imGuiUI_, "去创建房间", ImVec2(UI(184.0f), UI(38.0f)), Controls::Finish::Steel)) {
                     doClick([&] { netTab = 1; });
                 }
@@ -5336,7 +5633,7 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
             const ImVec2 lp0(wp.x + marginX, bodyTop);
             const ImVec2 lp1(lp0.x + colW, bodyTop + cardH);
             DrawTacticalCard(imGuiUI_, dl, lp0, lp1, IM_COL32(236, 174, 76, 255),
-                             "基础房间设置", "ROOM CONFIGURATION", false);
+                             "基础房间设置", nullptr, false);
 
             const float lblX = lp0.x + UI(26.0f);
             const float fldX = lp0.x + UI(132.0f);
@@ -5408,17 +5705,17 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
                 });
             }
 
-            // 右卡：游戏内俯视战术地图预览与简报
+            // 右卡：游戏内俯视战术地图预览
             const ImVec2 rp0(wp.x + marginX + colW + colGap, bodyTop);
             const ImVec2 rp1(rp0.x + colW, bodyTop + cardH);
             DrawTacticalCard(imGuiUI_, dl, rp0, rp1, IM_COL32(108, 188, 245, 255),
-                             "战场地图预览", "IN-GAME TACTICAL MAP", false);
+                             "战场地图预览", nullptr, false);
 
             const float pad = UI(22.0f);
             const float previewW = colW - pad * 2.0f;
-            const float previewH = std::max(UI(165.0f), cardH - UI(198.0f));
+            const float previewH = std::max(UI(185.0f), cardH - UI(132.0f));
             const float previewX = rp0.x + pad;
-            const float previewY = rp0.y + UI(72.0f);
+            const float previewY = rp0.y + UI(66.0f);
 
             void* pTex = (netMapIdx >= 0 && netMapIdx < 8 && ctx.inGameMapPreviews[netMapIdx])
                        ? ctx.inGameMapPreviews[netMapIdx]
@@ -5426,17 +5723,10 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
             DrawMapPreviewBox(dl, pTex,
                               ImVec2(previewX, previewY),
                               ImVec2(previewX + previewW, previewY + previewH),
-                              imGuiUI_, kMapCatalog[netMapIdx].name, "游戏内地图", IM_COL32(236, 174, 76, 220), true);
+                              imGuiUI_, kMapCatalog[netMapIdx].name, nullptr, IM_COL32(236, 174, 76, 220), true);
 
-            const float infoY = previewY + previewH + UI(18.0f);
-            DrawImGuiText(imGuiUI_, kMapCatalog[netMapIdx].tagline, rp0.x + pad, infoY, 212, 224, 236, 245, 15);
-            dl->AddLine(ImVec2(rp0.x + pad, infoY + UI(32.0f)),
-                        ImVec2(rp1.x - pad, infoY + UI(32.0f)),
-                        IM_COL32(62, 74, 88, 145), UI(1.0f));
-            DrawImGuiText(imGuiUI_, "• 进入准备大厅后，房主可在 CT / T 阵营栏独立增减双方 BOT（支持不平衡阵容）",
-                          rp0.x + pad, infoY + UI(44.0f), 146, 166, 188, 235, 13);
-            DrawImGuiText(imGuiUI_, "• 大厅内可实时切换地图、调整 BOT 难度及管理成员，全员就绪即可开战",
-                          rp0.x + pad, infoY + UI(68.0f), 146, 166, 188, 235, 13);
+            const float infoY = previewY + previewH + UI(16.0f);
+            DrawImGuiText(imGuiUI_, kMapCatalog[netMapIdx].tagline, rp0.x + pad, infoY, 212, 224, 236, 245, 16);
         } else {
             // ---------------- 页签 2：快速直连（双栏布局） ----------------
             const float colGap = UI(20.0f);
@@ -5446,7 +5736,7 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
             const ImVec2 lp0(wp.x + marginX, bodyTop);
             const ImVec2 lp1(lp0.x + colW, bodyTop + cardH);
             DrawTacticalCard(imGuiUI_, dl, lp0, lp1, IM_COL32(236, 174, 76, 255),
-                             "直连目标房间", "DIRECT IP / TAILSCALE", false);
+                             "直连目标房间", nullptr, false);
 
             const float lblX = lp0.x + UI(26.0f);
             const float fldX = lp0.x + UI(132.0f);
@@ -5509,37 +5799,29 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
                 });
             }
 
-            // 右卡：联机指引与特性卡片
+            // 右卡：精简联机说明
             const ImVec2 rp0(wp.x + marginX + colW + colGap, bodyTop);
             const ImVec2 rp1(rp0.x + colW, bodyTop + cardH);
             DrawTacticalCard(imGuiUI_, dl, rp0, rp1, IM_COL32(90, 218, 130, 255),
-                             "联机指南与特性", "CONNECTION GUIDE", false);
+                             "联机说明", nullptr, false);
 
             float gy = rp0.y + UI(76.0f);
             const float gx = rp0.x + UI(26.0f);
-            auto drawGuideItem = [&](const char* heading, const char* body1, const char* body2, ImU32 dotCol) {
+            auto drawGuideItem = [&](const char* heading, const char* body, ImU32 dotCol) {
                 dl->AddCircleFilled(ImVec2(gx + UI(5.0f), gy + UI(9.0f)), UI(4.0f), dotCol, 12);
-                DrawImGuiText(imGuiUI_, heading, gx + UI(18.0f), gy, 232, 240, 248, 255, 16);
-                DrawImGuiText(imGuiUI_, body1, gx + UI(18.0f), gy + UI(24.0f), 156, 174, 194, 240, 13);
-                if (body2 && body2[0]) {
-                    DrawImGuiText(imGuiUI_, body2, gx + UI(18.0f), gy + UI(44.0f), 140, 158, 178, 230, 13);
-                    gy += UI(78.0f);
-                } else {
-                    gy += UI(58.0f);
-                }
+                DrawImGuiText(imGuiUI_, heading, gx + UI(18.0f), gy, 232, 240, 248, 255, 17);
+                DrawImGuiText(imGuiUI_, body, gx + UI(18.0f), gy + UI(26.0f), 156, 174, 194, 240, 14);
+                gy += UI(74.0f);
             };
 
-            drawGuideItem("局域网一键加入",
-                          "同 Wi-Fi 或同一路由器下，切换「房间列表」可自动发现房主房间。",
-                          "若未自动显示，可直接输入房主内网 IP（如 192.168.x.x）直连。",
+            drawGuideItem("局域网",
+                          "同一局域网可在房间列表自动发现，或填内网 IP 直连。",
                           IM_COL32(108, 188, 245, 255));
-            drawGuideItem("跨网联机（Tailscale / 公网）",
-                          "好友双方安装 Tailscale 后，直接填写房主 100.x.x.x 虚拟局域网 IP。",
-                          "默认端口 27015（UDP），无需配置路由器端口映射即可低延迟开黑。",
+            drawGuideItem("跨网（Tailscale / 公网）",
+                          "输入房主 IP 与默认 UDP 端口 27015 即可连接。",
                           IM_COL32(236, 174, 76, 255));
-            drawGuideItem("2 分钟断线重连 & 中途加入",
-                          "对局意外掉线后 2 分钟内使用原昵称重连，自动恢复原槽位、经济与战绩。",
-                          "新玩家中途加入可顶替 BOT 入场，即时同步烟雾、火区与掉落装备。",
+            drawGuideItem("断线重连 & 中途加入",
+                          "2 分钟内同昵称重连恢复战绩，新玩家可顶替 BOT 入场。",
                           IM_COL32(90, 218, 130, 255));
         }
 

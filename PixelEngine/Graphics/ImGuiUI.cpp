@@ -135,12 +135,9 @@ bool ImGuiUI::Initialize(SDL_Window* win, SDL_Renderer* ren) {
         return false;
     }
 
-    // 固定字号档位（20 为默认，保持菜单现状）
-    fontSizes = {16, 18, 20, 22, 24, 30, 34};
+    // 固定字号档位（基准 1080p 逻辑字号；显式指定 20 为默认，告别原先隐式回落到 16 的过小字号）
+    fontSizes = {17, 19, 20, 23, 28, 34};
     fonts.assign(fontSizes.size(), nullptr);
-
-    // 显式指定图集打包宽度：避免走启发式路径导致图集超单纹理上限、字形丢失变方块
-    io.Fonts->TexDesiredWidth = 4096;
 
     // 加载中文字体（加载失败则回退 ImGui 内置字体，中文可能显示为方块，但不影响功能）
 #ifdef _WIN32
@@ -159,20 +156,20 @@ bool ImGuiUI::Initialize(SDL_Window* win, SDL_Renderer* ren) {
     };
 #endif
     // [global] font= 指定路径优先（若有效）
-    std::string chosen;
+    resolvedFontPath_.clear();
     if (!fontPathOverride.empty() && PathUtils::FileExists(fontPathOverride)) {
-        chosen = fontPathOverride;
+        resolvedFontPath_ = fontPathOverride;
     }
-    if (chosen.empty()) {
+    if (resolvedFontPath_.empty()) {
         for (const char* p : fontPaths) {
             if (PathUtils::FileExists(p)) {
-                chosen = p;
+                resolvedFontPath_ = p;
                 break;
             }
         }
     }
 
-    if (!chosen.empty()) {
+    if (!resolvedFontPath_.empty()) {
         // 字形覆盖策略：
         //   1) ImGui 内置的「2500 最常用简体汉字」范围 —— 覆盖日常文本 99% 以上，
         //      不再需要遇到生字就往 kUiChineseChars 里补（那是不可维护的）
@@ -201,20 +198,10 @@ bool ImGuiUI::Initialize(SDL_Window* win, SDL_Renderer* ren) {
         // 拷贝到成员，保证 GlyphRanges 指针在 ImGui 延迟构建字体时仍有效（否则悬空指针断言崩溃）。
         glyphRanges.clear();
         glyphRanges.assign(ranges.begin(), ranges.end());
-        const ImWchar* rangeData = glyphRanges.empty()
-            ? io.Fonts->GetGlyphRangesDefault()
-            : reinterpret_cast<const ImWchar*>(glyphRanges.data());
-
-        for (size_t i = 0; i < fontSizes.size(); ++i) {
-            fonts[i] = io.Fonts->AddFontFromFileTTF(chosen.c_str(), static_cast<float>(fontSizes[i]),
-                                                    nullptr, rangeData);
-        }
-    } else {
-        io.Fonts->AddFontDefault();
     }
 
     // 记录基准样式，并按「启动时算好的 UI 缩放」应用一次
-    // （这段必须在 return 之前，否则永远不会执行 → 字号/内边距不缩放）
+    // （这段必须在 return 之前，否则永远不会执行 → 控件内边距/间距不缩放）
     baseStyle_ = ImGui::GetStyle();
     styleReady_ = true;
     uiScaleApplied_ = 0.0f;
@@ -222,11 +209,100 @@ bool ImGuiUI::Initialize(SDL_Window* win, SDL_Renderer* ren) {
     g_uiScale = 1.0f;
     if (pendingScale > 0.0f) SetUiScale(pendingScale);
 
-
-    // Build and upload the font atlas during loading, before the first gameplay frame.
-    if (!ImGui_ImplSDLRenderer2_CreateFontsTexture()) return false;
+    // 按当前逻辑缩放与物理像素密度一次性构建并上传原生清晰字体图集
+    if (!RebuildFonts()) return false;
     controlGrain_ = CreateControlGrain(renderer);
     initialized = true;
+    return true;
+}
+
+bool ImGuiUI::RebuildFonts() {
+    if (!renderer || !context) return false;
+    ImGuiIO& io = ImGui::GetIO();
+
+    const float uiScale = std::clamp(g_uiScale, 0.35f, 4.0f);
+    float density = std::clamp(std::max(fbScaleX_, fbScaleY_), 0.5f, 3.0f);
+
+    // 查询渲染器硬件最大纹理尺寸，防止高密度（如 4K 屏）下超限导致字形变方块
+    int maxTexW = 8192;
+    int maxTexH = 8192;
+    SDL_RendererInfo info{};
+    if (SDL_GetRendererInfo(renderer, &info) == 0) {
+        if (info.max_texture_width > 0)  maxTexW = info.max_texture_width;
+        if (info.max_texture_height > 0) maxTexH = info.max_texture_height;
+    }
+
+    auto estimateAtlasArea = [&](float d) -> double {
+        constexpr double kApproxGlyphs = 2850.0;
+        double sum = 0.0;
+        for (int sz : fontSizes) {
+            const double logical = std::max(8.0, static_cast<double>(sz) * uiScale);
+            const double phys = logical * d;
+            const double ovH = (phys >= 36.0) ? 1.0 : 2.0;
+            const double ovV = (sz <= 23 && phys < 36.0) ? 2.0 : 1.0;
+            sum += (phys * ovH + 2.0) * (phys * ovV + 2.0);
+        }
+        return sum * kApproxGlyphs * 1.25; // 含图集打包余量
+    };
+
+    int desiredW = (density > 1.15f && maxTexW >= 8192) ? 8192 : std::min(4096, maxTexW);
+    if (desiredW < 2048) desiredW = std::max(512, maxTexW);
+    const double maxSafeArea = static_cast<double>(desiredW) * static_cast<double>(maxTexH) * 0.85;
+    double estArea = estimateAtlasArea(density);
+    if (estArea > maxSafeArea && maxTexW >= 8192 && desiredW < 8192) {
+        desiredW = 8192;
+    }
+    const double finalSafeArea = static_cast<double>(desiredW) * static_cast<double>(maxTexH) * 0.85;
+    estArea = estimateAtlasArea(density);
+    if (estArea > finalSafeArea && estArea > 0.0) {
+        density = std::max(0.75f, density * static_cast<float>(std::sqrt(finalSafeArea / estArea)));
+    }
+
+    io.Fonts->Clear();
+    io.Fonts->Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight;
+    io.Fonts->TexDesiredWidth = desiredW;
+
+    fonts.assign(fontSizes.size(), nullptr);
+    if (!resolvedFontPath_.empty()) {
+        const ImWchar* rangeData = glyphRanges.empty()
+            ? io.Fonts->GetGlyphRangesDefault()
+            : reinterpret_cast<const ImWchar*>(glyphRanges.data());
+
+        for (size_t i = 0; i < fontSizes.size(); ++i) {
+            ImFontConfig cfg;
+            const float logicalSize = std::max(8.0f, static_cast<float>(fontSizes[i]) * uiScale);
+            const float physicalSize = logicalSize * density;
+            cfg.RasterizerDensity = density;
+            cfg.OversampleH = (physicalSize >= 36.0f) ? 1 : 2;
+            cfg.OversampleV = (fontSizes[i] <= 23 && physicalSize < 36.0f) ? 2 : 1;
+            cfg.RasterizerMultiply = 1.12f; // 改善深色界面下中文字体细笔画对比度
+            fonts[i] = io.Fonts->AddFontFromFileTTF(
+                resolvedFontPath_.c_str(), logicalSize, &cfg, rangeData);
+        }
+        io.FontDefault = GetFont(20);
+    } else {
+        ImFontConfig cfg;
+        cfg.SizePixels = std::max(10.0f, 13.0f * uiScale);
+        cfg.RasterizerDensity = density;
+        io.FontDefault = io.Fonts->AddFontDefault(&cfg);
+    }
+
+    ImGui_ImplSDLRenderer2_DestroyFontsTexture();
+    if (!ImGui_ImplSDLRenderer2_CreateFontsTexture()) {
+        std::cerr << "[UI] 字体纹理上传失败" << std::endl;
+        return false;
+    }
+
+    bakedUiScale_ = uiScale;
+    bakedDensity_ = density;
+    fontsDirty_ = false;
+    io.FontGlobalScale = 1.0f;
+
+    std::cout << "[UI] 字体图集已构建: uiScale=" << uiScale
+              << " density=" << density
+              << " atlas=" << io.Fonts->TexWidth << "x" << io.Fonts->TexHeight
+              << " defaultFont=" << (io.FontDefault ? io.FontDefault->FontSize : 0.0f)
+              << std::endl;
     return true;
 }
 
@@ -267,20 +343,40 @@ void ImGuiUI::BeginFrame() {
     if (!initialized) return;
     frostPrepared_ = false;
     Palette::frostTexture = 0;
+
+    // 在进入 ImGui::NewFrame() 之前按需重建字体图集（拖拽窗口边框时做 150ms 防抖，
+    // 切换全屏/改分辨率/改渲染缩放这类大跨度变化则立即重建）。
+    if (fontsDirty_) {
+        const float targetDensity = std::clamp(std::max(fbScaleX_, fbScaleY_), 0.5f, 3.0f);
+        const float scaleDiff = std::abs(g_uiScale - bakedUiScale_);
+        const float densityDiff = std::abs(targetDensity - bakedDensity_);
+        if (scaleDiff < 0.015f && densityDiff < 0.015f) {
+            fontsDirty_ = false;
+            ImGui::GetIO().FontGlobalScale = 1.0f;
+        } else {
+            const Uint64 elapsed = SDL_GetTicks64() - fontsDirtySinceMs_;
+            if (elapsed >= 150 || scaleDiff > 0.12f || densityDiff > 0.12f) {
+                RebuildFonts();
+            } else if (bakedUiScale_ > 0.001f) {
+                ImGui::GetIO().FontGlobalScale = g_uiScale / bakedUiScale_;
+            }
+        }
+    }
+
     // Input is in window coordinates even while the engine renders a scene
-    // texture. SDL_RenderWindowToLogical reads the CURRENT render target's
-    // viewport/scale, so poll the platform backend with the window selected.
+    // texture. Both SDL_RenderWindowToLogical and SDL_RenderGetLogicalSize read
+    // the CURRENT render target's logical state, so query them with the window selected.
     SDL_Texture* sceneTarget = SDL_GetRenderTarget(renderer);
     if (sceneTarget) SDL_SetRenderTarget(renderer, nullptr);
     ImGui_ImplSDL2_NewFrame();
+    int logicalW = 0;
+    int logicalH = 0;
+    SDL_RenderGetLogicalSize(renderer, &logicalW, &logicalH);
     if (sceneTarget) SDL_SetRenderTarget(renderer, sceneTarget);
     ImGui_ImplSDLRenderer2_NewFrame();
 
     // Match the SDL renderer's logical canvas. Mouse events and the backend's
     // fallback poll both use this same coordinate space (no second override).
-    int logicalW = 0;
-    int logicalH = 0;
-    SDL_RenderGetLogicalSize(renderer, &logicalW, &logicalH);
     if (logicalW > 0 && logicalH > 0) {
         ImGuiIO& io = ImGui::GetIO();
         io.DisplaySize = ImVec2(static_cast<float>(logicalW), static_cast<float>(logicalH));
@@ -397,12 +493,29 @@ void ImGuiUI::EndFrame() {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
     ImGui::Render();
-    ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), renderer);
+
+    // 若当前渲染目标是离屏纹理（如原生物理尺寸的 sceneTex_），按目标纹理与逻辑画布的实际比值
+    // 设置 SDL_RenderSetScale，将逻辑坐标精确 1:1 映射到目标纹理物理像素。
+    SDL_Texture* target = SDL_GetRenderTarget(renderer);
+    if (target) {
+        int texW = 0, texH = 0;
+        SDL_QueryTexture(target, nullptr, nullptr, &texW, &texH);
+        const ImVec2 disp = ImGui::GetIO().DisplaySize;
+        const float sx = (texW > 0 && disp.x > 0.0f) ? (static_cast<float>(texW) / disp.x) : fbScaleX_;
+        const float sy = (texH > 0 && disp.y > 0.0f) ? (static_cast<float>(texH) / disp.y) : fbScaleY_;
+        float prevSx = 1.0f, prevSy = 1.0f;
+        SDL_RenderGetScale(renderer, &prevSx, &prevSy);
+        SDL_RenderSetScale(renderer, sx, sy);
+        ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), renderer);
+        SDL_RenderSetScale(renderer, prevSx, prevSy);
+    } else {
+        ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), renderer);
+    }
 }
 
 
 // ---------------------------------------------------------------------------
-// 全局 UI 缩放：字体与控件尺寸一起缩放
+// 全局 UI 缩放：控件样式立即缩放，字体按逻辑大小 + 物理像素密度重新矢量烘焙
 // ---------------------------------------------------------------------------
 void ImGuiUI::SetUiScale(float scale) {
     if (scale < 0.2f) scale = 0.2f;
@@ -421,10 +534,31 @@ void ImGuiUI::SetUiScale(float scale) {
     ImGui::GetStyle() = baseStyle_;
     ImGui::GetStyle().ScaleAllSizes(scale);
 
-    ImGuiIO& io = ImGui::GetIO();
-    io.FontGlobalScale = scale;
+    // 不再用 FontGlobalScale 拉伸模糊位图；标记下一帧 NewFrame 前按原生密度重建字体图集
+    if (initialized && std::abs(scale - bakedUiScale_) >= 0.015f) {
+        fontsDirty_ = true;
+        fontsDirtySinceMs_ = SDL_GetTicks64();
+        if (bakedUiScale_ > 0.001f) {
+            ImGui::GetIO().FontGlobalScale = scale / bakedUiScale_;
+        }
+    }
 
     std::cout << "[UI] 缩放=" << scale
               << " 内边距=" << ImGui::GetStyle().FramePadding.y
               << " 行距=" << ImGui::GetStyle().ItemSpacing.y << std::endl;
+}
+
+void ImGuiUI::SetFramebufferScale(float sx, float sy) {
+    sx = std::clamp(sx, 0.25f, 8.0f);
+    sy = std::clamp(sy, 0.25f, 8.0f);
+    if (std::abs(sx - fbScaleX_) < 0.001f && std::abs(sy - fbScaleY_) < 0.001f) return;
+
+    fbScaleX_ = sx;
+    fbScaleY_ = sy;
+
+    const float targetDensity = std::clamp(std::max(fbScaleX_, fbScaleY_), 0.5f, 3.0f);
+    if (initialized && std::abs(targetDensity - bakedDensity_) >= 0.015f) {
+        fontsDirty_ = true;
+        fontsDirtySinceMs_ = SDL_GetTicks64();
+    }
 }

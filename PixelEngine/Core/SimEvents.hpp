@@ -68,7 +68,8 @@ enum class RoundEventKind : std::uint8_t {
     RoundStart = 0,
     RoundWin,
     MatchOver,
-    MatchReset
+    MatchReset,
+    HalftimeStart
 };
 
 struct SimEvent {

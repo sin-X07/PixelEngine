@@ -10,18 +10,19 @@ void RoundManager::Reset(const RoundConfig& cfg) {
 
 void RoundManager::EnterPhase(RoundPhase p) {
     phase_ = p;
-    if (p == RoundPhase::Freeze) {
+    if (p == RoundPhase::Freeze || p == RoundPhase::Halftime) {
         elapsed_ = 0.0f;
         decided_ = false;
         decidedAt_ = resultTimer_ = 0.0f;
         timeUp_ = false;
     }
     switch (p) {
-        case RoundPhase::Freeze:   phaseTimer_ = cfg_.freezeTime; break;
-        case RoundPhase::Buy:      phaseTimer_ = cfg_.buyTime;    break;
-        case RoundPhase::Live:     phaseTimer_ = cfg_.roundTime;  timeUp_ = false; break;
+        case RoundPhase::Freeze:   phaseTimer_ = cfg_.freezeTime;       break;
+        case RoundPhase::Buy:      phaseTimer_ = cfg_.buyTime;          break;
+        case RoundPhase::Live:     phaseTimer_ = cfg_.roundTime;        timeUp_ = false; break;
+        case RoundPhase::Halftime: phaseTimer_ = cfg_.halftimeDuration; break;
         case RoundPhase::Warmup:
-        default:                   phaseTimer_ = 0.0f;            break;
+        default:                   phaseTimer_ = 0.0f;                  break;
     }
 }
 
@@ -43,6 +44,9 @@ void RoundManager::Update(float dt) {
     if (phaseTimer_ > 0.0f) return;
 
     switch (phase_) {
+        case RoundPhase::Halftime:
+            EnterPhase(RoundPhase::Freeze);
+            break;
         case RoundPhase::Freeze:
             EnterPhase(RoundPhase::Buy);
             break;

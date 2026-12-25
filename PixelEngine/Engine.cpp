@@ -520,6 +520,13 @@ bool Engine::Initialize(const char* title, int width, int height, bool autostart
     llmInitialized_ = false;
     cleaned = false;
 
+    // 启用 Windows Per-Monitor DPI 感知，保留物理像素窗口坐标，避免 DWM 拉伸模糊
+#ifdef SDL_HINT_WINDOWS_DPI_AWARENESS
+    SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
+#endif
+#ifdef SDL_HINT_WINDOWS_DPI_SCALING
+    SDL_SetHint(SDL_HINT_WINDOWS_DPI_SCALING, "0");
+#endif
     // 启用系统原生 IME 输入法候选框显示（Windows 下 SDL2 默认为 0 会隐藏中文候选窗）
     SDL_SetHint(SDL_HINT_IME_SHOW_UI, "1");
     SDL_SetHint(SDL_HINT_IME_INTERNAL_EDITING, "0");
@@ -543,7 +550,8 @@ bool Engine::Initialize(const char* title, int width, int height, bool autostart
     currentResH_ = kResolutions[currentResIdx_].h;
 
     window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                              currentResW_, currentResH_, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
+                              currentResW_, currentResH_,
+                              SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     if (!window) {
         std::cerr << "窗口创建失败: " << SDL_GetError() << std::endl;
         return false;
@@ -575,6 +583,10 @@ bool Engine::Initialize(const char* title, int width, int height, bool autostart
     SetVSync(saveManager->GetSettings().vsync);
 
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    // 若存档要求全屏：尽早切换，确保首帧逻辑画布与字体图集直接按全屏物理分辨率构建
+    if (saveManager->GetSettings().fullscreen && !isFullscreen) {
+        ToggleFullscreen();
+    }
     {
         int ww = currentResW_, wh = currentResH_;
         SDL_GetWindowSize(window, &ww, &wh);
@@ -601,10 +613,6 @@ bool Engine::Initialize(const char* title, int width, int height, bool autostart
             canInitMenu3D = false;
             std::cerr << "[Menu3D] 主渲染器为 OpenGL，跳过独立 3D 上下文" << std::endl;
         }
-    }
-    // 若存档要求全屏
-    if (saveManager->GetSettings().fullscreen && !isFullscreen) {
-        ToggleFullscreen();
     }
 
     if (canInitMenu3D) {
@@ -816,29 +824,58 @@ void Engine::ApplySavedSettings() {
     currentResIdx_ = std::clamp(s.resIdx, 0, kResCount - 1);
 }
 
+void Engine::QueryOutputSize(int& outW, int& outH) const {
+    outW = 0;
+    outH = 0;
+    if (window) {
+        SDL_GetWindowSizeInPixels(window, &outW, &outH);
+    }
+    if ((outW <= 0 || outH <= 0) && renderer) {
+        SDL_Texture* savedTarget = SDL_GetRenderTarget(renderer);
+        if (savedTarget) SDL_SetRenderTarget(renderer, nullptr);
+        SDL_GetRendererOutputSize(renderer, &outW, &outH);
+        if (savedTarget) SDL_SetRenderTarget(renderer, savedTarget);
+    }
+    if ((outW <= 0 || outH <= 0) && window) {
+        SDL_GetWindowSize(window, &outW, &outH);
+    }
+}
+
 // 按「窗口像素尺寸 + 渲染缩放」推导内部画布：高度锚定 1080，宽度按比例
-// 效果：任何窗口比例都居中铺满、无黑边、无内容丢失；UI 按 1920x1080 基准等比缩放
+// 效果：任何窗口比例都居中铺满、无黑边、无内容丢失；UI 在物理输出分辨率上 1:1 渲染
 void Engine::ResizeLogicalViewport(int winW, int winH) {
     if (winW <= 0 || winH <= 0) return;
     viewportWindowW_ = winW;
     viewportWindowH_ = winH;
 
+    int ow = 0, oh = 0;
+    QueryOutputSize(ow, oh);
+    outputW_ = (ow > 0) ? ow : winW;
+    outputH_ = (oh > 0) ? oh : winH;
+
     const int pct = std::clamp(saveManager ? saveManager->GetSettings().renderScalePct : 100,
                                25, 100);
     const float rs = static_cast<float>(pct) / 100.0f;
-    const float aspect = static_cast<float>(winW) / static_cast<float>(winH);
+    const float aspect = static_cast<float>(outputW_) / static_cast<float>(outputH_);
 
     logicalH_ = std::max(270, static_cast<int>(std::lround(1080.0f * rs)));
     logicalW_ = std::max(360, static_cast<int>(std::lround(static_cast<float>(logicalH_) * aspect)));
 
-    // UI 缩放 = 逻辑画布相对 1920x1080 的等比系数
-    g_uiScale = std::clamp(std::min(static_cast<float>(logicalW_) / kDesignW,
-                                    static_cast<float>(logicalH_) / kDesignH),
-                           0.35f, 4.0f);
+    // UI 缩放：16:10（1728x1080）及以上按高度基准 1080 满比例缩放，避免 16:10 屏幕被压成 0.90x；
+    // 更窄的 4:3 / 5:4 屏幕按 1728 宽度基准等比兜底，防止横向拥挤。
+    const float scaleH = static_cast<float>(logicalH_) / kDesignH;
+    const float scaleW = static_cast<float>(logicalW_) / 1728.0f;
+    g_uiScale = std::clamp(std::min(scaleH, scaleW), 0.35f, 4.0f);
+
+    const float fbScaleX = static_cast<float>(outputW_) / static_cast<float>(logicalW_);
+    const float fbScaleY = static_cast<float>(outputH_) / static_cast<float>(logicalH_);
 
     if (renderer) SDL_RenderSetLogicalSize(renderer, logicalW_, logicalH_);
     if (cs2dRenderer) cs2dRenderer->SetViewportSize(logicalW_, logicalH_);
-    if (imGuiUI) imGuiUI->SetUiScale(g_uiScale);
+    if (imGuiUI) {
+        imGuiUI->SetFramebufferScale(fbScaleX, fbScaleY);
+        imGuiUI->SetUiScale(g_uiScale);
+    }
 
     cs2dOverlay.virtCursorX = logicalW_ * 0.5f;
     cs2dOverlay.virtCursorY = logicalH_ * 0.5f;
@@ -848,11 +885,11 @@ void Engine::ResizeLogicalViewport(int winW, int winH) {
         static bool logged = false;
         if (!logged) {
             logged = true;
-            int ow = 0, oh = 0;
-            if (renderer) SDL_GetRendererOutputSize(renderer, &ow, &oh);
             std::cout << "[Viewport] window=" << winW << "x" << winH
-                      << " output=" << ow << "x" << oh
+                      << " output=" << outputW_ << "x" << outputH_
                       << " logical=" << logicalW_ << "x" << logicalH_
+                      << " uiScale=" << g_uiScale
+                      << " fbScale=" << fbScaleX << "x" << fbScaleY
                       << " renderScale=" << pct << "%" << std::endl;
         }
     }
@@ -943,6 +980,7 @@ void Engine::Clean() {
     // 图标缓存必须先于 SDL_DestroyRenderer 释放（契约 v1 第 3 节）
     if (weaponIconCache_) { weaponIconCache_->Shutdown(); }
 
+    if (gameplayTex_) { SDL_DestroyTexture(gameplayTex_); gameplayTex_ = nullptr; }
     for (auto& t : sceneTex_) {
         if (t) { SDL_DestroyTexture(t); t = nullptr; }
     }
@@ -1012,15 +1050,19 @@ void Engine::HandleInput() {
     if (currentState != SETTINGS) {
         inputManager->CancelCapture();
     }
+    const bool halftimeActive = cs2dGame && cs2dGame->IsHalftime();
     inputManager->gameplayContext = currentState == PLAYING && !buyMenuOpen_ && !chatInputOpen_ &&
-        !pingWheelOpen_ && !sideChoicePending_ && !sidePopupOpen_ && !IsTransitionActive() &&
-        cs2dGame && cs2dGame->GetPlayer().alive;
+        !pingWheelOpen_ && !sideChoicePending_ && !sidePopupOpen_ && !halftimeActive &&
+        !IsTransitionActive() && cs2dGame && cs2dGame->GetPlayer().alive;
     inputManager->SetGameplayTextInputSuppressed(currentState == PLAYING && !chatInputOpen_);
     inputManager->uiConsumesMouse = ImGui::IsAnyItemHovered();
     inputManager->ProcessEvents(renderer);
     int windowWidth = 0, windowHeight = 0;
     SDL_GetWindowSize(window, &windowWidth, &windowHeight);
-    if (windowWidth != viewportWindowW_ || windowHeight != viewportWindowH_)
+    int curOutputW = 0, curOutputH = 0;
+    QueryOutputSize(curOutputW, curOutputH);
+    if (windowWidth != viewportWindowW_ || windowHeight != viewportWindowH_ ||
+        curOutputW != outputW_ || curOutputH != outputH_)
         ResizeLogicalViewport(windowWidth, windowHeight);
     if (inputManager->helpRequested) {
         auto& settings = saveManager->MutableSettings();
@@ -1030,7 +1072,7 @@ void Engine::HandleInput() {
         netDiagVisible_ = !netDiagVisible_;
     }
     if (currentState == PLAYING && !buyMenuOpen_ && !chatInputOpen_ && !pingWheelOpen_ &&
-        !sideChoicePending_ && !sidePopupOpen_ && !IsTransitionActive()) {
+        !sideChoicePending_ && !sidePopupOpen_ && !halftimeActive && !IsTransitionActive()) {
         if (inputManager->WasPressed(GameAction::TacticalPing)) {
             pingWheelOpen_ = true;
             pingWheelTriggerReleased_ = false;
@@ -1047,7 +1089,8 @@ void Engine::HandleInput() {
         pingWheelTriggerReleased_ = inputManager->WasReleased(GameAction::TacticalPing);
     }
     if (currentState == PLAYING && netActive_ && netClient_ &&
-        !buyMenuOpen_ && !pingWheelOpen_ && !sideChoicePending_ && !sidePopupOpen_ && !chatInputOpen_) {
+        !buyMenuOpen_ && !pingWheelOpen_ && !sideChoicePending_ && !sidePopupOpen_ &&
+        !halftimeActive && !chatInputOpen_) {
         if (inputManager->chatAllRequested) {
             chatInputOpen_ = true;
             chatTeamOnly_ = false;
@@ -1126,7 +1169,7 @@ void Engine::HandleInput() {
         cs2dKeyShift = cs2dKeyR = false;
         return;
     }
-    if (sideChoicePending_ || sidePopupOpen_) {
+    if (sideChoicePending_ || sidePopupOpen_ || halftimeActive) {
         cs2dMouseDown = false;
         cs2dKeyW = cs2dKeyA = cs2dKeyS = cs2dKeyD = false;
         cs2dKeyShift = cs2dKeyR = false;
@@ -1405,6 +1448,61 @@ void Engine::DrawSideMapPreview() {
     cs2dGame->RenderMapPreview(logicalW_, logicalH_, cx, cy, zoom, false);
 }
 
+void Engine::DrawHalftimeMapBackdrop() {
+    if (!cs2dGame) return;
+    const CS2DWorld& world = cs2dGame->GetWorld();
+    const float mapW = std::max(1.0f, world.GetMapPixelW());
+    const float mapH = std::max(1.0f, world.GetMapPixelH());
+    const float vw = static_cast<float>(logicalW_);
+    const float vh = static_cast<float>(logicalH_);
+
+    const float fullCx = mapW * 0.5f;
+    const float fullCy = mapH * 0.5f;
+    const float fullZoom = std::clamp(std::min(vw / mapW, vh / mapH) * 0.96f, 0.05f, 10.0f);
+
+    const CS2DGame::Player& player = cs2dGame->GetPlayer();
+    float targetX = player.x;
+    float targetY = player.y;
+    if (targetX <= 1.0f && targetY <= 1.0f) {
+        cs2dGame->GetTeamSpawnCenter(player.team, targetX, targetY);
+    }
+    const float targetZoom = std::max(VisibilityQuery::BaseZoomForViewport(logicalW_, logicalH_), fullZoom);
+
+    const float dur = std::max(0.1f, cs2dGame->GetHalftimeDuration());
+    const float elapsed = std::clamp(cs2dGame->GetHalftimeElapsed(), 0.0f, dur);
+
+    // 0.0s ~ 3.45s：全图俯视微推进；3.45s ~ 4.75s：指数缩放平滑飞向玩家新阵营出生点
+    const float zoomStartT = dur * 0.72f;  // ~3.45s
+    const float zoomEndT   = dur * 0.99f;  // ~4.75s
+
+    const float driftEndCx = fullCx + (targetX - fullCx) * 0.10f;
+    const float driftEndCy = fullCy + (targetY - fullCy) * 0.10f;
+    const float z0 = fullZoom * 0.95f;
+    const float zDriftEnd = fullZoom * 1.06f;
+
+    float cx = fullCx;
+    float cy = fullCy;
+    float zoom = z0;
+
+    if (elapsed <= zoomStartT) {
+        const float p = std::clamp(elapsed / std::max(0.01f, zoomStartT), 0.0f, 1.0f);
+        const float ease = p * p * (3.0f - 2.0f * p);
+        cx = fullCx + (driftEndCx - fullCx) * ease;
+        cy = fullCy + (driftEndCy - fullCy) * ease;
+        zoom = z0 + (zDriftEnd - z0) * ease;
+    } else {
+        const float u = std::clamp((elapsed - zoomStartT) / std::max(0.01f, zoomEndT - zoomStartT), 0.0f, 1.0f);
+        const float ease = (u < 0.5f)
+            ? (4.0f * u * u * u)
+            : (1.0f - std::pow(-2.0f * u + 2.0f, 3.0f) * 0.5f);
+        cx = driftEndCx + (targetX - driftEndCx) * ease;
+        cy = driftEndCy + (targetY - driftEndCy) * ease;
+        zoom = zDriftEnd * std::pow(targetZoom / std::max(zDriftEnd, 0.001f), ease);
+    }
+
+    cs2dGame->RenderMapPreview(logicalW_, logicalH_, cx, cy, zoom, true);
+}
+
 void Engine::UpdateSideSpawnTransition() {
     if (!sideChoicePending_ || !cs2dGame) return;
     const uint64_t now = SDL_GetTicks64();
@@ -1615,6 +1713,7 @@ void Engine::StartMatchWithMap(MatchMode mode, const std::string& mapFile, Team 
     // 调试装备（--loadout=）：延后到真正可操作的那一帧再给，避免被 LoadMap 重置
     if (!debugLoadout_.empty()) debugLoadoutPending_ = true;
     if (debugBuyMenu_) debugBuyMenuPending_ = true;
+    if (debugHalftime_) debugHalftimePending_ = true;
 #ifdef PIXEL_DEV_REPLAY
     OpenRecordFileIfNeeded();
 #endif
@@ -1838,6 +1937,31 @@ void Engine::Update(float dt) {
         OpenBuyMenu();
         debugBuyMenuPending_ = false;
     }
+    if (debugHalftimePending_ && cs2dGame && !sideChoicePending_) {
+        cs2dGame->TriggerHalftimePreview(7, 5);
+        debugHalftimePending_ = false;
+    }
+    // 中场换边演出生命周期：入场关面板 + 播放转场/落锁音效
+    if (cs2dGame && cs2dGame->IsHalftime()) {
+        if (!halftimeFxActive_) {
+            halftimeFxActive_ = true;
+            halftimeSwapSfxPlayed_ = false;
+            CloseBuyMenu();
+            pingWheelOpen_ = false;
+            if (chatInputOpen_) {
+                chatInputOpen_ = false;
+                SDL_StopTextInput();
+            }
+            if (audioManager) audioManager->PlaySound(SoundEffect::EQUIP, 0.50f);
+        }
+        if (!halftimeSwapSfxPlayed_ && cs2dGame->GetHalftimeElapsed() >= 2.20f) {
+            halftimeSwapSfxPlayed_ = true;
+            if (audioManager) audioManager->PlaySound(SoundEffect::CLICK, 0.85f);
+        }
+    } else if (halftimeFxActive_) {
+        halftimeFxActive_ = false;
+        halftimeSwapSfxPlayed_ = false;
+    }
     // 调试死亡镜头（--killplayer）：进对局 2s 后按真实死亡流程杀一次玩家
     if (debugKillDelay_ >= 0.0f && cs2dGame) {
         debugKillDelay_ -= dt;
@@ -1854,6 +1978,7 @@ void Engine::Update(float dt) {
     const bool gameplayInputAllowed =
         currentState == PLAYING && cs2dGame &&
         !buyMenuOpen_ && !sideChoicePending_ && !sidePopupOpen_ &&
+        !cs2dGame->IsHalftime() &&
         !IsTransitionActive() &&
         inputManager->HasWindowFocus() &&
         !ImGui::GetIO().WantCaptureMouse;
@@ -2074,6 +2199,7 @@ bool Engine::EnsureSceneTextures(int w, int h) {
     if (w <= 0 || h <= 0) return false;
     if (sceneTex_[0] && sceneTex_[1] && sceneW_ == w && sceneH_ == h) return true;
 
+    if (gameplayTex_) { SDL_DestroyTexture(gameplayTex_); gameplayTex_ = nullptr; }
     for (auto& t : sceneTex_) {
         if (t) { SDL_DestroyTexture(t); t = nullptr; }
     }
@@ -2099,6 +2225,20 @@ bool Engine::EnsureSceneTextures(int w, int h) {
     return true;
 }
 
+bool Engine::EnsureGameplayTexture(int w, int h) {
+    if (w <= 0 || h <= 0) return false;
+    if (gameplayTex_ && gameplayW_ == w && gameplayH_ == h) return true;
+    if (gameplayTex_) { SDL_DestroyTexture(gameplayTex_); gameplayTex_ = nullptr; }
+    gameplayW_ = w;
+    gameplayH_ = h;
+    gameplayTex_ = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,
+                                     SDL_TEXTUREACCESS_TARGET, w, h);
+    if (!gameplayTex_) return false;
+    SDL_SetTextureBlendMode(gameplayTex_, SDL_BLENDMODE_NONE);
+    SDL_SetTextureScaleMode(gameplayTex_, SDL_ScaleModeLinear);
+    return true;
+}
+
 void Engine::BeginTransition(GameState from, GameState to) {
     (void)from;
     (void)to;
@@ -2111,9 +2251,18 @@ void Engine::BeginTransition(GameState from, GameState to) {
 }
 
 void Engine::DrawTransition(SDL_Texture* oldTex, SDL_Texture* newTex) {
-    const int W = sceneW_;
-    const int H = sceneH_;
+    const int W = logicalW_;
+    const int H = logicalH_;
     if (W <= 0 || H <= 0 || !newTex) return;
+
+    // 常规无转场帧：将原生物理尺寸 sceneTex_ 1:1 直接铺满窗口后台缓冲，零插值误差
+    if (transitionKind_ == TransitionKind::None) {
+        SDL_SetTextureBlendMode(newTex, SDL_BLENDMODE_NONE);
+        SDL_SetTextureAlphaMod(newTex, 255);
+        SDL_RenderCopy(renderer, newTex, nullptr, nullptr);
+        SDL_SetTextureBlendMode(newTex, SDL_BLENDMODE_BLEND);
+        return;
+    }
 
     const float raw = (transitionDuration_ > 0.0f)
         ? std::clamp(transitionElapsed_ / transitionDuration_, 0.0f, 1.0f)
@@ -2330,7 +2479,9 @@ void Engine::Render() {
     // 记录本帧实际绘制的是哪个页面；按钮在绘制过程中触发切页时，
     // 下一帧才会用旧页面快照开始转场。
     const GameState renderedState = currentState;
-    const bool sceneReady = EnsureSceneTextures(logicalW_, logicalH_);
+    const int targetSceneW = (outputW_ > 0) ? outputW_ : logicalW_;
+    const int targetSceneH = (outputH_ > 0) ? outputH_ : logicalH_;
+    const bool sceneReady = EnsureSceneTextures(targetSceneW, targetSceneH);
 
     if (matchLoadPhase_ == MatchLoadPhase::None &&
         sceneReady && sceneValid_ && renderedState != lastRenderedState_) {
@@ -2360,6 +2511,9 @@ void Engine::Render() {
 
     if (sceneReady) {
         SDL_SetRenderTarget(renderer, sceneTex_[sceneWrite_]);
+        SDL_RenderSetViewport(renderer, nullptr);
+        SDL_RenderSetClipRect(renderer, nullptr);
+        SDL_RenderSetScale(renderer, 1.0f, 1.0f);
     }
     if (matchLoading) {
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
@@ -2374,15 +2528,34 @@ void Engine::Render() {
                                   currentState == EXIT_CONFIRM);
 
     if (gameplayVisible) {
+        // 当物理输出分辨率与游戏逻辑画布不同（如高分屏 2560x1600 或 renderScale < 100%）时，
+        // 游戏世界先渲染到 logicalW_ x logicalH_ 的离屏纹理，再铺满物理 sceneTex_，
+        // 保证世界渲染缩放与像素行为完全不变，同时让上层 ImGui UI 保持 1:1 物理像素锐利。
+        const bool gameplayOffscreen = sceneReady &&
+            (targetSceneW != logicalW_ || targetSceneH != logicalH_) &&
+            EnsureGameplayTexture(logicalW_, logicalH_);
+        if (gameplayOffscreen) {
+            SDL_SetRenderTarget(renderer, gameplayTex_);
+            SDL_RenderSetViewport(renderer, nullptr);
+            SDL_RenderSetClipRect(renderer, nullptr);
+            SDL_RenderSetScale(renderer, 1.0f, 1.0f);
+            SDL_SetRenderDrawColor(renderer, 18, 26, 36, 255);
+            SDL_RenderClear(renderer);
+        }
+
         const bool sideMapPreview = sideChoicePending_ &&
             (sidePhase_ == SidePhase::FullMap ||
              sidePhase_ == SidePhase::ZoomToSpawn ||
              sidePhase_ == SidePhase::DarkHold);
+        const bool halftimePreview = cs2dGame && cs2dGame->IsHalftime();
         if (currentState==MATCH_END) {
             DrawMatchShowcase();
         } else if (sideMapPreview) {
             showcaseStarted_=0;
             DrawSideMapPreview();
+        } else if (halftimePreview) {
+            showcaseStarted_=0;
+            DrawHalftimeMapBackdrop();
         } else {
             showcaseStarted_=0;
             // 阵亡定格期内画面照常直播：镜头固定（PrepareCamera 提前返回），
@@ -2391,6 +2564,14 @@ void Engine::Render() {
             if (!sideChoicePending_ && !cs2dGame->IsDeathFreeze()) {
                 cs2dOverlay.Render(cs2dRenderer.get(), cs2dGame.get(), logicalW_, logicalH_);
             }
+        }
+
+        if (gameplayOffscreen) {
+            SDL_SetRenderTarget(renderer, sceneTex_[sceneWrite_]);
+            SDL_RenderSetViewport(renderer, nullptr);
+            SDL_RenderSetClipRect(renderer, nullptr);
+            SDL_RenderSetScale(renderer, 1.0f, 1.0f);
+            SDL_RenderCopy(renderer, gameplayTex_, nullptr, nullptr);
         }
     }
 
@@ -2660,16 +2841,16 @@ void Engine::Render() {
             ctx.mapOverlayCount = mapOverlayCount_;
             if (mapOverlayMode_ == MatchMode::BombDefusal) {
                 ctx.mapOverlayTitle = "选择地图";
-                ctx.mapOverlaySubtitle = "爆破模式 · 选好战场后开始";
+                ctx.mapOverlaySubtitle = "爆破模式";
             } else if (mapOverlayMode_ == MatchMode::TeamElimination) {
                 ctx.mapOverlayTitle = "选择地图";
-                ctx.mapOverlaySubtitle = "团队歼灭 · 当前可用战场";
+                ctx.mapOverlaySubtitle = "团队歼灭";
             } else if (mapOverlayMode_ == MatchMode::Practice) {
                 ctx.mapOverlayTitle = "选择地图";
-                ctx.mapOverlaySubtitle = "跑图模式 · 30 分钟无限金钱全图购枪";
+                ctx.mapOverlaySubtitle = "跑图模式";
             } else {
                 ctx.mapOverlayTitle = "选择地图";
-                ctx.mapOverlaySubtitle = "死斗模式 · 当前可用战场";
+                ctx.mapOverlaySubtitle = "死斗模式";
             }
             for (int i = 0; i < 8; ++i) {
                 ctx.mapOverlayNames[i] = mapOverlayNames_[i];
@@ -2856,7 +3037,7 @@ void Engine::Render() {
                 }
             }
             ictx.equipment.push_back({def.name, def.iconPath,
-                slot == 3 && binding.device == InputBinding::Device::None ? "" : binding.Label(),
+                binding.device == InputBinding::Device::None ? "" : binding.Label(),
                 count, selected, slot});
         };
         for (int slot = 0; slot < 3; ++slot)
@@ -3020,6 +3201,17 @@ void Engine::Render() {
                 mctx.rows.push_back(std::move(v));
             }
             gameUI->DrawMatchEnd(mctx, BuildActions());
+        } else if (cs2dGame->IsHalftime()) {
+            GameUI::HalftimeCtx hctx;
+            hctx.elapsed = cs2dGame->GetHalftimeElapsed();
+            hctx.duration = cs2dGame->GetHalftimeDuration();
+            hctx.afterScoreT = cs2dGame->GetScoreT();
+            hctx.afterScoreCT = cs2dGame->GetScoreCT();
+            hctx.beforeScoreT = hctx.afterScoreCT;
+            hctx.beforeScoreCT = hctx.afterScoreT;
+            hctx.afterPlayerTeam = cs2dGame->GetPlayer().team;
+            hctx.beforePlayerTeam = TeamManager::Opponent(hctx.afterPlayerTeam);
+            gameUI->DrawHalftimeOverlay(hctx);
         } else if (!sideChoicePending_ && !sidePopupOpen_) {
             gameUI->DrawInGame(ictx, imGuiUI.get());
         }
@@ -3041,16 +3233,18 @@ void Engine::Render() {
         gameUI->DrawSidePopup(sctx, BuildActions(), sidePopupAlpha_);
     }
 
+    const bool halftimeOverlayActive = cs2dGame && cs2dGame->IsHalftime();
+
     // 买枪菜单（覆盖在 HUD 之上）
-    if (buyMenuOpen_ && currentState == PLAYING && !sidePopupOpen_ && !sideChoicePending_) {
+    if (buyMenuOpen_ && currentState == PLAYING && !sidePopupOpen_ && !sideChoicePending_ && !halftimeOverlayActive) {
         RenderBuyMenu();
     }
 
-    if (currentState == PLAYING && cs2dGame->GetPlayer().alive && !sideChoicePending_ && !sidePopupOpen_) {
+    if (currentState == PLAYING && cs2dGame->GetPlayer().alive && !sideChoicePending_ && !sidePopupOpen_ && !halftimeOverlayActive) {
         gameUI->DrawDamageDirections(cs2dGame->GetDamageDirections());
     }
     if (saveManager->GetSettings().combatHintsVisible && currentState == PLAYING &&
-        cs2dGame->GetPlayer().alive && !buyMenuOpen_ && !sideChoicePending_ && !sidePopupOpen_) {
+        cs2dGame->GetPlayer().alive && !buyMenuOpen_ && !sideChoicePending_ && !sidePopupOpen_ && !halftimeOverlayActive) {
         gameUI->DrawCombatHints(saveManager->GetSettings().bindings);
     }
     if (netDiagVisible_ && netActive_ && netClient_ && currentState == PLAYING) {

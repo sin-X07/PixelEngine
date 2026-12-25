@@ -13,8 +13,24 @@
 #endif
 
 int main(int argc, char* argv[]) {
-    // 设置 Windows 控制台的 UTF-8 编码以支持中文输出
+    // 声明 Windows Per-Monitor DPI Aware v2，防止高分屏（如 150%/200% 缩放）下
+    // 系统 DWM 对游戏窗口与全屏画面做位图模糊拉伸；同时设置控制台 UTF-8 编码。
 #ifdef _WIN32
+    if (HMODULE user32 = GetModuleHandleA("user32.dll")) {
+        using SetDpiAwarenessContextFn = BOOL(WINAPI*)(HANDLE);
+        auto setDpiCtx = reinterpret_cast<SetDpiAwarenessContextFn>(
+            GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
+        if (setDpiCtx) {
+            // -4 = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+            // -3 = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE
+            if (!setDpiCtx(reinterpret_cast<HANDLE>(static_cast<intptr_t>(-4))) &&
+                !setDpiCtx(reinterpret_cast<HANDLE>(static_cast<intptr_t>(-3)))) {
+                SetProcessDPIAware();
+            }
+        } else {
+            SetProcessDPIAware();
+        }
+    }
     SetConsoleCP(65001);
     SetConsoleOutputCP(65001);
 #endif
@@ -45,6 +61,7 @@ int main(int argc, char* argv[]) {
     std::string loadoutArg;     // --loadout=<武器名/编号> 进入对局后直接装备（调试）
     bool openBuyMenu = false;   // --buymenu 进入对局后自动打开购买菜单（调试）
     bool openSettings = false;  // --settings 直接打开设置页（验收截图用）
+    bool previewHalftime = false; // --halftime 进对局后直接预览中场换边动画
     std::string recordPath;     // --record=<path> 录制输入日志（dev 构建）
     bool killPlayer = false;    // --killplayer 进对局 2s 后杀死玩家（验收死亡镜头用）
     bool coachExplicit = false;
@@ -74,6 +91,7 @@ int main(int argc, char* argv[]) {
         }
         if (a == "--buymenu") openBuyMenu = true;
         if (a == "--settings") openSettings = true;
+        if (a == "--halftime") previewHalftime = true;
         if (BuildInfo::kDevTools && a == "--killplayer") killPlayer = true;
         if (a.rfind("--record=", 0) == 0) recordPath = a.substr(9);
         if (a.rfind("--host=", 0) == 0) {
@@ -88,6 +106,7 @@ int main(int argc, char* argv[]) {
     engine.SetDebugLoadout(loadoutArg);
     engine.SetDebugBuyMenu(openBuyMenu);
     engine.SetDebugKillPlayer(killPlayer);
+    engine.SetDebugHalftime(previewHalftime);
 #ifdef PIXEL_DEV_REPLAY
     if (!recordPath.empty()) engine.SetRecordPath(recordPath);
 #endif

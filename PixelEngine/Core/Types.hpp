@@ -43,5 +43,6 @@ enum class RoundPhase {
     Warmup,     // 热身 / 等待
     Freeze,     // 冻结（不可移动）
     Buy,        // 购买期
-    Live        // 交战期，含已决展示窗口
+    Live,       // 交战期，含已决展示窗口
+    Halftime    // 中场换边转场（默认 4.8 秒）
 };

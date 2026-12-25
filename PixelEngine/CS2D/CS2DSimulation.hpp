@@ -997,6 +997,15 @@ public:
     int        GetRoundNumber()     const { return round_.RoundNumber(); }
     Team       GetLastRoundWinner() const { return round_.LastWinner(); }
     bool       IsFrozen()           const { return round_.IsFrozen(); }
+    bool       IsHalftime()         const { return round_.IsHalftime(); }
+    float      GetHalftimeDuration() const { return std::max(0.1f, round_.Config().halftimeDuration); }
+    float      GetHalftimeElapsed() const {
+        if (!round_.IsHalftime()) return 0.0f;
+        const float dur = GetHalftimeDuration();
+        return std::clamp(dur - round_.PhaseRemaining(), 0.0f, dur);
+    }
+    // 调试/预览用：模拟上半场结束后直接进入 4.8 秒中场换边演出
+    void       TriggerHalftimePreview(int beforeScoreT = 7, int beforeScoreCT = 5);
 
     void SetRoundConfig(const RoundConfig& cfg) {
         round_.Reset(cfg);
@@ -1112,6 +1121,7 @@ public:
     bool IsBuyPhaseFor(ActorId actorId) const {
         const Player* p = FindActor(actorId);
         if (!p || !p->alive) return false;
+        if (round_.IsHalftime()) return false;
         if (mode_ == MatchMode::Practice) return !teams_.MatchOver();
         if (mode_ == MatchMode::DeathMatch) return IsActorInBuyZone(actorId);
         if (teams_.MatchOver()) return false;

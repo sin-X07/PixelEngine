@@ -20,9 +20,17 @@ void CS2DSimulation::UpdateRoundFlow(float dt) {
     round_.Update(dt);
     const RoundPhase after = round_.Phase();
 
-    // 结算结束 → 开新回合
+    // 结算结束 → 开新回合；中场换边结束 → 正式发射第 13 回合开始事件
     if (before == RoundPhase::Live && after == RoundPhase::Freeze) {
         BeginNewRound();
+    } else if (before == RoundPhase::Halftime && after == RoundPhase::Freeze) {
+        SimEvent ev{};
+        ev.type = SimEventType::RoundEvent;
+        ev.roundKind = RoundEventKind::RoundStart;
+        ev.intParam = round_.RoundNumber();
+        EmitSimEvent(std::move(ev));
+        std::cout << "[CS2D] 中场换边结束，第 " << round_.RoundNumber() << " 回合开始 ("
+                  << teams_.ScoreT() << ":" << teams_.ScoreCT() << ")" << std::endl;
     }
     // 时间不足提醒（每回合只发一次）
     if (round_.IsLive()) {
@@ -79,6 +87,18 @@ void CS2DSimulation::BeginNewRound() {
     SetupObjective();
     PrepareRound();
 
+    if (halftime && round_.Config().halftimeDuration > 0.0f) {
+        round_.EnterHalftime();
+        SimEvent ev{};
+        ev.type = SimEventType::RoundEvent;
+        ev.roundKind = RoundEventKind::HalftimeStart;
+        ev.intParam = round_.RoundNumber();
+        EmitSimEvent(std::move(ev));
+        std::cout << "[CS2D] 进入中场换边 (" << teams_.ScoreCT() << ":" << teams_.ScoreT()
+                  << " -> " << teams_.ScoreT() << ":" << teams_.ScoreCT() << ")" << std::endl;
+        return;
+    }
+
     SimEvent ev{};
     ev.type = SimEventType::RoundEvent;
     ev.roundKind = RoundEventKind::RoundStart;
@@ -86,6 +106,15 @@ void CS2DSimulation::BeginNewRound() {
     EmitSimEvent(std::move(ev));
     std::cout << "[CS2D] 第 " << round_.RoundNumber() << " 回合开始 ("
               << teams_.ScoreT() << ":" << teams_.ScoreCT() << ")" << std::endl;
+}
+
+void CS2DSimulation::TriggerHalftimePreview(int beforeScoreT, int beforeScoreCT) {
+    if (mode_ == MatchMode::DeathMatch) return;
+    teams_.Reset();
+    for (int i = 0; i < beforeScoreT; ++i) teams_.FinishRound(Team::T);
+    for (int i = 0; i < beforeScoreCT; ++i) teams_.FinishRound(Team::CT);
+    round_.SetRoundNumber(TeamManager::kHalfRounds + 1);
+    BeginNewRound();
 }
 
 void CS2DSimulation::PrepareRound() {
@@ -606,7 +635,7 @@ void CS2DSimulation::BotBuyLoadout(Player& bot) {
 // 回合初延迟购买：先让教练（尤其 LLM）给出 save/eco，再决定是否采购。
 // 旧实现是在 RespawnAllForRound 立刻买，LLM 的 save 回包到达时钱已经花完。
 void CS2DSimulation::UpdateBotBuy(float dt) {
-    if (!botBuyPending_) return;
+    if (!botBuyPending_ || round_.IsHalftime()) return;
 
     // 已经进入交战期还没买：强制补齐，避免 BOT 空枪出门。
     const bool force = (round_.Phase() == RoundPhase::Live);

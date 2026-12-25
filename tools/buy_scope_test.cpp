@@ -7401,6 +7401,37 @@ struct EngineTestAccess {
                 local.SyncActiveGrenade();
                 for (int i = 0; i < 12; ++i) engine.Render();
                 saveScene("hud-grenade-icons.png");
+
+                // 4) 中场换边 4.8s 极简 CS2 转场动画（1.1s 定格 / 1.9s 交叉 / 2.55s 落锁扫光 / 4.25s 拉近退场）
+                const Team teamBefore = engine.cs2dGame->GetPlayer().team;
+                engine.cs2dGame->TriggerHalftimePreview(7, 5);
+                check(engine.cs2dGame->IsHalftime() &&
+                      engine.cs2dGame->GetPlayer().team == TeamManager::Opponent(teamBefore) &&
+                      engine.cs2dGame->GetScoreT() == 5 && engine.cs2dGame->GetScoreCT() == 7,
+                      "中场换边进入 Halftime 阶段并完成阵营与比分互换");
+                check(!engine.cs2dGame->IsBuyPhase(), "中场换边期间禁用购买窗口");
+                auto advanceHalftimeTo = [&](float targetSec, const char* fileName) {
+                    const float step = 1.0f / 60.0f;
+                    while (engine.cs2dGame->IsHalftime() &&
+                           engine.cs2dGame->GetHalftimeElapsed() < targetSec) {
+                        engine.Update(step);
+                    }
+                    engine.Render();
+                    saveScene(fileName);
+                };
+                advanceHalftimeTo(1.15f, "halftime-1-before.png");
+                advanceHalftimeTo(1.90f, "halftime-2-swap.png");
+                advanceHalftimeTo(2.55f, "halftime-3-locked.png");
+                advanceHalftimeTo(4.25f, "halftime-4-zoom.png");
+                for (int i = 0; i < 60 && engine.cs2dGame->IsHalftime(); ++i) {
+                    engine.Update(1.0f / 60.0f);
+                }
+                check(!engine.cs2dGame->IsHalftime() &&
+                      engine.cs2dGame->GetRoundPhase() == RoundPhase::Freeze &&
+                      engine.cs2dGame->GetRoundNumber() == 13,
+                      "4.8 秒中场换边结束后无缝切入第 13 回合冻结期");
+                engine.Render();
+                saveScene("halftime-5-round13.png");
                 engine.Clean();
             }
         }
@@ -7611,6 +7642,11 @@ int main(int argc,char** argv) {
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
 #endif
+    if (argc>1 && std::string(argv[1])=="--halftime-acceptance") {
+        EngineTestAccess::TestWheelAndLoadoutAcceptance();
+        std::printf("\n===== 结果: %d 通过, %d 失败 =====\n", g_pass, g_fail);
+        return g_fail ? 1 : 0;
+    }
     if (argc>1 && std::string(argv[1])=="--spotlight-menu") {
         for (int height : {720, 800})
             EngineTestAccess::CaptureSceneryMenu(0, std::filesystem::path("build-evidence/spotlight/ui") / std::to_string(height), height, true);

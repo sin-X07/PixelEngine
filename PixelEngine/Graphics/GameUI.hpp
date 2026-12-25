@@ -435,6 +435,18 @@ public:
                        float alpha = 1.0f);
     void DrawInGame(const InGameCtx& ctx, ImGuiUI* imGuiUI);
 
+    struct HalftimeCtx {
+        float elapsed          = 0.0f;
+        float duration         = 4.8f;
+        int   beforeScoreT     = 0;
+        int   beforeScoreCT    = 0;
+        int   afterScoreT      = 0;
+        int   afterScoreCT     = 0;
+        Team  beforePlayerTeam = Team::None;
+        Team  afterPlayerTeam  = Team::None;
+    };
+    void DrawHalftimeOverlay(const HalftimeCtx& ctx);
+
     // 对局结算页（比赛结束后展示战绩表，参照 CS 的结算面板）
     struct MatchEndCtx {
         std::string mapName;
