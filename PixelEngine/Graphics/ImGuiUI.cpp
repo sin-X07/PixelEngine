@@ -128,10 +128,15 @@ bool ImGuiUI::Initialize(SDL_Window* win, SDL_Renderer* ren) {
 
     if (!ImGui_ImplSDL2_InitForSDLRenderer(window, renderer)) {
         std::cerr << "ImGui SDL2 后端初始化失败" << std::endl;
+        if (context) { ImGui::DestroyContext(context); context = nullptr; }
+        styleReady_ = false;
         return false;
     }
     if (!ImGui_ImplSDLRenderer2_Init(renderer)) {
         std::cerr << "ImGui SDL_Renderer 后端初始化失败" << std::endl;
+        ImGui_ImplSDL2_Shutdown();
+        if (context) { ImGui::DestroyContext(context); context = nullptr; }
+        styleReady_ = false;
         return false;
     }
 
@@ -191,6 +196,7 @@ bool ImGuiUI::Initialize(SDL_Window* win, SDL_Renderer* ren) {
         };
         builder.AddRanges(extraRanges);
         builder.AddText(kUiChineseChars);
+        builder.AddText("靶瞄诱饵扔徽章精准孤身逆转瞄点回合均伤爆头率全歼拖额峰值入账护甲偏移晃动遮罩");
 
         ImVector<ImWchar> ranges;
         builder.BuildRanges(&ranges);
@@ -309,11 +315,21 @@ bool ImGuiUI::RebuildFonts() {
 void ImGuiUI::Shutdown() {
     if (!initialized) return;
     initialized = false;
+    styleReady_ = false;
+    fontsDirty_ = false;
+    frostPrepared_ = false;
+    halftimeBackdrop_ = false;
+    frostWidth_ = 0;
+    frostHeight_ = 0;
     SDL_DestroyTexture(controlGrain_);
     controlGrain_ = nullptr;
     if (frostCapture_) SDL_DestroyTexture(frostCapture_);
     if (frostTexture_) SDL_DestroyTexture(frostTexture_);
-    frostCapture_ = frostTexture_ = nullptr;
+    if (frostCpuTexture_) SDL_DestroyTexture(frostCpuTexture_);
+    frostCapture_ = frostTexture_ = frostCpuTexture_ = nullptr;
+    frostPixels_.clear(); frostPixels_.shrink_to_fit();
+    frostScratch_.clear(); frostScratch_.shrink_to_fit();
+    frostReadback_.clear(); frostReadback_.shrink_to_fit();
     Palette::frostTexture = 0;
 
     ImGui_ImplSDLRenderer2_Shutdown();
@@ -356,7 +372,15 @@ void ImGuiUI::BeginFrame() {
         } else {
             const Uint64 elapsed = SDL_GetTicks64() - fontsDirtySinceMs_;
             if (elapsed >= 150 || scaleDiff > 0.12f || densityDiff > 0.12f) {
-                RebuildFonts();
+                if (!RebuildFonts()) {
+                    // 字体纹理重建失败时回退内置默认字体，避免后续 ImGui::NewFrame() 触发空图集断言
+                    ImGuiIO& io = ImGui::GetIO();
+                    io.Fonts->Clear();
+                    ImFont* def = io.Fonts->AddFontDefault();
+                    io.FontDefault = def;
+                    fonts.assign(fontSizes.size(), def);
+                    ImGui_ImplSDLRenderer2_CreateFontsTexture();
+                }
             } else if (bakedUiScale_ > 0.001f) {
                 ImGui::GetIO().FontGlobalScale = g_uiScale / bakedUiScale_;
             }
@@ -386,84 +410,132 @@ void ImGuiUI::BeginFrame() {
     ImGui::NewFrame();
 }
 
-void ImGuiUI::PrepareFrostedGlass() {
+void ImGuiUI::PrepareFrostedGlass(bool cacheHalftime) {
     if (!initialized || frostPrepared_) return;
     frostPrepared_ = true;
+    halftimeBackdrop_ = false;
     SDL_Texture* target = SDL_GetRenderTarget(renderer);
     int width = 0, height = 0;
     if (target) SDL_QueryTexture(target, nullptr, nullptr, &width, &height);
     else SDL_GetRendererOutputSize(renderer, &width, &height);
     if (width <= 0 || height <= 0) return;
     const int smallW = std::max(1, width / 8), smallH = std::max(1, height / 8);
-    if (!frostTexture_ || frostWidth_ != smallW || frostHeight_ != smallH) {
-        if (frostCapture_) SDL_DestroyTexture(frostCapture_);
-        if (frostTexture_) SDL_DestroyTexture(frostTexture_);
+    if (frostWidth_ != smallW || frostHeight_ != smallH) {
+        if (frostCapture_) { SDL_DestroyTexture(frostCapture_); frostCapture_ = nullptr; }
+        if (frostTexture_) { SDL_DestroyTexture(frostTexture_); frostTexture_ = nullptr; }
+        if (frostCpuTexture_) { SDL_DestroyTexture(frostCpuTexture_); frostCpuTexture_ = nullptr; }
         frostWidth_ = smallW;
         frostHeight_ = smallH;
-        frostCapture_ = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, smallW, smallH);
-        frostTexture_ = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, smallW, smallH);
-        frostPixels_.resize(smallW * smallH * 4);
-        frostScratch_.resize(frostPixels_.size());
-        if (frostTexture_) {
-            SDL_SetTextureScaleMode(frostTexture_, SDL_ScaleModeLinear);
-            SDL_SetTextureBlendMode(frostTexture_, SDL_BLENDMODE_BLEND);
-        }
     }
-    if (!frostTexture_) return;
+
     SDL_BlendMode savedBlend;
     SDL_GetRenderDrawBlendMode(renderer, &savedBlend);
     Uint8 savedR, savedG, savedB, savedA;
     SDL_GetRenderDrawColor(renderer, &savedR, &savedG, &savedB, &savedA);
-    int result = -1;
-    if (target && frostCapture_) {
+
+    if (target) {
+        if (!frostCapture_) {
+            frostCapture_ = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, smallW, smallH);
+            if (frostCapture_) SDL_SetTextureScaleMode(frostCapture_, SDL_ScaleModeLinear);
+        }
+        if (!frostTexture_) {
+            frostTexture_ = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, smallW, smallH);
+            if (frostTexture_) {
+                SDL_SetTextureScaleMode(frostTexture_, SDL_ScaleModeLinear);
+                SDL_SetTextureBlendMode(frostTexture_, SDL_BLENDMODE_BLEND);
+            }
+        }
+        if (!frostCapture_ || !frostTexture_) {
+            SDL_SetRenderDrawBlendMode(renderer, savedBlend);
+            SDL_SetRenderDrawColor(renderer, savedR, savedG, savedB, savedA);
+            return;
+        }
+
         SDL_Rect viewport, clip;
         SDL_RenderGetViewport(renderer, &viewport);
         SDL_RenderGetClipRect(renderer, &clip);
         const bool clipped = SDL_RenderIsClipEnabled(renderer) == SDL_TRUE;
-        float scaleX, scaleY;
+        float scaleX = 1.0f, scaleY = 1.0f;
         SDL_RenderGetScale(renderer, &scaleX, &scaleY);
-        SDL_SetRenderTarget(renderer, frostCapture_);
+
+        // 可分离 2-Pass GPU 模糊：1 次降采样 + 5 次水平叠加 + 5 次垂直叠加（11 次小图 draw call 替代原 25 次）
+        const SDL_Rect fullSmall{0, 0, smallW, smallH};
+        SDL_SetRenderTarget(renderer, frostTexture_);
+        SDL_RenderSetScale(renderer, 1.0f, 1.0f);
         SDL_RenderSetViewport(renderer, nullptr);
         SDL_RenderSetClipRect(renderer, nullptr);
-        SDL_RenderSetScale(renderer, 1, 1);
-        const SDL_Rect destination{0,0,smallW,smallH};
-        result = SDL_RenderCopy(renderer, target, nullptr, &destination);
-        SDL_SetRenderTarget(renderer, frostTexture_);
-        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-        SDL_RenderClear(renderer);
-        SDL_SetTextureBlendMode(frostCapture_, SDL_BLENDMODE_ADD);
-        SDL_SetTextureColorMod(frostCapture_, 10, 10, 10);
-        for (int y=-2; y<=2; ++y) {
-            for (int x=-2; x<=2; ++x) {
-                const SDL_Rect shifted{x,y,smallW,smallH};
+        SDL_SetTextureBlendMode(frostTexture_, SDL_BLENDMODE_NONE);
+        int result = SDL_RenderCopy(renderer, target, nullptr, &fullSmall);
+
+        if (result == 0) {
+            // Pass 1: 水平 5-tap (frostTexture_ -> frostCapture_)
+            SDL_SetRenderTarget(renderer, frostCapture_);
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+            SDL_RenderClear(renderer);
+            SDL_SetTextureBlendMode(frostTexture_, SDL_BLENDMODE_ADD);
+            SDL_SetTextureColorMod(frostTexture_, 51, 51, 51);
+            for (int x = -2; x <= 2; ++x) {
+                const SDL_Rect shifted{x, 0, smallW, smallH};
+                if (SDL_RenderCopy(renderer, frostTexture_, nullptr, &shifted) != 0) result = -1;
+            }
+            SDL_SetTextureColorMod(frostTexture_, 255, 255, 255);
+            SDL_SetTextureBlendMode(frostTexture_, SDL_BLENDMODE_BLEND);
+        }
+        if (result == 0) {
+            // Pass 2: 垂直 5-tap (frostCapture_ -> frostTexture_)
+            SDL_SetRenderTarget(renderer, frostTexture_);
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+            SDL_RenderClear(renderer);
+            SDL_SetTextureBlendMode(frostCapture_, SDL_BLENDMODE_ADD);
+            SDL_SetTextureColorMod(frostCapture_, 51, 51, 51);
+            for (int y = -2; y <= 2; ++y) {
+                const SDL_Rect shifted{0, y, smallW, smallH};
                 if (SDL_RenderCopy(renderer, frostCapture_, nullptr, &shifted) != 0) result = -1;
             }
+            SDL_SetTextureColorMod(frostCapture_, 255, 255, 255);
+            SDL_SetTextureBlendMode(frostCapture_, SDL_BLENDMODE_NONE);
         }
-        SDL_SetTextureColorMod(frostCapture_,255,255,255);
-        SDL_SetTextureBlendMode(frostCapture_,SDL_BLENDMODE_NONE);
+
+        // 先恢复 RenderTarget 与 Scale，再恢复 Viewport 与 ClipRect（避免 SDL2 按错误 scale 缩放 viewport）
         SDL_SetRenderTarget(renderer, target);
-        SDL_RenderSetViewport(renderer, &viewport);
         SDL_RenderSetScale(renderer, scaleX, scaleY);
+        SDL_RenderSetViewport(renderer, &viewport);
         SDL_RenderSetClipRect(renderer, clipped ? &clip : nullptr);
-    } else {
-        frostReadback_.resize(width * height * 4);
-        result = SDL_RenderReadPixels(renderer, nullptr, SDL_PIXELFORMAT_RGBA32, frostReadback_.data(), width * 4);
+        SDL_SetRenderDrawBlendMode(renderer, savedBlend);
+        SDL_SetRenderDrawColor(renderer, savedR, savedG, savedB, savedA);
         if (result == 0) {
-            for (int y = 0; y < smallH; ++y)
-                for (int x = 0; x < smallW; ++x)
-                    std::copy_n(&frostReadback_[((y * height / smallH) * width + x * width / smallW) * 4],
-                                4, &frostPixels_[(y * smallW + x) * 4]);
+            halftimeBackdrop_ = cacheHalftime;
+            Palette::frostTexture = reinterpret_cast<ImTextureID>(frostTexture_);
+            Palette::frostCanvas = ImGui::GetIO().DisplaySize;
+        }
+        return;
+    }
+
+    // CPU 回退路径（仅无离屏 sceneTex_ 时使用）：独立 RGBA32 STREAMING 纹理，匹配 ReadPixels 字节序
+    if (!frostCpuTexture_) {
+        frostCpuTexture_ = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, smallW, smallH);
+        if (frostCpuTexture_) {
+            SDL_SetTextureScaleMode(frostCpuTexture_, SDL_ScaleModeLinear);
+            SDL_SetTextureBlendMode(frostCpuTexture_, SDL_BLENDMODE_BLEND);
         }
     }
+    if (!frostCpuTexture_) {
+        SDL_SetRenderDrawBlendMode(renderer, savedBlend);
+        SDL_SetRenderDrawColor(renderer, savedR, savedG, savedB, savedA);
+        return;
+    }
+    frostPixels_.resize(static_cast<size_t>(smallW) * smallH * 4);
+    frostScratch_.resize(frostPixels_.size());
+    frostReadback_.resize(static_cast<size_t>(width) * height * 4);
+    const int result = SDL_RenderReadPixels(renderer, nullptr, SDL_PIXELFORMAT_RGBA32, frostReadback_.data(), width * 4);
     SDL_SetRenderDrawBlendMode(renderer, savedBlend);
     SDL_SetRenderDrawColor(renderer, savedR, savedG, savedB, savedA);
     if (result != 0) return;
-    if (target && frostCapture_) {
-        Palette::frostTexture = reinterpret_cast<ImTextureID>(frostTexture_);
-        Palette::frostCanvas = ImGui::GetIO().DisplaySize;
-        return;
-    }
-    // Two separable box passes blur only the sampled backdrop, never UI text or icons.
+
+    for (int y = 0; y < smallH; ++y)
+        for (int x = 0; x < smallW; ++x)
+            std::copy_n(&frostReadback_[((y * height / smallH) * width + x * width / smallW) * 4],
+                        4, &frostPixels_[(y * smallW + x) * 4]);
     for (int axis = 0; axis < 2; ++axis) {
         for (int y = 0; y < smallH; ++y) {
             for (int x = 0; x < smallW; ++x) {
@@ -481,8 +553,8 @@ void ImGuiUI::PrepareFrostedGlass() {
         }
         frostPixels_.swap(frostScratch_);
     }
-    if (SDL_UpdateTexture(frostTexture_, nullptr, frostPixels_.data(), smallW * 4) != 0) return;
-    Palette::frostTexture = reinterpret_cast<ImTextureID>(frostTexture_);
+    if (SDL_UpdateTexture(frostCpuTexture_, nullptr, frostPixels_.data(), smallW * 4) != 0) return;
+    Palette::frostTexture = reinterpret_cast<ImTextureID>(frostCpuTexture_);
     Palette::frostCanvas = ImGui::GetIO().DisplaySize;
 }
 

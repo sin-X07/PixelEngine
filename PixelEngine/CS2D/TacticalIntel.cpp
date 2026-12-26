@@ -98,9 +98,9 @@ float TacticalIntel::HeatOfSide(const CS2DWorld* world, const std::string& side)
     bool found = false;
     for (const auto& area : world->GetAreas()) {
         std::string lower = area.name;
-        for (auto& ch : lower) ch = static_cast<char>(std::tolower(ch));
+        for (auto& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         std::string w = want;
-        for (auto& ch : w) ch = static_cast<char>(std::tolower(ch));
+        for (auto& ch : w) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         if (lower.find(w) == std::string::npos) continue;
         if (area.rects.empty()) continue;
         float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;

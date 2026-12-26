@@ -76,13 +76,17 @@ enum class SoundEffect {
     SNIPER_BOLT,
     HEADSHOT,
     HEADSHOT_HELMET,
+    ROUND_WIN,
+    ROUND_LOSS,
+    RADIO_HE, RADIO_FLASH, RADIO_SMOKE, RADIO_FIRE, RADIO_DECOY,
 };
 
 // 自动武器专用通道：新枪声覆盖上一发，避免通道耗尽后失声
 constexpr int CHANNEL_AUTO_FIRE = 0;
 // 保留通道数：0 自动开火，1 玩家下包，2 玩家拆包，3–11 九名 BOT 拆包
 constexpr int kActionChannelBase = 2+kMaxActors;
-constexpr int kReservedChannels = kActionChannelBase+kMaxActors;
+constexpr int kObjectiveVoiceChannel = kActionChannelBase + kMaxActors;
+constexpr int kReservedChannels = kObjectiveVoiceChannel + 1;
 
 class IAudioSink {
 public:
@@ -101,6 +105,10 @@ public:
     virtual void PlayWeaponFire(WeaponId id) = 0;
     virtual void PlayWeaponFireAt(WeaponId id, float sourceX, float sourceY,
                                   float listenerX, float listenerY) = 0;
+    virtual void PlayTeammateShotAt(WeaponId id, float x, float y, float lx, float ly) {
+        PlayWeaponFireAt(id, x, y, lx, ly);
+    }
+    virtual bool ObjectiveVoicePlaying() const { return false; }
     virtual void PlayWeaponSwitch(WeaponId id) = 0;
     virtual void PlayWeaponSwitchAt(WeaponId id, float sourceX, float sourceY,
                                     float listenerX, float listenerY) = 0;

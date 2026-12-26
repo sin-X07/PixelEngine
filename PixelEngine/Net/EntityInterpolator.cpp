@@ -142,14 +142,24 @@ bool EntityInterpolator::Sample(double localNowSec, ActorId localActorId, Interp
     }
     applyLatestLocal();
 
-    // 投掷物按同类型最近邻做平滑插值
+    // 投掷物按同类型最近邻做平滑插值（常见数量走栈缓冲避免每帧堆分配）
     out.grenades = fB.snapshot.grenades;
-    std::vector<bool> usedA(fA.snapshot.grenades.size(), false);
+    const std::size_t nA = fA.snapshot.grenades.size();
+    bool usedStack[64]{};
+    std::vector<uint8_t> usedHeap;
+    if (nA > 64) usedHeap.assign(nA, 0);
+    auto isUsed = [&](std::size_t idx) -> bool {
+        return nA <= 64 ? usedStack[idx] : (usedHeap[idx] != 0);
+    };
+    auto markUsed = [&](std::size_t idx) {
+        if (nA <= 64) usedStack[idx] = true;
+        else usedHeap[idx] = 1;
+    };
     for (auto& dstG : out.grenades) {
-        std::size_t bestIdx = fA.snapshot.grenades.size();
+        std::size_t bestIdx = nA;
         float bestD2 = 240.0f * 240.0f;
-        for (std::size_t i = 0; i < fA.snapshot.grenades.size(); ++i) {
-            if (usedA[i]) continue;
+        for (std::size_t i = 0; i < nA; ++i) {
+            if (isUsed(i)) continue;
             const auto& gA = fA.snapshot.grenades[i];
             if (gA.type != dstG.type) continue;
             const float dx = dstG.x - gA.x;
@@ -160,8 +170,8 @@ bool EntityInterpolator::Sample(double localNowSec, ActorId localActorId, Interp
                 bestIdx = i;
             }
         }
-        if (bestIdx < fA.snapshot.grenades.size()) {
-            usedA[bestIdx] = true;
+        if (bestIdx < nA) {
+            markUsed(bestIdx);
             const auto& gA = fA.snapshot.grenades[bestIdx];
             dstG.x = gA.x + (dstG.x - gA.x) * alpha;
             dstG.y = gA.y + (dstG.y - gA.y) * alpha;

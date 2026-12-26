@@ -1,6 +1,7 @@
 #include "ByteStream.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -314,14 +315,21 @@ float DequantizeRangeU16(std::uint16_t q, float minVal, float maxVal) {
 
 std::uint32_t ComputeCrc32(const void* data, std::size_t size) {
     if (!data || size == 0) return 0u;
+    static const std::array<std::uint32_t, 256> table = []() {
+        std::array<std::uint32_t, 256> t{};
+        for (std::uint32_t i = 0; i < 256; ++i) {
+            std::uint32_t c = i;
+            for (int bit = 0; bit < 8; ++bit) {
+                c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            }
+            t[i] = c;
+        }
+        return t;
+    }();
     const auto* bytes = static_cast<const std::uint8_t*>(data);
     std::uint32_t crc = 0xFFFFFFFFu;
     for (std::size_t i = 0; i < size; ++i) {
-        crc ^= bytes[i];
-        for (int bit = 0; bit < 8; ++bit) {
-            const std::uint32_t mask = static_cast<std::uint32_t>(-static_cast<std::int32_t>(crc & 1u));
-            crc = (crc >> 1) ^ (0xEDB88320u & mask);
-        }
+        crc = table[(crc ^ bytes[i]) & 0xFFu] ^ (crc >> 8);
     }
     return ~crc;
 }

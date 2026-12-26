@@ -82,6 +82,14 @@ void Engine::EnsureMapPreviews() {
               << std::endl;
 }
 
+const GameUI::Actions& Engine::GetActions() {
+    if (!cachedActionsReady_) {
+        cachedActions_ = BuildActions();
+        cachedActionsReady_ = true;
+    }
+    return cachedActions_;
+}
+
 GameUI::Actions Engine::BuildActions() {
     GameUI::Actions a;
 
@@ -102,6 +110,7 @@ GameUI::Actions Engine::BuildActions() {
         }
         // 从结算页返回主菜单：恢复菜单音乐并交还鼠标
         if (currentState == MATCH_END && s == MAIN_MENU) {
+            if (netActive_) StopMultiplayerSession();
             SDL_SetRelativeMouseMode(SDL_FALSE);
             SDL_ShowCursor(SDL_ENABLE);
             audioManager->PlayMusic(AudioManager::MusicTrackPath(audioManager->GetMusicTrack()));
@@ -115,12 +124,18 @@ GameUI::Actions Engine::BuildActions() {
     };
     a.openSettings = [this](GameState ret) { settingsReturnState = ret; currentState = SETTINGS; };
     a.startMatch     = [this] { RestartCurrentMatch(); };
-    a.startMatchMode = [this](int m) {
+    a.startMatchMode = [this](int m, bool shortMatch) {
+        shortMatch_ = shortMatch;
         const MatchMode mode = static_cast<MatchMode>(m);
         if ((currentState == MAIN_MENU || currentState == OFFLINE_HUB) && menu3D && menu3D->IsReady()) {
             BeginMenuCameraTransition([this, mode] {
                 OpenMapOverlay(mode);
             });
+            return;
+        }
+        if (mode == MatchMode::BombDefusal && (!menu3D || !menu3D->IsReady())) {
+            EnsureMapPreviews();
+            currentState = MAP_SELECT;
             return;
         }
         OpenMapOverlay(mode);
@@ -155,7 +170,7 @@ GameUI::Actions Engine::BuildActions() {
         }
         s.menuWeapon[0] = c.weapon[0];
         s.menuWeapon[1] = c.weapon[1];
-        saveManager->Save();
+        saveManager->MarkDirty();
     };
 
     a.selectMenuScene = [this](int index) {
@@ -163,7 +178,7 @@ GameUI::Actions Engine::BuildActions() {
         menu3D->SetScene(index);
         menu3D->SetChickenCount(saveManager->GetSettings().menuChickenCounts[index]);
         saveManager->MutableSettings().menuScene = index;
-        saveManager->Save();
+        saveManager->MarkDirty();
     };
 
     a.setMenuChickenCount = [this](int count) {
@@ -171,7 +186,7 @@ GameUI::Actions Engine::BuildActions() {
         count = std::clamp(count, 0, MenuChickenLimits::MaxCount);
         menu3D->SetChickenCount(count);
         saveManager->MutableSettings().menuChickenCounts[menu3D->SceneIndex()] = count;
-        saveManager->Save();
+        saveManager->MarkDirty();
     };
 
     a.selectMapChoice = [this](int index) {
@@ -268,10 +283,10 @@ GameUI::Actions Engine::BuildActions() {
     };
     a.createLobbyRoom = [this](const std::string& roomName, int mapIdx, int port, int team,
                                const std::string& nick, bool botFill, int botCount,
-                               int botDifficulty, bool useLlmCoach) {
+                               int botDifficulty, bool useLlmCoach, bool shortMatch) {
         const Team t = (team == 0) ? Team::T : Team::CT;
         StartListenLobby(roomName, mapIdx, static_cast<std::uint16_t>(std::clamp(port, 1, 65535)),
-                         t, nick, botFill, botCount, botDifficulty, useLlmCoach);
+                         t, nick, botFill, botCount, botDifficulty, useLlmCoach, shortMatch);
     };
     a.joinNetworkMatch = [this](const std::string& host, int port, int mapIdx, int team, const std::string& name) {
         const int idx = (mapIdx >= 0 && mapIdx < kMapCatalogCount) ? mapIdx : 1;
@@ -288,8 +303,11 @@ GameUI::Actions Engine::BuildActions() {
         const double nowSec = static_cast<double>(SDL_GetTicks64()) * 0.001;
         RefreshLanRoomBrowser(nowSec);
     };
+    a.returnToLobby = [this] {
+        if (netActive_ && netClient_) netClient_->SendReturnToLobby();
+    };
     a.updateLobbyConfig = [this](const std::string& roomName, const std::string& mapId,
-                                 int ctBotCount, int tBotCount, int botDifficulty, bool useLlmCoach) {
+                                 int ctBotCount, int tBotCount, int botDifficulty, bool useLlmCoach, bool shortGame) {
         if (netClient_ && netClient_->IsConnected()) {
             const int ctB = std::clamp(ctBotCount, 0, 5);
             const int tB  = std::clamp(tBotCount, 0, 5);
@@ -299,7 +317,8 @@ GameUI::Actions Engine::BuildActions() {
                                         static_cast<std::uint8_t>(std::clamp(botDifficulty, 0, 3)),
                                         useLlmCoach,
                                         static_cast<std::uint8_t>(ctB),
-                                        static_cast<std::uint8_t>(tB));
+                                        static_cast<std::uint8_t>(tB),
+                                        shortGame ? TeamManager::kShortScoreToWin : TeamManager::kScoreToWin);
         }
     };
     a.toggleLobbyReady = [this](bool ready) {
@@ -499,7 +518,7 @@ GameUI::Actions Engine::BuildActions() {
     a.setBotDifficulty = [this](int diff) {
         if (!saveManager) return;
         saveManager->MutableSettings().botDifficulty = std::clamp(diff, 0, 3);
-        saveManager->Save();
+        saveManager->MarkDirty();
     };
 
     return a;
@@ -661,6 +680,11 @@ bool Engine::Initialize(const char* title, int width, int height, bool autostart
     // 历史记录（本地文本，最多 50 场）
     historyPath_ = PathUtils::ResolveWritablePath(MatchHistory::kFileName);
     history_ = MatchHistory::Load(historyPath_);
+    bestPath_ = PathUtils::ResolveWritablePath("cs2d_personal_best.txt");
+    best_.Load(bestPath_);
+    bool migrated = false;
+    for (const auto& record : history_) migrated |= best_.Update(record);
+    if (migrated) best_.Save(bestPath_);
 
     audioManager->PlayMusic(AudioManager::MusicTrackPath(audioManager->GetMusicTrack()));
 
@@ -729,7 +753,7 @@ void Engine::SetVSync(bool enabled) {
 
 void Engine::ResetSettingsSection(GameUI::SettingsSection section) {
     const GameSettings defaults;
-    const auto actions = BuildActions();
+    const auto& actions = GetActions();
     switch (section) {
     case GameUI::SettingsSection::InputDisplay:
         actions.setMouseSensitivity(defaults.mouseSensitivity);
@@ -743,6 +767,8 @@ void Engine::ResetSettingsSection(GameUI::SettingsSection section) {
     case GameUI::SettingsSection::VisionScope:
         actions.setFogOpacity(defaults.fogOpacityPct);
         actions.setSniperDelayedScopeClose(defaults.sniperDelayedScopeClose);
+        saveManager->MutableSettings().reducedShake = defaults.reducedShake;
+        saveManager->MutableSettings().dimFlash = defaults.dimFlash;
         actions.setScopeSensitivity(defaults.scopeSensitivity);
         actions.setScopeCrossThickness(defaults.scopeCrossThickness);
         actions.setScopeCrossDynamic(defaults.scopeCrossDynamic);
@@ -954,20 +980,31 @@ void Engine::Run() {
 // ============================================================================
 
 void Engine::Clean() {
-    StopMultiplayerSession();
-    settingsRadarRenderer_.reset();
-    for (auto*& texture:showcaseTextures_) {if(texture) SDL_DestroyTexture(texture);texture=nullptr;}
-    for (auto*& preview : settingsPreviewTex_) { if (preview) SDL_DestroyTexture(preview); preview = nullptr; }
-#ifdef PIXEL_DEV_REPLAY
-    CloseRecordFile();
-#endif
     if (cleaned) return;
     cleaned = true;
     isRunning = false;
 
+    StopMultiplayerSession();
+    if (netLanBrowser_) {
+        netLanBrowser_->Stop();
+        netLanBrowser_.reset();
+    }
+    settingsRadarRenderer_.reset();
+    for (auto*& texture : showcaseTextures_) { if (texture) SDL_DestroyTexture(texture); texture = nullptr; }
+    for (auto*& preview : settingsPreviewTex_) { if (preview) SDL_DestroyTexture(preview); preview = nullptr; }
+    settingsPreviewValid_ = false;
+    if (menuBgTex_) { SDL_DestroyTexture(static_cast<SDL_Texture*>(menuBgTex_)); menuBgTex_ = nullptr; }
+    for (auto*& tex : mapPreviewTex_) {
+        if (tex) { SDL_DestroyTexture(static_cast<SDL_Texture*>(tex)); tex = nullptr; }
+    }
+    mapPreviewsAttempted_ = false;
+#ifdef PIXEL_DEV_REPLAY
+    CloseRecordFile();
+#endif
+
     inputManager->SetGameplayTextInputSuppressed(false);
 
-    if (saveManager) saveManager->Save();
+    if (saveManager && saveManager->IsLoaded()) saveManager->Save();
 
     if (llmController_) { llmController_->Shutdown(); llmController_.reset(); }
 
@@ -1056,6 +1093,10 @@ void Engine::HandleInput() {
         !IsTransitionActive() && cs2dGame && cs2dGame->GetPlayer().alive;
     inputManager->SetGameplayTextInputSuppressed(currentState == PLAYING && !chatInputOpen_);
     inputManager->uiConsumesMouse = ImGui::IsAnyItemHovered();
+    if (cs2dGame && saveManager) {
+        cs2dGame->reducedShake = saveManager->GetSettings().reducedShake;
+        cs2dGame->dimFlash = saveManager->GetSettings().dimFlash;
+    }
     inputManager->ProcessEvents(renderer);
     int windowWidth = 0, windowHeight = 0;
     SDL_GetWindowSize(window, &windowWidth, &windowHeight);
@@ -1150,7 +1191,8 @@ void Engine::HandleInput() {
             SaveAudioConfig();
             currentState = settingsReturnState;
         } else if (currentState == MATCH_END) {
-            // 结算页按 Esc 回主菜单（与其它页面同一套转场）
+            if (netActive_) StopMultiplayerSession();
+            audioManager->StopEffects();
             currentState = MAIN_MENU;
             audioManager->PlayMusic(AudioManager::MusicTrackPath(audioManager->GetMusicTrack()));
         } else if (currentState == RESTART_CONFIRM || currentState == EXIT_CONFIRM) {
@@ -1182,14 +1224,19 @@ void Engine::HandleInput() {
         cursorCaptured_ = false;
     }
     // ---- 买枪菜单 ----
+    const bool mayShop = cs2dGame->IsBuyPhase() && cs2dGame->IsPlayerInBuyZone();
+    if (wasInBuyZone_ && !mayShop) buyNoticeUntil_ = SDL_GetTicks64() + 1800;
+    wasInBuyZone_ = mayShop;
     if (inputManager->IsBuyMenuToggleRequested()) {
         if (buyMenuOpen_) {
             CloseBuyMenu();
-        } else if (cs2dGame->IsBuyPhase() && cs2dGame->IsPlayerInBuyZone()) {
+        } else if (mayShop) {
             OpenBuyMenu();
+        } else {
+            buyNoticeUntil_ = SDL_GetTicks64() + 1800;
         }
     }
-    if (buyMenuOpen_ && (!cs2dGame->IsBuyPhase() || !cs2dGame->IsPlayerInBuyZone() || !inputManager->HasWindowFocus())) {
+    if (buyMenuOpen_ && (!mayShop || !inputManager->HasWindowFocus())) {
         CloseBuyMenu();   // 离开购买期 / 购买区 / 窗口失焦时强制关盘并清理状态
     }
 
@@ -1210,6 +1257,15 @@ void Engine::HandleInput() {
         int relX = 0, relY = 0;
         SDL_GetRelativeMouseState(&relX, &relY);
         if (!cursorCaptured_) { relX = relY = 0; cursorCaptured_ = true; }
+        if (!netActive_ && cs2dGame->IsPractice() && inputManager->practiceKey >= 0) {
+            using Drill = CS2DSimulation::Drill;
+            const auto cmd = static_cast<Drill>(inputManager->practiceKey);
+            if (cs2dGame->PracticeCommand(cmd) && (cmd == Drill::Restore || cmd == Drill::Range)) {
+                const auto& p = cs2dGame->GetPlayer();
+                cs2dOverlay.RestorePracticeAim(p.aimWorldX-p.x,p.aimWorldY-p.y);
+                relX = relY = 0;
+            }
+        }
         SyncAimCursor();
         // 契约 v1.3：开镜时鼠标灵敏度再乘设置倍率（CS2 zoom_sensitivity_ratio 语义）
         const float scopeSensMul =
@@ -1448,7 +1504,7 @@ void Engine::DrawSideMapPreview() {
     cs2dGame->RenderMapPreview(logicalW_, logicalH_, cx, cy, zoom, false);
 }
 
-void Engine::DrawHalftimeMapBackdrop() {
+void Engine::DrawHalftimeMapBackdrop(float elapsed) {
     if (!cs2dGame) return;
     const CS2DWorld& world = cs2dGame->GetWorld();
     const float mapW = std::max(1.0f, world.GetMapPixelW());
@@ -1466,41 +1522,18 @@ void Engine::DrawHalftimeMapBackdrop() {
     if (targetX <= 1.0f && targetY <= 1.0f) {
         cs2dGame->GetTeamSpawnCenter(player.team, targetX, targetY);
     }
-    const float targetZoom = std::max(VisibilityQuery::BaseZoomForViewport(logicalW_, logicalH_), fullZoom);
-
-    const float dur = std::max(0.1f, cs2dGame->GetHalftimeDuration());
-    const float elapsed = std::clamp(cs2dGame->GetHalftimeElapsed(), 0.0f, dur);
-
-    // 0.0s ~ 3.45s：全图俯视微推进；3.45s ~ 4.75s：指数缩放平滑飞向玩家新阵营出生点
-    const float zoomStartT = dur * 0.72f;  // ~3.45s
-    const float zoomEndT   = dur * 0.99f;  // ~4.75s
-
-    const float driftEndCx = fullCx + (targetX - fullCx) * 0.10f;
-    const float driftEndCy = fullCy + (targetY - fullCy) * 0.10f;
-    const float z0 = fullZoom * 0.95f;
-    const float zDriftEnd = fullZoom * 1.06f;
-
-    float cx = fullCx;
-    float cy = fullCy;
-    float zoom = z0;
-
-    if (elapsed <= zoomStartT) {
-        const float p = std::clamp(elapsed / std::max(0.01f, zoomStartT), 0.0f, 1.0f);
-        const float ease = p * p * (3.0f - 2.0f * p);
-        cx = fullCx + (driftEndCx - fullCx) * ease;
-        cy = fullCy + (driftEndCy - fullCy) * ease;
-        zoom = z0 + (zDriftEnd - z0) * ease;
-    } else {
-        const float u = std::clamp((elapsed - zoomStartT) / std::max(0.01f, zoomEndT - zoomStartT), 0.0f, 1.0f);
-        const float ease = (u < 0.5f)
-            ? (4.0f * u * u * u)
-            : (1.0f - std::pow(-2.0f * u + 2.0f, 3.0f) * 0.5f);
-        cx = driftEndCx + (targetX - driftEndCx) * ease;
-        cy = driftEndCy + (targetY - driftEndCy) * ease;
-        zoom = zDriftEnd * std::pow(targetZoom / std::max(zDriftEnd, 0.001f), ease);
-    }
-
-    cs2dGame->RenderMapPreview(logicalW_, logicalH_, cx, cy, zoom, true);
+    const float z0 = fullZoom * .95f;
+    const float z1 = fullZoom * 1.06f;
+    const float targetZoom = std::max(VisibilityQuery::BaseZoomForViewport(logicalW_, logicalH_) * 1.12f, z1);
+    // During the scoreboard hold the UI pans across a single blurred overview.
+    // Resume drawing live geometry at exactly the final crop of that overview.
+    const bool approach = elapsed >= 3.45f;
+    const float u = std::clamp((elapsed - 3.45f) / 1.32f, 0.f, 1.f);
+    const float ease = u * u * (3.f - 2.f * u);
+    const float zoom = approach ? z1 * std::pow(targetZoom / z1, ease) : z0;
+    const float cx = fullCx + (targetX - fullCx) * ease;
+    const float cy = fullCy + (targetY - fullCy) * ease;
+    cs2dGame->RenderMapPreview(logicalW_, logicalH_, cx, cy, zoom, false);
 }
 
 void Engine::UpdateSideSpawnTransition() {
@@ -1622,7 +1655,7 @@ void Engine::OpenMapOverlay(MatchMode mode) {
 }
 
 void Engine::RestartCurrentMatch() {
-    if (!cs2dGame) return;
+    if (!cs2dGame || netActive_) return;
 
     // 重新开始 = 回到“进入游戏后的选阵营”阶段：
     // 不立刻重置对局；选完阵营后再重建首回合，保证回合数从 1 开始。
@@ -1657,6 +1690,7 @@ void Engine::StartMatch(MatchMode mode) {
 }
 
 void Engine::StartMatchWithMap(MatchMode mode, const std::string& mapFile, Team playerTeam) {
+    roundPayout_ = {};
     audioManager->StopEffects();
     StopMultiplayerSession();
     EnsureLlmInitialized();
@@ -1666,7 +1700,8 @@ void Engine::StartMatchWithMap(MatchMode mode, const std::string& mapFile, Team 
     const std::string mapRel = mapFile;
 
     // 模式必须在 LoadMap 之前设定（LoadMap → ResetToNewMatch 依赖 mode_）
-    cs2dGame->SetMatchMode(mode);
+    cs2dGame->SetMatchMode(mode, shortMatch_ && mode == MatchMode::BombDefusal
+        ? TeamManager::kShortScoreToWin : TeamManager::kScoreToWin);
 
     currentMapRel_ = mapRel;
 
@@ -1842,6 +1877,20 @@ void Engine::PrepareGameplayCamera(float dt, float interpolation) {
     if (!cs2dRenderer) return;
     cs2dRenderer->SetFrameDelta(dt);
     cs2dRenderer->FreezeCamera(currentState != PLAYING);
+    if (cs2dGame && cs2dGame->IsHalftime() && currentState == PLAYING) {
+        const float elapsed = cs2dGame->GetHalftimeElapsed();
+        if (!netActive_) {
+            halftimeVisualTime_ = elapsed + interpolation * MS_PER_UPDATE * .001f;
+        } else if (halftimeVisualTime_ < 0.f || std::abs(halftimeVisualTime_ - elapsed) > .2f) {
+            halftimeVisualTime_ = elapsed;
+        } else {
+            // Draw between network snapshots without changing the authoritative phase timer.
+            const float error = elapsed - halftimeVisualTime_;
+            halftimeVisualTime_ += dt * std::clamp(1.f + error * 3.f, .8f, 1.2f);
+        }
+        return;
+    }
+    halftimeVisualTime_ = -1.f;
     if (cs2dGame && currentState == PLAYING && !IsTransitionActive() &&
         !sideChoicePending_ && !sidePopupOpen_ && !cs2dGame->CameraPrepared()) {
         cs2dGame->PrepareCamera(logicalW_, logicalH_, interpolation);
@@ -1874,6 +1923,7 @@ void Engine::SyncAimCursor(float dt, bool commitAllowed) {
 }
 
 void Engine::Update(float dt) {
+    if (saveManager) saveManager->FlushIfDue(dt);
     if (llmController_ && (currentState == MAIN_MENU || netActive_ ||
         (coachOverride_ < 0 && !saveManager->GetSettings().singlePlayerLlm))) {
         cs2dGame->SetCoachLlm({});
@@ -1894,6 +1944,7 @@ void Engine::Update(float dt) {
         }
         if (netClient_) {
             netClient_->Poll(nowSec);
+            if (SyncReturnedLobby()) return;
             if (netClient_->State() == PixelNet::ClientConnState::Disconnected ||
                 netClient_->State() == PixelNet::ClientConnState::Rejected) {
                 netStatusText_ = netClient_->ErrorMessage();
@@ -2038,6 +2089,7 @@ void Engine::Update(float dt) {
         }
         const double pollNowSec = static_cast<double>(SDL_GetTicks64()) * 0.001;
         netClient_->Poll(pollNowSec);
+        if (SyncReturnedLobby()) return;
         if (netClient_->State() == PixelNet::ClientConnState::Disconnected ||
             netClient_->State() == PixelNet::ClientConnState::Rejected) {
             netStatusText_ = netClient_->ErrorMessage();
@@ -2092,6 +2144,11 @@ void Engine::Update(float dt) {
     }
 #endif
 
+    if (cs2dGame->IsPractice() && !best_.lineup && cs2dGame->PracticeData().qualified) {
+        best_.lineup = true;
+        best_.Save(bestPath_);
+    }
+
     // ---- 比赛结束：短暂停顿后进入结算页（不再自动弹回主菜单）----
     // 注意：这段必须放在 Update 里（HandleInput 里会被提前 return 掉），
     // 并且要在 cs2dGame->Update 之后，才能读到本帧刚累加的 matchOverTimer。
@@ -2099,7 +2156,10 @@ void Engine::Update(float dt) {
         // 留 1.2s 给最后的击杀/拆包播报播完，再切结算页；
         // 切页本身走 Engine 的全局 0.9s 黑场软切（和其它页面一致）。
         constexpr float kSettleDelay = 1.2f;
-        if (cs2dGame->GetMatchOverTimer() >= kSettleDelay && !cs2dGame->IsDeathFreeze()) {
+        const bool waitingForVoice = audioManager->ObjectiveVoicePlaying() ||
+            (cs2dGame->ClientView().HasPendingRoundVoice() &&
+             audioManager->HasRoundVoice(cs2dGame->GetLastRoundWinner() == cs2dGame->GetPlayer().team));
+        if (cs2dGame->GetMatchOverTimer() >= kSettleDelay && !cs2dGame->IsDeathFreeze() && !waitingForVoice) {
             RecordMatchHistory(false);
             std::cout << "[CS2D] 比赛结束，进入结算页" << std::endl;
             CloseBuyMenu();
@@ -2358,11 +2418,56 @@ void Engine::RenderSettingsPreviews() {
     SDL_GetRenderDrawBlendMode(renderer,&blend);
     Uint8 red, green, blue, alpha;
     SDL_GetRenderDrawColor(renderer, &red, &green, &blue, &alpha);
-    const auto& settings=saveManager->GetSettings();
-    if (loadedSettingsRadarMap_ != settingsRadarMapIndex_) {
-        loadedSettingsRadarMap_ = settingsRadarMapIndex_;
+    const auto& settings = saveManager->GetSettings();
+    const int safeRadarIdx = std::clamp(settingsRadarMapIndex_, 0, kMapCatalogCount - 1);
+    // 组合影响预览图的参数指纹：设置页静态停留时不每帧重绘 3 张 640x240 离屏纹理
+    auto hashCombine = [](std::uint64_t& h, std::uint64_t v) {
+        h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+    };
+    std::uint64_t fp = 0x517cc1b727220a95ull;
+    hashCombine(fp, static_cast<std::uint64_t>(safeRadarIdx));
+    hashCombine(fp, static_cast<std::uint64_t>(settings.crossR) | (static_cast<std::uint64_t>(settings.crossG) << 8) |
+                    (static_cast<std::uint64_t>(settings.crossB) << 16) | (static_cast<std::uint64_t>(settings.crossA) << 24));
+    hashCombine(fp, static_cast<std::uint64_t>(std::lround(settings.crossThickness * 100.0f)));
+    hashCombine(fp, static_cast<std::uint64_t>(std::lround(settings.crossLength * 100.0f)));
+    hashCombine(fp, static_cast<std::uint64_t>(std::lround(settings.crossGap * 100.0f)));
+    hashCombine(fp, static_cast<std::uint64_t>(settings.crossCenterDot ? 1 : 0));
+    hashCombine(fp, static_cast<std::uint64_t>(settings.aimLine ? 1 : 0));
+    hashCombine(fp, static_cast<std::uint64_t>(settings.aimLineStyle.solid.r) |
+                    (static_cast<std::uint64_t>(settings.aimLineStyle.solid.g) << 8) |
+                    (static_cast<std::uint64_t>(settings.aimLineStyle.solid.b) << 16) |
+                    (static_cast<std::uint64_t>(settings.aimLineStyle.solid.a) << 24));
+    hashCombine(fp, static_cast<std::uint64_t>(settings.aimLineStyle.hidden.r) |
+                    (static_cast<std::uint64_t>(settings.aimLineStyle.hidden.g) << 8) |
+                    (static_cast<std::uint64_t>(settings.aimLineStyle.hidden.b) << 16) |
+                    (static_cast<std::uint64_t>(settings.aimLineStyle.hidden.a) << 24));
+    hashCombine(fp, static_cast<std::uint64_t>(std::lround(settings.aimLineStyle.solidThickness * 100.0f)));
+    hashCombine(fp, static_cast<std::uint64_t>(std::lround(settings.aimLineStyle.hiddenThickness * 100.0f)));
+    hashCombine(fp, static_cast<std::uint64_t>(std::lround(settings.aimLineStyle.dashLength * 100.0f)));
+    hashCombine(fp, static_cast<std::uint64_t>(std::lround(settings.aimLineStyle.gapLength * 100.0f)));
+    hashCombine(fp, static_cast<std::uint64_t>(settings.radarHudSize));
+    hashCombine(fp, static_cast<std::uint64_t>(std::lround(settings.radarMapZoom * 100.0f)));
+    hashCombine(fp, static_cast<std::uint64_t>(settings.radarPlayerCentered ? 1 : 0) |
+                    (static_cast<std::uint64_t>(settings.radarRotateWithPlayer ? 2 : 0)) |
+                    (static_cast<std::uint64_t>(settings.radarBlendBg ? 4 : 0)) |
+                    (static_cast<std::uint64_t>(settings.radarBgAlpha) << 8));
+    hashCombine(fp, static_cast<std::uint64_t>(std::lround(g_uiScale * 1000.0f)));
+    const bool allTexturesReady = settingsPreviewTex_[0] && settingsPreviewTex_[1] && settingsPreviewTex_[2];
+    if (settingsPreviewValid_ && allTexturesReady && fp == settingsPreviewFingerprint_ &&
+        loadedSettingsRadarMap_ == safeRadarIdx) {
+        SDL_SetRenderTarget(renderer, target);
+        SDL_RenderSetScale(renderer, sx, sy);
+        SDL_RenderSetViewport(renderer, &viewport);
+        SDL_RenderSetClipRect(renderer, clipped ? &clip : nullptr);
+        SDL_SetRenderDrawBlendMode(renderer, blend);
+        SDL_SetRenderDrawColor(renderer, red, green, blue, alpha);
+        return;
+    }
+
+    if (loadedSettingsRadarMap_ != safeRadarIdx || !settingsRadarRenderer_) {
+        loadedSettingsRadarMap_ = safeRadarIdx;
         CS2DMapData map;
-        const auto& choice = kMapCatalog[settingsRadarMapIndex_];
+        const auto& choice = kMapCatalog[safeRadarIdx];
         if (TMJParser::Parse(PathUtils::ResolveAppPath(choice.tmj), map) && settingsRadarWorld_.Build(map)) {
             if (!settingsRadarRenderer_) {
                 settingsRadarRenderer_ = std::make_unique<CS2DRenderer>();
@@ -2407,6 +2512,8 @@ void Engine::RenderSettingsPreviews() {
                 size,settings.radarMapZoom,true,640,240);
         }
     }
+    settingsPreviewFingerprint_ = fp;
+    settingsPreviewValid_ = true;
     SDL_SetRenderTarget(renderer,target);
     SDL_RenderSetScale(renderer,sx,sy);
     SDL_RenderSetViewport(renderer,&viewport);
@@ -2416,6 +2523,26 @@ void Engine::RenderSettingsPreviews() {
 }
 
 void Engine::Render() {
+    if (window && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) {
+        lastRenderTicks_ = SDL_GetTicks64();
+        return;
+    }
+
+    // 离开设置页/结算页时主动回收重型离屏预览纹理（合计可释放 ~26MB 显存）
+    if (currentState != SETTINGS && (settingsRadarRenderer_ || settingsPreviewTex_[0])) {
+        settingsRadarRenderer_.reset();
+        loadedSettingsRadarMap_ = -1;
+        for (auto*& preview : settingsPreviewTex_) {
+            if (preview) { SDL_DestroyTexture(preview); preview = nullptr; }
+        }
+        settingsPreviewValid_ = false;
+    }
+    if (currentState != MATCH_END && showcaseTextures_[0]) {
+        for (auto*& texture : showcaseTextures_) {
+            if (texture) { SDL_DestroyTexture(texture); texture = nullptr; }
+        }
+        showcaseStarted_ = 0;
+    }
 
     const Uint64 nowTicks = SDL_GetTicks64();
     float frameDt = lastRenderTicks_ > 0
@@ -2522,12 +2649,20 @@ void Engine::Render() {
     }
     SDL_RenderClear(renderer);
 
+    const bool halftime = cs2dGame && cs2dGame->IsHalftime() && currentState == PLAYING;
+    const float halftimeTime = halftime ? 4.8f * std::clamp(
+        (halftimeVisualTime_ >= 0.f ? halftimeVisualTime_ : cs2dGame->GetHalftimeElapsed()) /
+        cs2dGame->GetHalftimeDuration(), 0.f, 1.f) : 0.f;
+    const bool holdingMap = halftime && sceneReady && !matchLoading &&
+                            halftimeTime >= .45f && halftimeTime < 3.45f;
+    if (!holdingMap) imGuiUI->InvalidateHalftimeBackdrop();
+    SDL_Texture* cachedMap = holdingMap ? imGuiUI->HalftimeBackdrop(targetSceneW, targetSceneH) : nullptr;
     const bool gameplayVisible = (currentState == PLAYING || currentState == PAUSED ||
                                   currentState == RESTART_CONFIRM ||
                                   currentState == MATCH_END ||
                                   currentState == EXIT_CONFIRM);
 
-    if (gameplayVisible) {
+    if (gameplayVisible && !cachedMap) {
         // 当物理输出分辨率与游戏逻辑画布不同（如高分屏 2560x1600 或 renderScale < 100%）时，
         // 游戏世界先渲染到 logicalW_ x logicalH_ 的离屏纹理，再铺满物理 sceneTex_，
         // 保证世界渲染缩放与像素行为完全不变，同时让上层 ImGui UI 保持 1:1 物理像素锐利。
@@ -2555,11 +2690,35 @@ void Engine::Render() {
             DrawSideMapPreview();
         } else if (halftimePreview) {
             showcaseStarted_=0;
-            DrawHalftimeMapBackdrop();
+            DrawHalftimeMapBackdrop(halftimeTime);
         } else {
             showcaseStarted_=0;
             // 阵亡定格期内画面照常直播：镜头固定（PrepareCamera 提前返回），
             // 世界每帧重新渲染，BOT 走位/炸弹计时/伤害数字实时推进。
+            // 单机战术标点在绘制雷达之前同步，避免被 Update() 清空导致雷达标点消失
+            if (!netActive_) {
+                const double radarNowSec = static_cast<double>(SDL_GetTicks64()) * 0.001;
+                localPings_.erase(
+                    std::remove_if(localPings_.begin(), localPings_.end(),
+                                   [radarNowSec](const LocalTacticalPing& p) { return radarNowSec >= p.expiresSec; }),
+                    localPings_.end());
+                cs2dOverlay.extraRadarDots.clear();
+                for (const auto& ping : localPings_) {
+                    CS2DRenderer::RadarDot rd;
+                    rd.x = ping.x;
+                    rd.y = ping.y;
+                    rd.shape = CS2DRenderer::RadarDot::Shape::TacticalPing;
+                    const float remain = static_cast<float>(std::max(0.0, ping.expiresSec - radarNowSec));
+                    rd.alpha = static_cast<Uint8>(std::clamp(remain, 0.0f, 1.0f) * 255.0f);
+                    switch (ping.kind) {
+                        case 0: rd.r = 246; rd.g = 78;  rd.b = 78;  break;
+                        case 1: rd.r = 72;  rd.g = 198; rd.b = 248; break;
+                        case 2: rd.r = 250; rd.g = 188; rd.b = 56;  break;
+                        default: rd.r = 94; rd.g = 224; rd.b = 134; break;
+                    }
+                    cs2dOverlay.extraRadarDots.push_back(rd);
+                }
+            }
             cs2dGame->Render(logicalW_, logicalH_);
             if (!sideChoicePending_ && !cs2dGame->IsDeathFreeze()) {
                 cs2dOverlay.Render(cs2dRenderer.get(), cs2dGame.get(), logicalW_, logicalH_);
@@ -2590,14 +2749,16 @@ void Engine::Render() {
         GameUI::HistoryCtx hctx;
         hctx.backRequested = inputManager->IsPauseToggleRequested();
         hctx.records = &history_;
-        gameUI->DrawHistory(hctx, BuildActions());
+        hctx.best = best_;
+        gameUI->DrawHistory(hctx, GetActions());
     } else if (currentState == MAP_SELECT) {
         GameUI::MapSelectCtx mctx;
         mctx.selected = mapSelectIndex_;
+        mctx.shortMatch = shortMatch_;
         for (int i = 0; i < kMapCatalogCount && i < 8; ++i) {
             mctx.previewTex[i] = mapPreviewTex_[i];
         }
-        gameUI->DrawMapSelect(mctx, BuildActions());
+        gameUI->DrawMapSelect(mctx, GetActions());
     } else if (currentState == MAIN_MENU || currentState == OFFLINE_HUB ||
         currentState == ONLINE_HUB || currentState == LOADOUT ||
         currentState == SETTINGS || currentState == PAUSED ||
@@ -2841,13 +3002,13 @@ void Engine::Render() {
             ctx.mapOverlayCount = mapOverlayCount_;
             if (mapOverlayMode_ == MatchMode::BombDefusal) {
                 ctx.mapOverlayTitle = "选择地图";
-                ctx.mapOverlaySubtitle = "爆破模式";
+                ctx.mapOverlaySubtitle = shortMatch_ ? "短时赛 · 抢 5" : "标准爆破 · 抢 13";
             } else if (mapOverlayMode_ == MatchMode::TeamElimination) {
                 ctx.mapOverlayTitle = "选择地图";
                 ctx.mapOverlaySubtitle = "团队歼灭";
             } else if (mapOverlayMode_ == MatchMode::Practice) {
                 ctx.mapOverlayTitle = "选择地图";
-                ctx.mapOverlaySubtitle = "跑图模式";
+                ctx.mapOverlaySubtitle = "投掷训练与靶场";
             } else {
                 ctx.mapOverlayTitle = "选择地图";
                 ctx.mapOverlaySubtitle = "死斗模式";
@@ -2860,7 +3021,7 @@ void Engine::Render() {
         }
 
         if (currentState == LOADOUT) {
-            gameUI->DrawLoadout(ctx, BuildActions());
+            gameUI->DrawLoadout(ctx, GetActions());
         } else {
             ctx.netStatusText = netStatusText_;
             ctx.netError = netStatusError_;
@@ -2873,6 +3034,7 @@ void Engine::Render() {
             }
             if (ctx.netInLobby && netClient_) {
                 const auto& r = netClient_->Roster();
+                ctx.lobbyShortMatch = netClient_->ScoreToWin() == TeamManager::kShortScoreToWin;
                 ctx.lobbyRoomName = r.roomName;
                 ctx.lobbyMapId = r.mapId.empty() ? netClient_->MapId() : r.mapId;
                 ctx.lobbyBotFill = r.botFill;
@@ -2917,7 +3079,7 @@ void Engine::Render() {
                     ctx.discoveredRooms.push_back(std::move(rv));
                 }
             }
-            gameUI->DrawMenu(ctx, BuildActions());
+            gameUI->DrawMenu(ctx, GetActions());
         }
 
         if (menuCameraTransition_ &&
@@ -3001,6 +3163,17 @@ void Engine::Render() {
                 hovered3D_ = -1;
             }
         }
+    } else if (halftime) {
+        GameUI::HalftimeCtx hctx;
+        hctx.elapsed = halftimeTime;
+        hctx.cachedMap = cachedMap;
+        hctx.afterScoreT = cs2dGame->GetScoreT();
+        hctx.afterScoreCT = cs2dGame->GetScoreCT();
+        hctx.beforeScoreT = hctx.afterScoreCT;
+        hctx.beforeScoreCT = hctx.afterScoreT;
+        hctx.afterPlayerTeam = cs2dGame->GetPlayer().team;
+        hctx.beforePlayerTeam = TeamManager::Opponent(hctx.afterPlayerTeam);
+        gameUI->DrawHalftimeOverlay(hctx);
     } else {
         GameUI::InGameCtx ictx;
         ictx.bindings = &saveManager->GetSettings().bindings;
@@ -3071,11 +3244,43 @@ void Engine::Render() {
         ictx.scoreT           = cs2dGame->GetScoreT();
         ictx.scoreCT          = cs2dGame->GetScoreCT();
         ictx.roundNumber      = cs2dGame->GetRoundNumber();
-        ictx.roundRemainingSec = static_cast<int>(cs2dGame->GetRoundRemaining());
+        ictx.shortMatch       = cs2dGame->IsShortMatch();
+        ictx.departureSec = static_cast<int>(std::ceil(cs2dGame->DepartureRemaining()));
+        ictx.roundRemainingSec = static_cast<int>(std::ceil(cs2dGame->GetRoundRemaining()));
+        if (cs2dGame->GetPlayer().alive && !cs2dGame->IsHalftime() && !cs2dGame->IsRoundDecided() &&
+            !cs2dGame->IsMatchOver() && !buyMenuOpen_) {
+            const auto remaining = cs2dGame->BuyRemaining();
+            const bool notice = SDL_GetTicks64() < buyNoticeUntil_;
+            if (remaining == 0) {
+                if (notice) ictx.buyHint = "本回合购买时间已结束";
+            } else if (!cs2dGame->IsPlayerInBuyZone()) {
+                if (notice) ictx.buyHint = "已离开购买区，请返回基地";
+            } else if (remaining > 0 || notice) {
+                ictx.buyAvailable = true;
+                const auto key = saveManager->GetSettings().bindings[GameAction::Buy].Label();
+                ictx.buyHint = "[" + key + "] 基地内可购买";
+                if (remaining > 0)
+                    ictx.buyHint += "  ·  剩 " + std::to_string(static_cast<int>(std::ceil(remaining))) + " 秒";
+            }
+        }
         ictx.roundPhase = static_cast<int>(cs2dGame->GetRoundPhase());
         ictx.aliveT           = cs2dGame->AliveCount(Team::T);
         ictx.aliveCT          = cs2dGame->AliveCount(Team::CT);
-        ictx.money            = status.money;
+        ictx.money = status.money;
+        // 观战或接管队友时，回合结算仍展示自己账户的实际入账。
+        const ActorId home = cs2dGame->HomeActorId();
+        if (const auto* p = cs2dGame->FindActor(home)) {
+            ictx.payout = roundPayout_.Update(home, ictx.roundNumber, p->money, p->report, ImGui::GetTime());
+            if (ictx.payout.active) {
+                ictx.money = p->money;
+                const auto& cash = p->report.last;
+                if (cash.reset == Earnings::Half || cash.reset == Earnings::Decider)
+                    ictx.payoutNote = std::string(cash.reset == Earnings::Half ? "换边 $" : "决胜 $") +
+                                      std::to_string(cash.next);
+                else if (cash.capped > 0)
+                    ictx.payoutNote = "已达上限";
+            }
+        }
         ictx.armor            = status.armor;
         ictx.grenadeCount     = status.grenadeCount;
         ictx.health           = status.health;
@@ -3175,6 +3380,8 @@ void Engine::Render() {
         if (currentState == MATCH_END) {
             // 结算页：HUD 隐藏，只留压暗的对局画面 + 记分板
             GameUI::MatchEndCtx mctx;
+            mctx.online = netActive_;
+            mctx.hosting = netIsHost_;
             mctx.mapName  = currentMapRel_;
             const auto slash = mctx.mapName.find_last_of("/\\");
             if (slash != std::string::npos) mctx.mapName = mctx.mapName.substr(slash + 1);
@@ -3200,18 +3407,7 @@ void Engine::Render() {
                 v.isPlayer = r.isPlayer;
                 mctx.rows.push_back(std::move(v));
             }
-            gameUI->DrawMatchEnd(mctx, BuildActions());
-        } else if (cs2dGame->IsHalftime()) {
-            GameUI::HalftimeCtx hctx;
-            hctx.elapsed = cs2dGame->GetHalftimeElapsed();
-            hctx.duration = cs2dGame->GetHalftimeDuration();
-            hctx.afterScoreT = cs2dGame->GetScoreT();
-            hctx.afterScoreCT = cs2dGame->GetScoreCT();
-            hctx.beforeScoreT = hctx.afterScoreCT;
-            hctx.beforeScoreCT = hctx.afterScoreT;
-            hctx.afterPlayerTeam = cs2dGame->GetPlayer().team;
-            hctx.beforePlayerTeam = TeamManager::Opponent(hctx.afterPlayerTeam);
-            gameUI->DrawHalftimeOverlay(hctx);
+            gameUI->DrawMatchEnd(mctx, GetActions());
         } else if (!sideChoicePending_ && !sidePopupOpen_) {
             gameUI->DrawInGame(ictx, imGuiUI.get());
         }
@@ -3230,7 +3426,7 @@ void Engine::Render() {
                 break;
             }
         }
-        gameUI->DrawSidePopup(sctx, BuildActions(), sidePopupAlpha_);
+        gameUI->DrawSidePopup(sctx, GetActions(), sidePopupAlpha_);
     }
 
     const bool halftimeOverlayActive = cs2dGame && cs2dGame->IsHalftime();
@@ -3243,7 +3439,12 @@ void Engine::Render() {
     if (currentState == PLAYING && cs2dGame->GetPlayer().alive && !sideChoicePending_ && !sidePopupOpen_ && !halftimeOverlayActive) {
         gameUI->DrawDamageDirections(cs2dGame->GetDamageDirections());
     }
-    if (saveManager->GetSettings().combatHintsVisible && currentState == PLAYING &&
+    if (currentState == PLAYING && cs2dGame->IsPractice() && !netActive_ && !buyMenuOpen_ &&
+        !sidePopupOpen_ && !sideChoicePending_ && !showScoreboard_ && !chatInputOpen_) {
+        gameUI->DrawPractice(*cs2dGame, *cs2dRenderer, logicalW_, logicalH_,
+            saveManager->GetSettings().bindings,saveManager->GetSettings().combatHintsVisible);
+    }
+    if (!cs2dGame->IsPractice() && saveManager->GetSettings().combatHintsVisible && currentState == PLAYING &&
         cs2dGame->GetPlayer().alive && !buyMenuOpen_ && !sideChoicePending_ && !sidePopupOpen_ && !halftimeOverlayActive) {
         gameUI->DrawCombatHints(saveManager->GetSettings().bindings);
     }
@@ -3362,10 +3563,10 @@ void Engine::Render() {
             gameUI->DrawPingWheel(pctx);
         }
     }
+    // 本地和联机共用左下角信息栏。无线电只在本机显示，不写入网络聊天记录。
+    GameUI::ChatHudCtx cctx;
     if (netActive_ && netClient_ && currentState == PLAYING) {
         const double hudNowSec = static_cast<double>(SDL_GetTicks64()) * 0.001;
-        // 3. 局内聊天记录与输入框（Y 全局 / U 队伍）
-        GameUI::ChatHudCtx cctx;
         cctx.inputOpen = chatInputOpen_;
         cctx.teamOnly = chatTeamOnly_;
         for (const auto& msg : netClient_->ChatMessages()) {
@@ -3393,8 +3594,17 @@ void Engine::Render() {
             closeChatInput();
         };
         cctx.onCancel = closeChatInput;
-        gameUI->DrawChatHud(cctx);
     }
+    if (currentState == PLAYING && !sideChoicePending_ && !sidePopupOpen_ && !halftimeOverlayActive &&
+        !buyMenuOpen_ && !cs2dGame->ClientView().RadioMessages().empty()) {
+        const auto chatCount = cctx.lines.size();
+        for (const auto& message : cs2dGame->ClientView().RadioMessages())
+            cctx.lines.push_back({message.sender, message.text, 0, true, message.ageSec, true});
+        if (chatCount)
+            std::inplace_merge(cctx.lines.begin(), cctx.lines.begin() + chatCount, cctx.lines.end(),
+                               [](const auto& a, const auto& b) { return a.ageSec > b.ageSec; });
+    }
+    if (cctx.inputOpen || !cctx.lines.empty()) gameUI->DrawChatHud(cctx);
     imGuiUI->EndFrame();
 
     if (sceneReady) {
@@ -3463,6 +3673,7 @@ void Engine::Render() {
 // ============================================================================
 
 void Engine::LoadAudioConfig() {
+    audioConfigLoaded_ = true;
     const std::string path = PathUtils::ResolveWritablePath("audio_config.ini");
     IniFile ini = IniFile::Load(path);
     if (!ini.IsLoaded()) return;
@@ -3488,7 +3699,7 @@ void Engine::LoadAudioConfig() {
 }
 
 void Engine::SaveAudioConfig() {
-    if (!audioManager) return;
+    if (!audioManager || !audioConfigLoaded_) return;
     IniFile ini;
     ini.SetInt ("audio", "master",      audioManager->GetMasterVolume());
     ini.SetInt ("audio", "music",       audioManager->GetMusicVolume());
@@ -3579,14 +3790,15 @@ void Engine::RenderBuyMenu() {
     bctx.closeBinding = saveManager->GetSettings().bindings[GameAction::Buy].Label();
     bctx.money  = cs2dGame->GetPlayerMoney();
     bctx.roundNumber = cs2dGame->GetRoundNumber();
-    bctx.buyRemaining = std::max(0.0f, Tuning::BuyWindowSeconds - cs2dGame->GetRoundElapsed());
-    if (cs2dGame->IsDeathMatch()) bctx.buyRemaining = -1;
+    bctx.buyRemaining = cs2dGame->BuyRemaining();
+    bctx.departureSec = static_cast<int>(std::ceil(cs2dGame->DepartureRemaining()));
     bctx.canBuy = true;
 
     const CS2DGame::Player& p = cs2dGame->GetPlayer();
     bctx.playerTeam = p.team;
     bctx.loadout = cs2dGame->LoadoutForTeam(p.team);
     bctx.windowFocused = inputManager ? inputManager->HasWindowFocus() : true;
+    bctx.report = &cs2dGame->GetPlayer().report;
     bctx.suppressNav = buyMenuOpenedThisFrame_;
     buyMenuOpenedThisFrame_ = false;
     bctx.onClose = [this] { CloseBuyMenu(); };
@@ -3758,13 +3970,14 @@ void Engine::RecordMatchHistory(bool abandoned) {
     r.time = buf;
 
     switch (cs2dGame->GetMatchMode()) {
-        case MatchMode::BombDefusal:    r.modeId = "bomb";     break;
+        case MatchMode::BombDefusal:    r.modeId = cs2dGame->IsShortMatch() ? "bomb_short" : "bomb";     break;
         case MatchMode::TeamElimination: r.modeId = "elim";    break;
         case MatchMode::DeathMatch:     r.modeId = "dm";       break;
         case MatchMode::Practice:       r.modeId = "practice"; break;
-        default:                        r.modeId = "bomb";     break;
+        default:                        r.modeId = cs2dGame->IsShortMatch() ? "bomb_short" : "bomb";     break;
     }
 
+    if (auto* home = cs2dGame->FindActor(cs2dGame->HomeActorId())) r.report = home->report;
     r.mapId   = currentMapId_;
     r.scoreT  = cs2dGame->GetScoreT();
     r.scoreCT  = cs2dGame->GetScoreCT();
@@ -3793,8 +4006,12 @@ void Engine::RecordMatchHistory(bool abandoned) {
         r.result = (winner == Team::None) ? "draw" : (winner == mine ? "win" : "lose");
     }
 
+    if (best_.Update(r)) best_.Save(bestPath_);
     MatchHistory::Append(historyPath_, r);
-    history_ = MatchHistory::Load(historyPath_);
+    history_.push_back(r);
+    if (history_.size() > static_cast<size_t>(MatchHistory::kMaxRecords)) {
+        history_.erase(history_.begin());
+    }
 
     std::cout << "[History] 已记录: " << r.time << " " << r.modeId << " "
               << r.mapId << " " << r.scoreT << ":" << r.scoreCT

@@ -163,7 +163,7 @@ std::vector<CS2DRenderer::RadarDot> CS2DOverlay::CollectRadarDots(const CS2DGame
         if (carrier != kInvalidActorId && contact.id == carrier) {
             dots.push_back({contact.x, contact.y, 255, 170, 60, alpha, Shape::Carrier});
         } else {
-            dots.push_back({contact.x, contact.y, 235, 75, 70, alpha});
+            dots.push_back({contact.x, contact.y, 235, 75, 70, alpha, Shape::Enemy});
         }
     }
     if (myTeam == Team::T) {
@@ -197,8 +197,9 @@ void CS2DOverlay::Render(CS2DRenderer* renderer, CS2DGame* game, int viewW, int 
         // 开火后坐力额外张开的量单独相加（与移动扩散互不覆盖）。
         const float moveBloom = game->GetCrosshairBloom();
         const float recoilBloom = game->GetRecoilBloom();
-        crosshairGap += (moveBloom + recoilBloom) *
-                        Tuning::CrosshairBloomMaxPx * g_uiScale;
+        const float kick = game->ClientView().GetShotFeedback(game->GetPlayer()).kick;
+        crosshairGap += (moveBloom * Tuning::CrosshairBloomMaxPx + recoilBloom * 12.f +
+                         kick * (game->reducedShake ? .6f : 2.2f)) * g_uiScale;
     }
     const bool localAimVisible = game->GetPlayer().alive && !game->IsSpectating();
     if (!scoped && localAimVisible) {
@@ -227,11 +228,15 @@ void CS2DOverlay::Render(CS2DRenderer* renderer, CS2DGame* game, int viewW, int 
         if (hm > 0.0f && localAimVisible) {
             const auto kind = game->GetHitMarkerKind();
             const bool kill = kind == CS2DGame::HitMarkerKind::Kill;
-            const SDL_Color color = kill ? SDL_Color{244, 83, 72, 255} :
+            const bool head = game->ClientView().HitMarkerHeadshot();
+            const SDL_Color color = kill ? SDL_Color{255, 84, 66, 255} :
+                head ? SDL_Color{255, 202, 81, 255} :
                 kind == CS2DGame::HitMarkerKind::Armor ? SDL_Color{110, 193, 255, 255} : SDL_Color{255, 255, 255, 255};
-            const float k = std::min(1.0f, hm / (kill ? 0.30f : 0.18f));
-            renderer->DrawHitMarker(reticleX, reticleY, g_uiScale * (kill ? 1.5f : 1.0f),
-                                    static_cast<Uint8>(220.0f * k), color);
+            const float duration = kill ? .30f : .18f;
+            const float punch = std::clamp(1.f - (duration - hm) / .085f, 0.f, 1.f);
+            const float scale = (kill ? 1.40f : 1.f) + (head ? .17f : 0.f) + .37f * punch * punch;
+            renderer->DrawHitMarker(reticleX, reticleY, g_uiScale * scale,
+                                    Uint8(255 * std::min(1.f, hm / (duration - .055f))), color);
         }
     }
 

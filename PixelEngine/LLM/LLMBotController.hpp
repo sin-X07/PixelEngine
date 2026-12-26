@@ -18,6 +18,7 @@
 #include <string>
 #include <thread>
 #include <mutex>
+#include <condition_variable>
 #include <deque>
 #include <atomic>
 #include <functional>
@@ -79,7 +80,7 @@ public:
 
 
     // 是否正在等待决策中
-    bool IsBusy() const { return busy_.load(); }
+    bool IsBusy() const { return inFlight_.load() > 0; }
     // 等待队列清空且没有在途请求（销毁 CS2DGame 前必须调用，否则回调会访问已释放对象）
     bool WaitIdle(int timeoutMs);
 
@@ -111,7 +112,8 @@ private:
     unsigned long ReadPidFile() const;   // 0 = 无 / 已失效
     void RemovePidFile();
 
-    void WorkerLoop();
+    void WorkerLoop(int workerIdx);
+    void EnsureWorkersLocked();
 
     std::string serverUrl_;
     std::atomic<bool> ready_{false};
@@ -138,6 +140,7 @@ private:
     };
     std::deque<PendingRequest> queue_;
     mutable std::mutex mutex_;
+    std::condition_variable cv_;
 
     // 工作线程数 = 服务端并行槽数（评估时可设 4/8，让多局并行跑）
     int kWorkers_ = 2;

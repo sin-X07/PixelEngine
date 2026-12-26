@@ -198,6 +198,10 @@ bool LoopbackTransport::Send(PeerId peer, Channel channel, DeliveryMode /*mode*/
     peerState.stats.bytesReceived += size;
     ++peerState.stats.packetsReceived;
 
+    constexpr std::size_t kMaxInboxPackets = 4096;
+    if (peerState.inbox.size() >= kMaxInboxPackets) {
+        return false;
+    }
     peerState.inbox.push_back(std::move(pkt));
     return true;
 }

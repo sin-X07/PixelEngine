@@ -7,6 +7,7 @@ void InputManager::ResetPerFrameActions() {
     pressed_.fill(false);
     released_.fill(false);
     helpRequested = false;
+    practiceKey = -1;
     netDiagRequested = false;
     chatAllRequested = false;
     chatTeamRequested = false;
@@ -30,7 +31,9 @@ void InputManager::ProcessEvents(SDL_Renderer* renderer) {
         if (event.type == SDL_QUIT) quitRequested = true;
         if (event.type == SDL_WINDOWEVENT) {
             if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) windowFocused = true;
-            if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+            if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+                event.window.event == SDL_WINDOWEVENT_MINIMIZED ||
+                event.window.event == SDL_WINDOWEVENT_HIDDEN) {
                 windowFocused = false;
                 held_.fill(false); pressed_.fill(false); released_.fill(false);
                 wheelSteps_ = 0;
@@ -70,6 +73,8 @@ void InputManager::ProcessEvents(SDL_Renderer* renderer) {
             netDiagRequested = true;
         }
         if (down && gameplayContext && bindings.Conflict(input, -1) < 0) {
+            const auto keys = bindings.PracticeKeys();
+            for (int i=0; i<int(keys.size()); ++i) if (input == keys[i]) practiceKey = i;
             if (input == InputBinding(SDL_SCANCODE_Y)) chatAllRequested = true;
             else if (input == InputBinding(SDL_SCANCODE_U)) chatTeamRequested = true;
         }

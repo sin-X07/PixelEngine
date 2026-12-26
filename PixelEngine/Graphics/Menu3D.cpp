@@ -8,6 +8,8 @@
 #include <cstring>
 #include <iostream>
 #include <future>
+#include <string_view>
+#include <unordered_map>
 
 #ifndef GL_MULTISAMPLE
 #define GL_MULTISAMPLE 0x809D
@@ -27,7 +29,21 @@ void CapMenuSize(int& width, int& height) {
 
 template<class Function>
 Function GlProc(const char* name) {
-    return reinterpret_cast<Function>(SDL_GL_GetProcAddress(name));
+    static SDL_GLContext cachedCtx = nullptr;
+    static std::unordered_map<std::string_view, void*> cache;
+    const SDL_GLContext curCtx = SDL_GL_GetCurrentContext();
+    if (curCtx != cachedCtx) {
+        cache.clear();
+        cachedCtx = curCtx;
+    }
+    const std::string_view key(name);
+    auto it = cache.find(key);
+    if (it != cache.end()) {
+        return reinterpret_cast<Function>(it->second);
+    }
+    void* ptr = SDL_GL_GetProcAddress(name);
+    cache.emplace(key, ptr);
+    return reinterpret_cast<Function>(ptr);
 }
 
 constexpr char kSurfaceVertex[] = R"GLSL(
@@ -960,8 +976,9 @@ bool Menu3D::Initialize(SDL_Renderer* mainRenderer, int width, int height) {
     CaptureScenePreviews();
     ready_ = true;
 
+    const char* glVer = reinterpret_cast<const char*>(glGetString(GL_VERSION));
     std::cout << "[Menu3D] 实时 3D 背景就绪 (" << width_ << "x" << height_
-              << ", GL " << reinterpret_cast<const char*>(glGetString(GL_VERSION))
+              << ", GL " << (glVer ? glVer : "unknown")
               << ")" << std::endl;
     return true;
 }
@@ -1004,7 +1021,10 @@ void Menu3D::FollowOutputSize() {
     flipped_.resize(pixels_.size());
     ResizeBloomTargets();
     ResizeSpotlightTargets();
-    CaptureScenePreviews();
+    // 场景预览仅用于右上角小卡片，首次抓取后不再随窗口 resize 重复渲染与分配 25MB 纹理
+    if (!scenePreviews_[0] && !scenePreviews_[1] && !scenePreviews_[2]) {
+        CaptureScenePreviews();
+    }
 }
 
 bool Menu3D::InitGL() {
@@ -1368,7 +1388,8 @@ void Menu3D::InitShadowMap(unsigned int& framebuffer, unsigned int& depth, int s
 
 void Menu3D::Shutdown() {
     ready_ = false;
-    if (glContext_) SDL_GL_MakeCurrent(glWindow_, glContext_);
+    shadowBakedScene_ = -1;
+    const bool glActive = glContext_ && glWindow_ && (SDL_GL_MakeCurrent(glWindow_, glContext_) == 0);
     focusWeapons_.clear();
     chickens_.clear();
     for (auto& environment : environments_) environment.reset();
@@ -1377,26 +1398,33 @@ void Menu3D::Shutdown() {
         preview = nullptr;
     }
     if (texture_) { SDL_DestroyTexture(texture_); texture_ = nullptr; }
-    ReleaseAtmosphereResources();
-    if (chickenProgram_) GlProc<PFNGLDELETEPROGRAMPROC>("glDeleteProgram")(chickenProgram_);
-    chickenProgram_ = 0;
-    if (volumeProgram_) GlProc<PFNGLDELETEPROGRAMPROC>("glDeleteProgram")(volumeProgram_);
-    if (spotFramebuffer_) GlProc<PFNGLDELETEFRAMEBUFFERSPROC>("glDeleteFramebuffers")(1, &spotFramebuffer_);
-    if (volumeFramebuffer_) GlProc<PFNGLDELETEFRAMEBUFFERSPROC>("glDeleteFramebuffers")(1, &volumeFramebuffer_);
-    const GLuint textures[] = {spotDepth_, volumeTexture_, sceneDepthCopy_};
-    if (glContext_) glDeleteTextures(3, textures);
-    volumeProgram_ = volumeFramebuffer_ = spotFramebuffer_ = spotDepth_ = volumeTexture_ = sceneDepthCopy_ = 0;
-    if (surfaceProgram_) GlProc<PFNGLDELETEPROGRAMPROC>("glDeleteProgram")(surfaceProgram_);
-    if (shadowFramebuffer_) GlProc<PFNGLDELETEFRAMEBUFFERSPROC>("glDeleteFramebuffers")(1, &shadowFramebuffer_);
-    if (shadowDepth_) glDeleteTextures(1, &shadowDepth_);
-    surfaceProgram_ = shadowFramebuffer_ = shadowDepth_ = 0;
+    if (glActive) {
+        ReleaseAtmosphereResources();
+        const auto delProg = GlProc<PFNGLDELETEPROGRAMPROC>("glDeleteProgram");
+        const auto delFbo  = GlProc<PFNGLDELETEFRAMEBUFFERSPROC>("glDeleteFramebuffers");
+        if (delProg) {
+            if (chickenProgram_) delProg(chickenProgram_);
+            if (volumeProgram_)  delProg(volumeProgram_);
+            if (surfaceProgram_) delProg(surfaceProgram_);
+        }
+        if (delFbo) {
+            if (spotFramebuffer_)   delFbo(1, &spotFramebuffer_);
+            if (volumeFramebuffer_) delFbo(1, &volumeFramebuffer_);
+            if (shadowFramebuffer_) delFbo(1, &shadowFramebuffer_);
+        }
+        const GLuint textures[] = {spotDepth_, volumeTexture_, sceneDepthCopy_, shadowDepth_};
+        glDeleteTextures(4, textures);
+    }
+    chickenProgram_ = volumeProgram_ = surfaceProgram_ = 0;
+    volumeFramebuffer_ = spotFramebuffer_ = shadowFramebuffer_ = 0;
+    spotDepth_ = volumeTexture_ = sceneDepthCopy_ = shadowDepth_ = 0;
     if (glContext_) { SDL_GL_DeleteContext(glContext_); glContext_ = nullptr; }
     if (glWindow_) { SDL_DestroyWindow(glWindow_); glWindow_ = nullptr; }
     mainRenderer_ = nullptr;
-    pixels_.clear();
-    flipped_.clear();
-    outgoingFrame_.clear();
-    menuFrameReady_=false;
+    pixels_.clear();        pixels_.shrink_to_fit();
+    flipped_.clear();       flipped_.shrink_to_fit();
+    outgoingFrame_.clear(); outgoingFrame_.shrink_to_fit();
+    menuFrameReady_ = false;
 }
 
 bool Menu3D::LoadModels() {
@@ -1454,20 +1482,28 @@ bool Menu3D::LoadModels() {
 void Menu3D::LoadChickens(int count) {
     for (int i = static_cast<int>(chickens_.size()); i < count; ++i) {
         auto chicken = std::make_unique<Menu3DModel>();
-        if (!chicken->Load("assets/models/menu/chicken.glb", "Menu_Walk")) {
-            std::cerr << "[Menu3D] 小鸡模型加载失败: " << chicken->LastError() << std::endl;
-            break;
-        }
-        // Every selectable persistent clip must exist in the exported model.
-        for (int p = 0; i == 0 && p < kChickenPoseCount; ++p) {
-            if (!chicken->PlayAnimation(kChickenPoseAnims[p])) {
-                std::cerr << "[Menu3D] 小鸡动画缺失: '" << kChickenPoseAnims[p]
-                          << "'" << std::endl;
+        if (i == 0) {
+            if (!chicken->Load("assets/models/menu/chicken.glb", "Menu_Walk")) {
+                std::cerr << "[Menu3D] 小鸡模型加载失败: " << chicken->LastError() << std::endl;
+                break;
             }
-        }
-        if (!chicken->PlayAnimation("Menu_Walk")) {
-            std::cerr << "[Menu3D] 小鸡基础动画不可用，当前动画="
-                      << chicken->AnimationName() << std::endl;
+            // Every selectable persistent clip must exist in the exported model.
+            for (int p = 0; p < kChickenPoseCount; ++p) {
+                if (!chicken->PlayAnimation(kChickenPoseAnims[p])) {
+                    std::cerr << "[Menu3D] 小鸡动画缺失: '" << kChickenPoseAnims[p]
+                              << "'" << std::endl;
+                }
+            }
+            if (!chicken->PlayAnimation("Menu_Walk")) {
+                std::cerr << "[Menu3D] 小鸡基础动画不可用，当前动画="
+                          << chicken->AnimationName() << std::endl;
+            }
+        } else {
+            // 从首只小鸡原型内存克隆并共享 GL 纹理集（0 磁盘 IO / 0 cgltf 重解析 / 0 重复贴图上传）
+            if (!chicken->CloneFrom(*chickens_[0])) {
+                break;
+            }
+            chicken->PlayAnimation("Menu_Walk");
         }
         chickens_.push_back(std::move(chicken));
         ApplyCustomizationColor(i + 2);
@@ -1551,35 +1587,42 @@ bool Menu3D::ChickenPathClear(int index, float fromX, float fromZ, float toX, fl
         return false;
     const float dx = toX - fromX, dz = toZ - fromZ;
     const float squared = dx * dx + dz * dz;
-    for (const auto& obstacle : ChickenObstacles(index)) {
+    const int count = ActiveChickenCount();
+    for (int other = 0; other < count; ++other) {
+        if (other == index) continue;
+        const auto& ost = chickenState_[other];
+        const float ox = ost.x, oz = ost.z;
+        const float orad = ChickenRadius(other, oz);
         const float fraction = squared > .000001f ? std::clamp(
-            ((obstacle.x - fromX) * dx + (obstacle.z - fromZ) * dz) / squared, 0.0f, 1.0f) : 0.0f;
-        const float x = fromX + fraction * dx - obstacle.x;
-        const float z = fromZ + fraction * dz - obstacle.z;
-        const float clearance = radius + obstacle.radius;
+            ((ox - fromX) * dx + (oz - fromZ) * dz) / squared, 0.0f, 1.0f) : 0.0f;
+        const float x = fromX + fraction * dx - ox;
+        const float z = fromZ + fraction * dz - oz;
+        const float clearance = radius + orad;
         if (x * x + z * z < clearance * clearance) return false;
     }
     return true;
 }
 
 void Menu3D::SeparateChickens() {
+    const int count = ActiveChickenCount();
     for (int pass = 0; pass < 8; ++pass) {
-        for (int index = 0; index < ActiveChickenCount(); ++index) {
+        for (int index = 0; index < count; ++index) {
             auto& state = chickenState_[index];
-            for (const auto& obstacle : ChickenObstacles(index)) {
-                if (custom_.pose[index + 2] != 0 && obstacle.chickenIndex >= 0 &&
-                    custom_.pose[obstacle.chickenIndex + 2] == 0) continue;
-                float dx = state.x - obstacle.x, dz = state.z - obstacle.z;
+            for (int other = 0; other < count; ++other) {
+                if (other == index) continue;
+                if (custom_.pose[index + 2] != 0 && custom_.pose[other + 2] == 0) continue;
+                const auto& ost = chickenState_[other];
+                float dx = state.x - ost.x, dz = state.z - ost.z;
                 float distance = std::sqrt(dx * dx + dz * dz);
-                const float clearance = ChickenRadius(index, state.z) + obstacle.radius + .002f;
+                const float clearance = ChickenRadius(index, state.z) + ChickenRadius(other, ost.z) + .002f;
                 if (distance >= clearance) continue;
                 if (distance < .0001f) {
-                    dx = obstacle.x > 0 ? -1.0f : 1.0f;
+                    dx = ost.x > 0 ? -1.0f : 1.0f;
                     dz = 0;
                     distance = 1.0f;
                 }
-                state.x = obstacle.x + dx / distance * clearance;
-                state.z = std::clamp(obstacle.z + dz / distance * clearance, kChickenMinZ, kChickenMaxZ);
+                state.x = ost.x + dx / distance * clearance;
+                state.z = std::clamp(ost.z + dz / distance * clearance, kChickenMinZ, kChickenMaxZ);
                 const float width = ChickenHalfWidth(index, state.z);
                 state.x = std::clamp(state.x, -width, width);
             }
@@ -2625,6 +2668,11 @@ void Menu3D::DrawAtmosphereParticles(bool foreground, float ruinsW, float desert
         return static_cast<float>((n ^ (n >> 16)) & 0xFFFFu) / 65535.0f;
     };
 
+    struct ParticleVtx { float x, y, z, u, v, r, g, b, a; };
+    static thread_local std::vector<ParticleVtx> particleBatch;
+    particleBatch.clear();
+    particleBatch.reserve(4096);
+
     auto drawQuad = [&](float cx, float cy, float cz, float hw, float hh, float tiltRad,
                         float r, float g, float b, float a) {
         const float cs = std::cos(tiltRad);
@@ -2635,11 +2683,22 @@ void Menu3D::DrawAtmosphereParticles(bool foreground, float ruinsW, float desert
         const float bx = (-rightX * sn + upX * cs) * hh;
         const float by = (-rightY * sn + upY * cs) * hh;
         const float bz = (-rightZ * sn + upZ * cs) * hh;
-        glColor4f(r, g, b, a);
-        glTexCoord2f(0.0f, 0.0f); glVertex3f(cx - ax - bx, cy - ay - by, cz - az - bz);
-        glTexCoord2f(1.0f, 0.0f); glVertex3f(cx + ax - bx, cy + ay - by, cz + az - bz);
-        glTexCoord2f(1.0f, 1.0f); glVertex3f(cx + ax + bx, cy + ay + by, cz + az + bz);
-        glTexCoord2f(0.0f, 1.0f); glVertex3f(cx - ax + bx, cy - ay + by, cz - az + bz);
+        const ParticleVtx v0{cx - ax - bx, cy - ay - by, cz - az - bz, 0.0f, 0.0f, r, g, b, a};
+        const ParticleVtx v1{cx + ax - bx, cy + ay - by, cz + az - bz, 1.0f, 0.0f, r, g, b, a};
+        const ParticleVtx v2{cx + ax + bx, cy + ay + by, cz + az + bz, 1.0f, 1.0f, r, g, b, a};
+        const ParticleVtx v3{cx - ax + bx, cy - ay + by, cz - az + bz, 0.0f, 1.0f, r, g, b, a};
+        particleBatch.push_back(v0); particleBatch.push_back(v1); particleBatch.push_back(v2);
+        particleBatch.push_back(v0); particleBatch.push_back(v2); particleBatch.push_back(v3);
+    };
+
+    auto flushParticles = [&](GLuint tex) {
+        if (particleBatch.empty()) return;
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glVertexPointer(3, GL_FLOAT, sizeof(ParticleVtx), &particleBatch[0].x);
+        glTexCoordPointer(2, GL_FLOAT, sizeof(ParticleVtx), &particleBatch[0].u);
+        glColorPointer(4, GL_FLOAT, sizeof(ParticleVtx), &particleBatch[0].r);
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(particleBatch.size()));
+        particleBatch.clear();
     };
 
     // Distant jagged lightning bolt behind ruins skyline
@@ -2648,6 +2707,7 @@ void Menu3D::DrawAtmosphereParticles(bool foreground, float ruinsW, float desert
     }
 
     glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT | GL_TEXTURE_BIT);
+    glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
     glDisable(GL_LIGHTING);
     glDisable(GL_FOG);
     glDepthMask(GL_FALSE);
@@ -2655,14 +2715,15 @@ void Menu3D::DrawAtmosphereParticles(bool foreground, float ruinsW, float desert
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glEnable(GL_TEXTURE_2D);
     glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
 
     // ---- 1. Ancient Ruins: Storm Rain, Mist & Ground Splashes ----
     const float rWeight = ruinsW * topDownFade;
     if (rWeight > 0.01f) {
         if (!foreground) {
             // Humid rainforest mist drifting across the ruins
-            glBindTexture(GL_TEXTURE_2D, sandWispTex_);
-            glBegin(GL_QUADS);
             for (int i = 0; i < 24; ++i) {
                 const float u0 = hash01(i, 201), u1 = hash01(i, 202), u2 = hash01(i, 203), u3 = hash01(i, 204);
                 const float phase = std::fmod((t * (0.45f + u0 * 0.4f) / 24.0f) + u1, 1.0f);
@@ -2677,11 +2738,9 @@ void Menu3D::DrawAtmosphereParticles(bool foreground, float ruinsW, float desert
                 const float mb = 0.54f + 0.46f * flash;
                 drawQuad(x, y, z, hw, hh, (u3 - 0.5f) * 0.16f, mr, mg, mb, (0.048f + 0.03f * flash) * life * rWeight);
             }
-            glEnd();
+            flushParticles(sandWispTex_);
         }
         // Rain streaks (long vertical-tilted streaks falling downward with subtle wind slant)
-        glBindTexture(GL_TEXTURE_2D, sandStreakTex_);
-        glBegin(GL_QUADS);
         const int rainCount = foreground ? 240 : 420;
         const float tilt = 1.43f; // ~82 deg -> hw becomes vertical drop length, hh becomes thin drop width
         const float litR = 0.72f + 0.28f * flash;
@@ -2718,14 +2777,12 @@ void Menu3D::DrawAtmosphereParticles(bool foreground, float ruinsW, float desert
                 drawQuad(x, y, z, rSplash, 0.009f, 0.0f, litR, litG, litB, alpha);
             }
         }
-        glEnd();
+        flushParticles(sandStreakTex_);
     }
 
     // ---- 2. Dust_2: Subtle Sandstorm (Wisps + Ground Sweep + Motes + Lens Streaks) ----
     const float dWeight = desertW * topDownFade;
     if (dWeight > 0.01f) {
-        glBindTexture(GL_TEXTURE_2D, sandWispTex_);
-        glBegin(GL_QUADS);
         const int wispCount = foreground ? 16 : 38;
         for (int i = 0; i < wispCount; ++i) {
             const float u0 = hash01(i, foreground ? 101 : 1);
@@ -2748,10 +2805,8 @@ void Menu3D::DrawAtmosphereParticles(bool foreground, float ruinsW, float desert
             const float sunTint = 0.88f + 0.14f * u2;
             drawQuad(x, y, z, hw, hh, tilt, 0.94f * sunTint, 0.70f * sunTint, 0.41f * sunTint, alpha);
         }
-        glEnd();
+        flushParticles(sandWispTex_);
 
-        glBindTexture(GL_TEXTURE_2D, sandStreakTex_);
-        glBegin(GL_QUADS);
         if (!foreground) {
             for (int i = 0; i < 160; ++i) {
                 const float u0 = hash01(i, 21), u1 = hash01(i, 22), u2 = hash01(i, 23), u3 = hash01(i, 24);
@@ -2790,14 +2845,12 @@ void Menu3D::DrawAtmosphereParticles(bool foreground, float ruinsW, float desert
                 drawQuad(x, y, z, 0.12f + u0 * 0.19f, 0.006f + u3 * 0.009f, -0.09f - u0 * 0.05f, 1.00f, 0.85f, 0.58f, (0.18f + 0.24f * u2) * life * dWeight);
             }
         }
-        glEnd();
+        flushParticles(sandStreakTex_);
     }
 
     // ---- 3. Mirage: Rising Convective Heat Plumes & Shimmering Hot Motes ----
     const float mWeight = mirageW * topDownFade;
     if (mWeight > 0.01f) {
-        glBindTexture(GL_TEXTURE_2D, sandWispTex_);
-        glBegin(GL_QUADS);
         const int plumeCount = foreground ? 10 : 22;
         for (int i = 0; i < plumeCount; ++i) {
             const float u0 = hash01(i, foreground ? 511 : 501);
@@ -2814,10 +2867,8 @@ void Menu3D::DrawAtmosphereParticles(bool foreground, float ruinsW, float desert
             const float hh = hw * 0.55f;
             drawQuad(x, y, z, hw, hh, 1.57f + std::sin(t + i) * 0.15f, 1.00f, 0.88f, 0.64f, (foreground ? 0.032f : 0.048f) * life * mWeight);
         }
-        glEnd();
+        flushParticles(sandWispTex_);
 
-        glBindTexture(GL_TEXTURE_2D, sandStreakTex_);
-        glBegin(GL_QUADS);
         const int heatMoteCount = foreground ? 80 : 210;
         for (int i = 0; i < heatMoteCount; ++i) {
             const float u0 = hash01(i, foreground ? 561 : 551);
@@ -2834,9 +2885,10 @@ void Menu3D::DrawAtmosphereParticles(bool foreground, float ruinsW, float desert
             const float sz = 0.016f + u0 * 0.022f;
             drawQuad(x, y, z, sz * 0.85f, sz * 1.35f, std::sin(t * 2.0f + i) * 0.25f, 1.00f, 0.92f, 0.68f, (0.20f + 0.26f * u3) * life * twinkle * mWeight);
         }
-        glEnd();
+        flushParticles(sandStreakTex_);
     }
 
+    glPopClientAttrib();
     glPopAttrib();
 }
 
@@ -3048,7 +3100,10 @@ void Menu3D::DrawEnvironment() {
             const auto setInt = GlProc<PFNGLUNIFORM1IPROC>("glUniform1i");
             const auto set3f = GlProc<PFNGLUNIFORM3FPROC>("glUniform3f");
             const auto set4f = GlProc<PFNGLUNIFORM4FPROC>("glUniform4f");
-            if (shadowDepth_) DrawEnvironmentShadow(environment, sun);
+            if (shadowDepth_ && shadowBakedScene_ != displayedScene_) {
+                DrawEnvironmentShadow(environment, sun);
+                shadowBakedScene_ = displayedScene_;
+            }
             use(surfaceProgram_);
             SetSpotlightUniforms(surfaceSpot_);
             setInt(surfaceHasShadow_, shadowDepth_ != 0);
@@ -3257,7 +3312,7 @@ void Menu3D::DrawScene(float timeSec) {
 }
 
 void Menu3D::ReadbackToTexture(SDL_Texture* target) {
-    if (!target || pixels_.empty()) return;
+    if (pixels_.empty()) return;
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadBuffer(GL_BACK);
     glReadPixels(0, 0, width_, height_, GL_RGBA, GL_UNSIGNED_BYTE, pixels_.data());
@@ -3292,13 +3347,14 @@ void Menu3D::ReadbackToTexture(SDL_Texture* target) {
     }
     if (target == texture_ && outgoingFrame_.size()==flipped_.size()) {
         const float t=std::clamp(sceneTransition_/.5f,0.f,1.f);
-        if (t>=1.f) outgoingFrame_.clear();
+        if (t>=1.f) { outgoingFrame_.clear(); outgoingFrame_.shrink_to_fit(); }
         else {
             const unsigned alpha=static_cast<unsigned>(256.f*t*t*(3.f-2.f*t));
             for (size_t i=0;i<flipped_.size();++i)
                 flipped_[i]=static_cast<uint8_t>((outgoingFrame_[i]*(256-alpha)+flipped_[i]*alpha)>>8);
         }
     }
+    if (!target) return;
     const bool uploaded=SDL_UpdateTexture(target,nullptr,flipped_.data(),static_cast<int>(stride))==0;
     if (target==texture_) menuFrameReady_=uploaded;
 }
@@ -3320,17 +3376,39 @@ void Menu3D::CaptureScenePreviews() {
     cameraTopDown_ = 0;
     spotlightSuppressed_ = true;
     previewCapture_ = true;
+    // 预览图仅用于右上角 82x46 下拉缩略图：降采样为 480x270（节省 ~94% 显存：25MB -> 1.5MB）
+    const int thumbW = std::min(width_, 480);
+    const int thumbH = std::max(1, static_cast<int>(std::lround(static_cast<double>(thumbW) * height_ / std::max(1, width_))));
+    std::vector<uint8_t> thumbBuf(static_cast<size_t>(thumbW) * thumbH * 4);
     for (int i = 0; i < 3; ++i) {
         if (!environments_[i]) continue;
         displayedScene_ = i;
         SDL_Texture* preview = SDL_CreateTexture(
-            mainRenderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, width_, height_);
+            mainRenderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, thumbW, thumbH);
         if (!preview) {
             std::cerr << "[Menu3D] 预览纹理创建失败: " << SDL_GetError() << std::endl;
             continue;
         }
         DrawScene(0.0f);
-        ReadbackToTexture(preview);
+        ReadbackToTexture(nullptr);
+        // 2x2 盒式降采样填充缩略图（平滑抗锯齿）
+        for (int ty = 0; ty < thumbH; ++ty) {
+            const int sy0 = std::clamp(ty * height_ / thumbH, 0, height_ - 1);
+            const int sy1 = std::clamp(sy0 + 1, 0, height_ - 1);
+            for (int tx = 0; tx < thumbW; ++tx) {
+                const int sx0 = std::clamp(tx * width_ / thumbW, 0, width_ - 1);
+                const int sx1 = std::clamp(sx0 + 1, 0, width_ - 1);
+                const uint8_t* p00 = &flipped_[(static_cast<size_t>(sy0) * width_ + sx0) * 4];
+                const uint8_t* p10 = &flipped_[(static_cast<size_t>(sy0) * width_ + sx1) * 4];
+                const uint8_t* p01 = &flipped_[(static_cast<size_t>(sy1) * width_ + sx0) * 4];
+                const uint8_t* p11 = &flipped_[(static_cast<size_t>(sy1) * width_ + sx1) * 4];
+                uint8_t* dst = &thumbBuf[(static_cast<size_t>(ty) * thumbW + tx) * 4];
+                for (int c = 0; c < 4; ++c) {
+                    dst[c] = static_cast<uint8_t>((static_cast<unsigned>(p00[c]) + p10[c] + p01[c] + p11[c] + 2u) >> 2);
+                }
+            }
+        }
+        SDL_UpdateTexture(preview, nullptr, thumbBuf.data(), thumbW * 4);
         SDL_SetTextureScaleMode(preview, SDL_ScaleModeLinear);
         if (scenePreviews_[i]) SDL_DestroyTexture(scenePreviews_[i]);
         scenePreviews_[i] = preview;

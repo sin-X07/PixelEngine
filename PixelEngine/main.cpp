@@ -36,13 +36,8 @@ int main(int argc, char* argv[]) {
 #endif
 
     // 以可执行文件所在目录为基准定位资源与存档，
-    // 使游戏无论从哪个目录启动都能正确运行（免安装 / 打包友好）。
-    if (argc > 0 && argv[0] && argv[0][0] != '\0') {
-        std::error_code ec;
-        const std::filesystem::path exeDir =
-            std::filesystem::absolute(argv[0], ec).parent_path();
-        PathUtils::SetBaseDir(exeDir.string());
-    }
+    // 使游戏无论从哪个目录或含中文的路径启动都能正确运行（免安装 / 打包友好）。
+    PathUtils::InitBaseDirFromExecutable(argc > 0 ? argv[0] : nullptr);
 
     srand(static_cast<unsigned int>(time(nullptr)));
     Engine engine;
@@ -52,6 +47,7 @@ int main(int argc, char* argv[]) {
     // --mode=N  ：0=死斗 1=团队歼灭 2=爆破
     bool autostart = false;
     bool fastRound = false;
+    bool shortMatch = false;
     int  startMode = 1;
     bool coachLlm = false;
     std::string startMap;   // --map=<id> 指定地图（kMapCatalog 的 id）
@@ -72,6 +68,7 @@ int main(int argc, char* argv[]) {
         if (!argv[i]) continue;
         const std::string a(argv[i]);
         if (a == "--autostart") autostart = true;
+        if (a == "--short") shortMatch = true;
         if (a == "--fastround") fastRound = true;
         if (a.rfind("--mode=", 0) == 0) {
             try { startMode = std::stoi(a.substr(7)); } catch (...) {}
@@ -107,6 +104,8 @@ int main(int argc, char* argv[]) {
     engine.SetDebugBuyMenu(openBuyMenu);
     engine.SetDebugKillPlayer(killPlayer);
     engine.SetDebugHalftime(previewHalftime);
+    engine.SetShortMatch(shortMatch);
+    if (shortMatch) startMode = static_cast<int>(MatchMode::BombDefusal);
 #ifdef PIXEL_DEV_REPLAY
     if (!recordPath.empty()) engine.SetRecordPath(recordPath);
 #endif
@@ -116,7 +115,8 @@ int main(int argc, char* argv[]) {
             const Team t = (sideArg == "t" || sideArg == "T") ? Team::T : Team::CT;
             engine.StartListenServerByMapId(startMap.empty() ? "dust_2" : startMap,
                                             static_cast<std::uint16_t>(std::clamp(hostPort, 0, 65535)),
-                                            t, playerNameArg.empty() ? "Host" : playerNameArg);
+                                            t, playerNameArg.empty() ? "Host" : playerNameArg,
+                                            false, "爆破房间", true, 9, 1, false, shortMatch);
         } else if (!connectEndpoint.empty()) {
             std::string host = connectEndpoint;
             std::uint16_t port = 27015;

@@ -1,4 +1,5 @@
 #include "ServerSession.hpp"
+#include "../Core/PathUtils.hpp"
 #include "../Net/EnetTransport.hpp"
 
 #include <algorithm>
@@ -27,16 +28,24 @@ bool StartsWith(const std::string& s, const char* prefix) {
 } // namespace
 
 int main(int argc, char* argv[]) {
+#ifdef _WIN32
+    SetConsoleCP(65001);
+    SetConsoleOutputCP(65001);
+#endif
+    PathUtils::InitBaseDirFromExecutable(argc > 0 ? argv[0] : nullptr);
     std::signal(SIGINT, OnSignal);
     std::signal(SIGTERM, OnSignal);
 
     ServerConfig cfg;
+    bool shortMatch = false;
     std::uint16_t port = 27015;
     std::uint64_t maxTicks = 0; // 0 = 持续运行
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i] ? argv[i] : "";
-        if (StartsWith(arg, "--map=")) {
+        if (arg == "--short") {
+            shortMatch = true;
+        } else if (StartsWith(arg, "--map=")) {
             cfg.mapArg = arg.substr(6);
         } else if (StartsWith(arg, "--port=")) {
             port = static_cast<std::uint16_t>(std::clamp(std::atoi(arg.c_str() + 7), 0, 65535));
@@ -69,6 +78,9 @@ int main(int argc, char* argv[]) {
             maxTicks = std::strtoull(arg.c_str() + 8, nullptr, 10);
         }
     }
+
+    if (shortMatch && cfg.mode == MatchMode::BombDefusal)
+        cfg.scoreToWin = TeamManager::kShortScoreToWin;
 
     ServerSession session;
     if (!session.Init(cfg)) {
@@ -111,7 +123,7 @@ int main(int argc, char* argv[]) {
             if (remain > std::chrono::milliseconds(2)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             } else {
-                std::this_thread::yield();
+                std::this_thread::sleep_for(std::chrono::microseconds(250));
             }
         }
     }

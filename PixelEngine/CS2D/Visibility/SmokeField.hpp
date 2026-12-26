@@ -29,26 +29,50 @@ struct BulletHole {
     float x2 = 0.0f, y2 = 0.0f;
     float age = 0.0f;
     float radius = Tuning::SmokeBulletHoleRadius;
+    float strength = .95f;
+    float lifetime = Tuning::SmokeBulletHoleSeconds;
 
-    float OpacityLeft(float px, float py) const {
-        if (age <= 0.0f || age >= Tuning::SmokeBulletHoleSeconds || radius <= 0.0f) return 1.0f;
-        const float r = radius * (1.0f - age / Tuning::SmokeBulletHoleSeconds);
-        if (r <= 0.25f) return 1.0f;
-        const float travel = std::min(age * 10.0f, 1.0f);
-        const float sx = (x2 - x1) * travel;
-        const float sy = (y2 - y1) * travel;
-        const float lenSq = sx * sx + sy * sy;
-        float t = 0.0f;
-        if (lenSq > 0.0001f) {
-            t = std::clamp(((px - x1) * sx + (py - y1) * sy) / lenSq, 0.0f, 1.0f);
+    void SetDistance(float distance, bool pellet) {
+        const float u = std::clamp((distance - Tuning::SmokeHoleNear) /
+                                   (Tuning::SmokeHoleFar - Tuning::SmokeHoleNear), 0.f, 1.f);
+        const float proximity = (1.f - u) * (1.f - u);
+        const float maximum = pellet ? Tuning::SmokeBulletHoleShotgunRadius : Tuning::SmokeBulletHoleRadius;
+        radius = 1.1f + (maximum - 1.1f) * proximity;
+        strength = (.12f + .83f * proximity) * (pellet ? .68f : 1.f);
+        lifetime = (.17f + (Tuning::SmokeBulletHoleSeconds - .17f) * proximity) * (pellet ? .8f : 1.f);
+    }
+
+    float OpacityLeft(float px, float py, float* wake = nullptr) const {
+        if (age <= 0.f || age >= lifetime || radius <= 0.f) return 1.f;
+        const float bound = wake ? radius * 1.8f : radius;
+        if (px < std::min(x1,x2)-bound || px > std::max(x1,x2)+bound ||
+            py < std::min(y1,y2)-bound || py > std::max(y1,y2)+bound) return 1.f;
+        const float dx = x2-x1, dy = y2-y1;
+        const float lenSq = dx*dx + dy*dy;
+        const float t = lenSq > .0001f
+            ? std::clamp(((px-x1)*dx + (py-y1)*dy) / lenSq, 0.f, 1.f) : 0.f;
+        const float ex = px-x1-dx*t, ey = py-y1-dy*t;
+        const float d2 = ex*ex + ey*ey;
+        if (d2 >= bound*bound) return 1.f;
+
+        // Entry opens first. Smoke curls back from the edges of a tapered wake.
+        const float elapsed = age - .018f*t;
+        if (elapsed <= 0.f) return 1.f;
+        const float attack = std::min(elapsed / .032f, 1.f);
+        const float u = std::clamp((age/lifetime - .16f) / .84f, 0.f, 1.f);
+        const float open = attack * (1.f - u*u*(3.f-2.f*u));
+        const float r = radius * (1.f-.31f*t) * (.3f+.7f*open);
+        // Visual only. A rolling rim of displaced vapor must not alter sight tests.
+        if (wake) {
+            const float side = (dx*ey - dy*ex) < 0.f ? -1.f : 1.f;
+            const float drift = .5f + .5f * std::sin(px*.25f + py*.18f + side*age*19.f);
+            const float band = std::sqrt(d2) / r - (.79f + .35f*drift + .24f*u);
+            const float roll = std::max(0.f, 1.f - 2.4f*band*band);
+            *wake = std::max(*wake, roll * open * strength * (.35f + .65f*drift));
         }
-        const float cx = x1 + sx * t;
-        const float cy = y1 + sy * t;
-        const float dist = std::hypot(px - cx, py - cy);
-        if (dist >= r) return 1.0f;
-        const float u = std::clamp((dist / r - 0.5f) * 2.0f, 0.0f, 1.0f);
-        const float smooth = u * u * (3.0f - 2.0f * u);
-        return 0.08f + 0.92f * smooth;
+        if (d2 >= r*r) return 1.f;
+        const float rim = d2 / (r*r);
+        return 1.f - strength * open * (1.f-rim) * (1.f-rim);
     }
 };
 
@@ -68,14 +92,14 @@ struct Volume {
         return opacity * (1.0f - edge * edge * (3.0f - 2.0f * edge));
     }
 
-    float DensityAt(float px, float py) const {
+    float DensityAt(float px, float py, float* wake = nullptr) const {
         float density = UndisturbedDensityAt(px, py);
         if (density <= 0.0f) return 0.0f;
         float holeScale = 1.0f;
         if (blasts)
             for (const auto& blast : *blasts) holeScale = std::min(holeScale, blast.OpacityLeft(px, py));
         if (bulletHoles)
-            for (const auto& hole : *bulletHoles) holeScale = std::min(holeScale, hole.OpacityLeft(px, py));
+            for (const auto& hole : *bulletHoles) holeScale = std::min(holeScale, hole.OpacityLeft(px, py, wake));
         return density * holeScale;
     }
 };
@@ -94,7 +118,7 @@ inline Volume MakeVolume(float x, float y, float radius, float age, float expand
     });
     const bool affectedBullet = bulletHoles && std::any_of(bulletHoles->begin(), bulletHoles->end(),
         [&](const BulletHole& h) {
-            if (h.age <= 0.0f || h.age >= Tuning::SmokeBulletHoleSeconds) return false;
+            if (h.age <= 0.0f || h.age >= h.lifetime) return false;
             const float mx = 0.5f * (h.x1 + h.x2), my = 0.5f * (h.y1 + h.y2);
             const float halfLen = 0.5f * std::hypot(h.x2 - h.x1, h.y2 - h.y1);
             const float bound = effectiveRadius + h.radius + halfLen;

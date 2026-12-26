@@ -30,6 +30,9 @@ void Engine::StopMultiplayerSession() {
     netIsHost_ = false;
     netPendingJoin_ = false;
     netDiagVisible_ = false;
+    if (chatInputOpen_) {
+        SDL_StopTextInput();
+    }
     chatInputOpen_ = false;
     chatTeamOnly_ = false;
     pingWheelOpen_ = false;
@@ -89,8 +92,9 @@ void Engine::EnterMultiplayerMatch(const std::string& mapId) {
     currentMapId_ = mapId.empty() ? "dust_2" : mapId;
     sideChoicePending_ = sidePopupOpen_ = sidePopupClosing_ = false;
 
-    cs2dGame->SetMatchMode(mode);
+    cs2dGame->SetMatchMode(mode, netClient_ ? netClient_->ScoreToWin() : TeamManager::kScoreToWin);
     cs2dGame->SetAudioSink(audioManager.get());
+    cs2dGame->SetObjectiveAudioPaused(false, audioManager.get());
     if (saveManager) {
         cs2dGame->SetMatchLoadouts(saveManager->GetSettings().loadouts);
     }
@@ -139,12 +143,12 @@ bool Engine::StartListenServer(int mapCatalogIdx, std::uint16_t port, Team team,
 
 bool Engine::StartListenLobby(const std::string& roomName, int mapCatalogIdx, std::uint16_t port,
                               Team team, const std::string& playerName,
-                              bool botFill, int botCount, int botDifficulty, bool useLlmCoach) {
+                              bool botFill, int botCount, int botDifficulty, bool useLlmCoach, bool shortMatch) {
     const int idx = (mapCatalogIdx >= 0 && mapCatalogIdx < kMapCatalogCount) ? mapCatalogIdx : 1;
     return StartListenServerByMapId(
         kMapCatalog[idx].id, port, team, playerName, true,
         roomName.empty() ? "爆破房间" : roomName,
-        botFill, botCount, botDifficulty, useLlmCoach);
+        botFill, botCount, botDifficulty, useLlmCoach, shortMatch);
 }
 
 bool Engine::StartListenServerByMapId(const std::string& mapId, std::uint16_t port, Team team,
@@ -152,7 +156,7 @@ bool Engine::StartListenServerByMapId(const std::string& mapId, std::uint16_t po
                                       bool startInLobby,
                                       const std::string& roomName,
                                       bool botFill, int botCount,
-                                      int botDifficulty, bool useLlmCoach) {
+                                      int botDifficulty, bool useLlmCoach, bool shortMatch) {
     StopMultiplayerSession();
     netStatusError_ = false;
     netStatusText_ = "正在创建联机房间...";
@@ -161,6 +165,7 @@ bool Engine::StartListenServerByMapId(const std::string& mapId, std::uint16_t po
     cfg.mapArg = mapId.empty() ? "dust_2" : mapId;
     cfg.roomName = roomName.empty() ? "爆破房间" : roomName;
     cfg.mode = MatchMode::BombDefusal;
+    if (shortMatch) cfg.scoreToWin = TeamManager::kShortScoreToWin;
     cfg.maxPlayers = 10;
     cfg.botFill = botFill;
     cfg.botCount = static_cast<std::uint8_t>(std::clamp(botCount, 0, 10));
@@ -234,11 +239,31 @@ bool Engine::StartListenServerByMapId(const std::string& mapId, std::uint16_t po
                   << " udp_port=" << netServerEnet_->BoundPort() << std::endl;
     } else {
         EnterMultiplayerMatch(netServer_->MapId());
+        if (!netClient_) return false;
         netClient_->ApplyToGame(*cs2dGame, audioManager.get(), nowSec, 0.0f);
         std::cout << "[ListenServer] 房间已启动: map=" << netServer_->MapId()
                   << " udp_port=" << netServerEnet_->BoundPort()
                   << " host_actor=" << netClient_->AssignedActorId() << std::endl;
     }
+    return true;
+}
+
+bool Engine::SyncReturnedLobby() {
+    if (!netActive_ || !netClient_ || !netClient_->IsConnected() || !netClient_->InLobby()) return false;
+    // A faster peer can request the lobby while our victory animation is still playing.
+    if (currentState != MATCH_END && cs2dGame->IsMatchOver()) RecordMatchHistory(false);
+    netActive_ = false;
+    netInLobby_ = true;
+    buyMenuOpen_ = showScoreboard_ = pingWheelOpen_ = false;
+    if (chatInputOpen_) SDL_StopTextInput();
+    chatInputOpen_ = false;
+    cs2dGame->SetObjectiveAudioPaused(true, audioManager.get());
+    cs2dGame->ClearNetworkRoundFx();
+    audioManager->StopEffects();
+    audioManager->PlayMusic(AudioManager::MusicTrackPath(audioManager->GetMusicTrack()));
+    SDL_SetRelativeMouseMode(SDL_FALSE);
+    SDL_ShowCursor(SDL_ENABLE);
+    currentState = ONLINE_HUB;
     return true;
 }
 
@@ -255,8 +280,10 @@ bool Engine::JoinRemoteServer(const std::string& host, std::uint16_t port,
 
     netClientEnet_ = std::make_unique<PixelNet::EnetTransport>();
     netClient_ = std::make_unique<PixelNet::ClientSession>();
+    pendingEndpoint_ = host + ":" + std::to_string(port);
     if (!netClient_->Connect(netClientEnet_.get(), host, port, netPendingMapId_, mapPath,
-                             playerName.empty() ? "Client" : playerName, netPendingTeam_, true)) {
+                             playerName.empty() ? "Client" : playerName, netPendingTeam_, true,
+                             pendingEndpoint_ == reconnectEndpoint_ ? reconnectTicket_ : std::string{})) {
         netStatusText_ = netClient_->ErrorMessage();
         netStatusError_ = true;
         StopMultiplayerSession();
@@ -300,6 +327,8 @@ void Engine::PollMultiplayerPending(double nowSec) {
     netClient_->Poll(nowSec);
 
     if (netClient_->IsConnected() && netClient_->HasRoster()) {
+        reconnectEndpoint_ = pendingEndpoint_;
+        reconnectTicket_ = netClient_->ReconnectTicket();
         (void)netClient_->ConsumePendingMapLoad();
         netPendingJoin_ = false;
         if (netClient_->InLobby()) {
@@ -312,6 +341,7 @@ void Engine::PollMultiplayerPending(double nowSec) {
         }
         const std::string mapId = netClient_->MapId().empty() ? netPendingMapId_ : netClient_->MapId();
         EnterMultiplayerMatch(mapId);
+        if (!netClient_) return;
         netClient_->ApplyToGame(*cs2dGame, audioManager.get(), nowSec, 0.0f);
         std::cout << "[NetClient] 已中途加入对局: map=" << mapId
                   << " actor=" << netClient_->AssignedActorId() << std::endl;
@@ -363,6 +393,7 @@ void Engine::PollMultiplayerLobby(double nowSec, float dt) {
             ? netClient_->Roster().mapId
             : (netClient_->MapId().empty() ? netPendingMapId_ : netClient_->MapId());
         EnterMultiplayerMatch(mapId);
+        if (!netClient_) return;
         netClient_->ApplyToGame(*cs2dGame, audioManager.get(), nowSec, 0.0f);
     }
 }

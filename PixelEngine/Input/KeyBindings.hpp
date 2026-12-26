@@ -59,6 +59,20 @@ struct KeyBindings {
         InputBinding::Mouse(SDL_BUTTON_MIDDLE)
     };
     InputBinding operator[](GameAction action) const { return keys[static_cast<int>(action)]; }
+    std::array<InputBinding,8> PracticeKeys() const {
+        std::array<InputBinding,8> result{};
+        size_t n = 0;
+        for (auto key : {SDL_SCANCODE_F4,SDL_SCANCODE_F5,SDL_SCANCODE_F6,SDL_SCANCODE_F7,
+                         SDL_SCANCODE_F8,SDL_SCANCODE_F9,SDL_SCANCODE_F10,SDL_SCANCODE_F12,
+                         SDL_SCANCODE_J,SDL_SCANCODE_K,SDL_SCANCODE_L,SDL_SCANCODE_H,
+                         SDL_SCANCODE_I,SDL_SCANCODE_O,SDL_SCANCODE_P,SDL_SCANCODE_N,
+                         SDL_SCANCODE_INSERT,SDL_SCANCODE_HOME,SDL_SCANCODE_PAGEUP,
+                         SDL_SCANCODE_DELETE,SDL_SCANCODE_END,SDL_SCANCODE_PAGEDOWN}) {
+            if (Conflict(key,-1)<0) result[n++] = key;
+            if (n==result.size()) break;
+        }
+        return result;
+    }
     int Conflict(InputBinding input, int except) const {
         if (input.device == InputBinding::Device::None) return -1;
         for (int i = 0; i < GameActionCount; ++i) if (i != except && keys[i] == input) return i;

@@ -56,10 +56,16 @@ private:
     std::vector<uint8_t> neighborMasks_;
     std::vector<int> components_;
     std::array<int, 8> neighborOffsets_{};
+    struct OpenNode {
+        float f;
+        int   idx;
+    };
     mutable std::vector<float> workG_;
     mutable std::vector<int> workCame_;
     mutable std::vector<uint32_t> workStamp_;
     mutable std::vector<uint8_t> workClosed_;
+    mutable std::vector<OpenNode> workOpen_;
+    mutable std::vector<int> workCells_;
     mutable uint32_t searchStamp_ = 0;
 
     // 世界坐标 → 格坐标

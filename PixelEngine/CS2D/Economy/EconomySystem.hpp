@@ -3,7 +3,7 @@
 #include <algorithm>
 
 // ============================================================================
-// EconomySystem — 金钱规则（照抄 CS2 原版）
+// EconomySystem — 金钱规则（以下为标准赛默认值）
 //
 // 数值来源：CS2 (2024) 竞技模式
 //   起始金          $800（每半场开始）
@@ -19,6 +19,20 @@
 // ============================================================================
 
 struct EconomyConfig {
+    static constexpr int kDeciderMoney = 5000;
+
+    static EconomyConfig ShortMatch() {
+        EconomyConfig cfg;
+        cfg.startMoney = 1000;
+        cfg.winReward = 4000;
+        cfg.lossBase = 2900;
+        cfg.lossStep = 400;
+        cfg.lossMaxStep = 2;
+        cfg.plantBonus = cfg.defuseBonus = 500;
+        cfg.killPercent = 150;
+        return cfg;
+    }
+
     // ---- 开局 / 上限 ----
     int startMoney   = 800;
     int maxMoney     = 16000;
@@ -29,7 +43,8 @@ struct EconomyConfig {
     int lossStep     = 500;    // 每连败额外补偿
     int lossMaxStep  = 4;      // 连败加成上限档（→ 第 5 连败起 $3400）
 
-    // ---- 目标奖励 ----
+    // ---- 击杀和目标奖励 ----
+    int killPercent  = 100;
     int plantBonus   = 300;    // 下包：T 全员每人 +$300
     int defuseBonus  = 300;    // 拆包：拆包者个人 +$300
 };
@@ -37,6 +52,11 @@ struct EconomyConfig {
 class EconomySystem {
 public:
     const EconomyConfig& Config() const { return cfg_; }
+
+    void Reset(const EconomyConfig& config) {
+        cfg_ = config;
+        Reset();
+    }
 
     void Reset() {
         lossStreakT_  = 0;
@@ -46,9 +66,9 @@ public:
     int StartMoney() const { return cfg_.startMoney; }
 
     // ---- 击杀奖励：由武器类型决定（照抄 CS2）----
-    // 调用方传入武器定义里的 killReward；这里只做合法性兜底。
+    // 调用方传入武器定义里的 killReward；按赛制保留不同武器的奖励比例。
     int GrantKill(int weaponKillReward) const {
-        return std::max(0, weaponKillReward);
+        return std::max(0, weaponKillReward) * cfg_.killPercent / 100;
     }
 
     // ---- 目标奖励 ----

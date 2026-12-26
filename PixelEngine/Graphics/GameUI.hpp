@@ -5,15 +5,19 @@
 #include "../Core/PresentationContract.hpp"
 #include "../Storage/MatchHistory.hpp"
 #include "RadialWheel.hpp"
+#include "RoundPayout.hpp"
 #include <array>
 #include "../Storage/SaveManager.hpp"
 #include "../Input/InputManager.hpp"
 #include <optional>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 class ImGuiUI;
+class CS2DGame;
+class CS2DRenderer;
 class WeaponIconCache;
 
 // ============================================================================
@@ -25,6 +29,8 @@ class GameUI {
 public:
     enum class SettingsSection { InputDisplay, VisionScope, Crosshair, AimLine, Radar, Audio, Bindings };
     void DrawDamageDirections(const std::array<Presentation::DamageDirection, 4>& hits);
+    void DrawPractice(const CS2DGame& game, const CS2DRenderer& camera, int w, int h,
+                      const KeyBindings& keys, bool showHelp);
     void DrawCombatHints(const KeyBindings& bindings);
     struct NetDiagCtx {
         bool          isHost           = false;
@@ -47,6 +53,7 @@ public:
         int         team     = 0; // 1=T, 2=CT
         bool        teamOnly = false;
         float       ageSec   = 0.0f;
+        bool        radio    = false;
     };
     struct ChatHudCtx {
         bool inputOpen = false;
@@ -81,7 +88,7 @@ public:
         std::function<void(GameState)>     goState;           // 状态切换
         std::function<void(GameState)>     openSettings;      // 进设置（记录返回态）
         std::function<void()>              startMatch;        // 重新开始（沿用上一模式）
-        std::function<void(int)>           startMatchMode;    // 按模式开始 (MatchMode 枚举值)
+        std::function<void(int, bool)>     startMatchMode;    // MatchMode、短时赛
         std::function<void(int)>           startMatchOnMap;    // 指定地图开局（kMapCatalog 索引）
         std::function<void(int)>           chooseSide;         // 0=T, 1=CT（爆破模式）
         std::function<void()>              close3DFocus;      // 退出主菜单 3D 聚焦
@@ -142,11 +149,12 @@ public:
         std::function<void(int)> setBotDifficulty;
         // 联机测试与阶段 3 联机大厅入口
         std::function<void(int, int, int, const std::string&)> startListenMatch;
-        std::function<void(const std::string&, int, int, int, const std::string&, bool, int, int, bool)> createLobbyRoom;
+        std::function<void(const std::string&, int, int, int, const std::string&, bool, int, int, bool, bool)> createLobbyRoom;
         std::function<void(const std::string&, int, int, int, const std::string&)> joinNetworkMatch;
         std::function<void()> disconnectNetworkMatch;
         std::function<void()> refreshLanRooms;
-        std::function<void(const std::string&, const std::string&, int, int, int, bool)> updateLobbyConfig;
+        std::function<void(const std::string&, const std::string&, int, int, int, bool, bool)> updateLobbyConfig;
+        std::function<void()> returnToLobby;
         std::function<void(bool)> toggleLobbyReady;
         std::function<void(int)> chooseLobbyTeam;
         std::function<void()> startLobbyMatch;
@@ -282,6 +290,7 @@ public:
         bool        netInLobby         = false;
         bool        netIsHost          = false;
         int         netLocalActorId    = -1;
+        bool lobbyShortMatch = false;
         std::string lobbyRoomName;
         std::string lobbyMapId         = "dust_2";
         bool        lobbyBotFill       = true;
@@ -321,11 +330,17 @@ public:
         int   scoreT = 0;
         int   scoreCT = 0;
         int   roundNumber = 0;
+        bool  shortMatch = false;
+        int   departureSec = 0;
+        std::string buyHint;
+        bool buyAvailable = false;
         int   roundRemainingSec = 0;
         int   roundPhase = 3;         // 0=热身 1=冻结 2=购买 3=交战（含已决展示）
         int   aliveT = 0;
         int   aliveCT = 0;
         int   money = 0;
+        Presentation::RoundPayout::Frame payout;
+        std::string payoutNote;
         int   armor = 0;
         int   grenadeCount = 0;
         int   health = 100;
@@ -411,6 +426,7 @@ public:
 
     // 地图选择界面（爆破模式）
     struct MapSelectCtx {
+        bool shortMatch = false;
         int  selected = 0;                    // 当前选中索引
         void* previewTex[8] = {nullptr};      // 预览图（SDL_Texture*）
     };
@@ -418,6 +434,7 @@ public:
 
     // 历史记录界面
     struct HistoryCtx {
+        MatchHistory::PersonalBest best;
         const std::vector<MatchRecord>* records = nullptr;
         bool backRequested = false;
     };
@@ -436,6 +453,7 @@ public:
     void DrawInGame(const InGameCtx& ctx, ImGuiUI* imGuiUI);
 
     struct HalftimeCtx {
+        SDL_Texture* cachedMap = nullptr;
         float elapsed          = 0.0f;
         float duration         = 4.8f;
         int   beforeScoreT     = 0;
@@ -449,6 +467,7 @@ public:
 
     // 对局结算页（比赛结束后展示战绩表，参照 CS 的结算面板）
     struct MatchEndCtx {
+        bool online = false, hosting = false;
         std::string mapName;
         int  scoreT = 0;
         int  scoreCT = 0;
@@ -487,6 +506,7 @@ public:
         bool        scopeSupported = false;
     };
     struct BuyMenuCtx {
+        const MatchReport* report = nullptr;
         bool dropModifier = false;
         std::string dropBinding;
         std::optional<Presentation::BuyResult> dropResult;
@@ -497,6 +517,7 @@ public:
         std::vector<BuyItem> items;
         int         money = 0;
         int         roundNumber = 1;
+        int         departureSec = 0;
         float       buyRemaining = 0;
         bool        canBuy = false;   // 是否在购买期 + 购买区内（兼容字段）
         std::string hint;
@@ -519,6 +540,7 @@ public:
     void SetImGuiUI(ImGuiUI* ui) { imGuiUI_ = ui; }
 
 private:
+    friend struct EngineTestAccess;
     void DrawHistoryDetail(const MatchRecord& record, const Actions& actions);
     void DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions);
     void DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions);
@@ -566,4 +588,5 @@ private:
     std::string             loadoutNotice_;
     bool                    loadoutNoticeErr_  = false;
     bool                    loadoutConfirmExit_= false;
+    std::unordered_map<std::uint64_t, float> killFeedAnimY_;
 };

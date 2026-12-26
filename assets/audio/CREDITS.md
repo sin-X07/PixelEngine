@@ -2,12 +2,38 @@
 
 `sfx_headshot.wav` 为使用 ElevenLabs Sound Effects v3 生成的闷实入体拟音，经低通、裁剪并转为单声道。拉栓反馈复用本目录的 `switch_sniper.wav`。
 
+## 战术无线电与回合播报
+
+投掷播报只发给本方，分别使用 `voice_radio_he.wav`、`voice_radio_smoke.wav`、`voice_radio_flash.wav`、`voice_radio_fire.wav` 和 `voice_radio_decoy.wav`。燃烧瓶和燃烧弹共用一条。队内广播间隔至少 1.25 秒，目标播报优先。
+这些英文测试录音使用 ElevenLabs 免费方案生成，仅限非商业用途。[官方许可说明](https://elevenlabs.io/docs/help-center/legal/can-i-publish-the-content-i-generate-on-the-platform)规定，免费期生成的内容在升级后仍受原许可限制。商业发行前请在有商用许可的方案下重新生成并替换。非商用公开分享时按官方要求在标题中标注 elevenlabs.io 或 11.ai。
+
+模型为 `eleven_v4`。投掷使用 Harry（`SOYHLrjzK2X1ezoPC6cr`），回合结算使用 Daniel（`onwK4e9ZLuTAKqWW03F9`）。保留游戏内中文字幕。原始素材与文件对应如下。
+
+| 文件 | 台词 | ElevenLabs 生成 ID |
+| --- | --- | --- |
+| `voice_radio_he.wav` | Frag out! | `bB4FWTexQp8XUZUSX8g5` |
+| `voice_radio_flash.wav` | Flash out! | `xkklYwJl8OsdVyJJZSvt` |
+| `voice_radio_smoke.wav` | Smoke out! | `tSPFI9E6Oyd9GljROTgk` |
+| `voice_radio_fire.wav` | Incendiary out! | `O8SDOKbFzRrBIk3H32tg` |
+| `voice_radio_decoy.wav` | Decoy out! | `pdTQcnjb30U9xk2pf1ED` |
+| `voice_round_win.wav` | Round won. | `G7BJJGnrdLlz6PFTwWkp` |
+| `voice_round_loss.wav` | Round lost. | `tgtHliJ5nR7JoksJwqx6` |
+
+运行 `py tools/import_elevenlabs_radio.py --help` 查看输入约定。导入器用 FFmpeg 裁剪首尾、微调语速、带通滤波、压缩和统一响度。
+
+配音接口使用同目录的 `voice_round_win.wav` 和 `voice_round_loss.wav`，分别按本地玩家所在队伍的胜负播放。
+建议使用 44.1 kHz、16 位 PCM，单句控制在 1 秒左右。重新启动时载入，未提供的音频保持静音。
+下包或拆包提示仍在播放时，回合播报会稍后响起。
+
 ## 枪声（`fire_*.wav`）
 
 除 `fire_zeus.wav`（程序合成）外，全部由 **Freesound** 素材包
 [“Real Gun Sounds” by areniporgen（pack 38798）](https://freesound.org/people/areniporgen/packs/38798/)
-裁剪而来：只保留单发枪声（含自然尾音），统一为 44.1kHz / 16bit / 单声道，
-峰值归一化到 -1 dBFS。
+裁剪而来。以下记录原始素材和后续混音处理。
+
+本轮使用仓库现有素材调整了 AK-47、M4A4、AUG、SCAR-20、SSG 08、MAG-7、短管霰弹枪、XM1014、双持贝瑞塔和 Five-SeveN。
+处理包括单声道转换、低频清理、起音校正、分频混合、软限幅与尾部淡出，输出 44.1 kHz、16 位单声道 WAV。
+AK-47 叠加了 Galil AR 的短起音，M4A4 叠加 FAMAS，SCAR-20 叠加 SG 553。三把霰弹枪混入 Nova 的低中频，短管还混入 MAG-7，MAG-7 混入 XM1014。AK-47 使用的 SIG 716 素材继续按下表 CC BY 4.0 署名。
 
 | 素材 | 授权 | 链接 |
 |---|---|---|
@@ -53,7 +79,8 @@
 | `fire_famas.wav`、`fire_m4a4.wav` | Colt M4A1 SOCOM |
 | `fire_m4a1s.wav` | Colt M4A1 SOCOM（额外低通） |
 | `fire_sg553.wav`、`fire_scar20.wav` | FN SCAR-H |
-| `fire_ak47.wav`、`fire_negev.wav` | SIG 716（CC BY 4.0） |
+| `fire_ak47.wav` | SIG 716（CC BY 4.0）和 Saiga MK-106 |
+| `fire_negev.wav` | SIG 716（CC BY 4.0） |
 | `fire_ssg08.wav` | Blaser Tactical 2 |
 | `fire_awp.wav` | McMillan TAC-50 |
 | `fire_g3sg1.wav`、`fire_m249.wav` | HK G3 |

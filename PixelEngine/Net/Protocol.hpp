@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ByteStream.hpp"
+#include "../Core/MatchReport.hpp"
 #include "ITransport.hpp"
 #include "../Core/ActorTypes.hpp"
 #include "../Core/InputCmd.hpp"
@@ -27,7 +28,8 @@
 // ============================================================================
 namespace PixelNet::Protocol {
 
-inline constexpr std::uint16_t kProtocolVersion     = 2;
+inline constexpr std::uint16_t kProtocolVersion     = 5;
+inline constexpr std::size_t kTicketChars = 32;
 inline constexpr std::uint8_t  kTickRate            = 60;
 inline constexpr std::uint8_t  kSnapshotRate        = 30;
 inline constexpr std::size_t   kInputRedundancyMax  = 3;
@@ -76,6 +78,7 @@ enum class ActionKind : std::uint8_t {
     LobbyConfig  = 14,
     StartMatch   = 15,
     KickPlayer   = 16,
+    ReturnToLobby = 17,
 };
 
 enum class TacticalPingKind : std::uint8_t {
@@ -94,6 +97,7 @@ struct ClientHello {
     std::string   mapId;
     std::string   playerName;
     Team          preferredTeam   = Team::None;
+    std::string   reconnectTicket;
 };
 
 struct ServerWelcome {
@@ -106,6 +110,7 @@ struct ServerWelcome {
     std::uint32_t serverTick      = 0;
     std::uint32_t mapCrc32        = 0;
     std::string   mapId;
+    std::string   reconnectTicket;
 };
 
 struct ServerReject {
@@ -124,6 +129,7 @@ struct NetInputSample {
 };
 
 struct InputBundle {
+    std::uint32_t matchStartTick = 0;
     std::vector<NetInputSample> samples; // 按 seq 从旧到新，1..kInputRedundancyMax
 };
 
@@ -146,6 +152,7 @@ struct ReliableAction {
     float                    pingX         = 0.0f;
     float                    pingY         = 0.0f;
     std::string              text;
+    std::uint8_t scoreToWin = 0; // 0 = 保持现有赛制
     // LobbyConfig 专用字段（仅 kind == LobbyConfig 时编码）
     std::string              mapId;
     bool                     botFill       = true;
@@ -236,6 +243,7 @@ struct WorldSnapshot {
     std::uint32_t lastAckInputSeq  = 0;
     std::uint8_t  roundPhase       = 0;
     std::uint8_t  roundNumber      = 1;
+    MatchReport report; // only completed rounds for this recipient
     std::uint8_t  scoreT           = 0;
     std::uint8_t  scoreCT          = 0;
     Team          lastRoundWinner  = Team::None;
@@ -274,6 +282,7 @@ struct BulletImpactEvent {
     float         toY       = 0.0f;
     ActorId       hitActor  = kInvalidActorId;
     bool          impact    = false;
+    std::uint8_t  smokeTravel = 0;
 };
 
 struct NetSimEventBatch {
@@ -293,6 +302,8 @@ struct RosterEntry {
 };
 
 struct RosterUpdate {
+    std::uint32_t matchStartTick = 0;
+    std::uint8_t scoreToWin = 13;
     std::vector<RosterEntry> entries;
     bool          inLobby       = false;
     ActorId       hostActorId   = kInvalidActorId;

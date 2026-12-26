@@ -230,8 +230,11 @@ void EnetTransport::Poll(std::vector<NetEvent>& outEvents, std::uint32_t timeout
 
     ENetEvent enetEv{};
     std::uint32_t waitMs = timeoutMs;
-    while (enet_host_service(impl_->host, &enetEv, waitMs) > 0) {
+    constexpr int kMaxEventsPerPoll = 256;
+    int processed = 0;
+    while (processed < kMaxEventsPerPoll && enet_host_service(impl_->host, &enetEv, waitMs) > 0) {
         waitMs = 0;
+        ++processed;
         switch (enetEv.type) {
             case ENET_EVENT_TYPE_CONNECT: {
                 auto* entry = impl_->EntryFromEnetPeer(enetEv.peer);
@@ -332,10 +335,26 @@ void EnetTransport::Broadcast(Channel channel, DeliveryMode mode,
                               const void* data, std::size_t size,
                               PeerId excludePeer) {
     if (!impl_ || !impl_->host) return;
+    const auto chanId = static_cast<enet_uint8>(channel);
+    if (chanId >= impl_->channelCount) return;
+    if (size > 0 && !data) return;
+
+    ENetPacket* sharedPacket = nullptr;
     for (const auto& kv : impl_->peers) {
-        if (!kv.second || !kv.second->connected) continue;
+        if (!kv.second || !kv.second->connected || !kv.second->peer) continue;
         if (kv.first == excludePeer) continue;
-        Send(kv.first, channel, mode, data, size);
+        if (!sharedPacket) {
+            sharedPacket = enet_packet_create(data, size, ToEnetPacketFlags(mode));
+            if (!sharedPacket) return;
+        }
+        if (enet_peer_send(kv.second->peer, chanId, sharedPacket) == 0) {
+            kv.second->bytesSent += size;
+            ++kv.second->packetsSent;
+        }
+    }
+    // ENet 自动对每次成功发送递增 referenceCount；若没有任何 peer 接收，手动释放防泄漏
+    if (sharedPacket && sharedPacket->referenceCount == 0) {
+        enet_packet_destroy(sharedPacket);
     }
 }
 

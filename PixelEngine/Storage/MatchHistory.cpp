@@ -35,17 +35,30 @@ std::string EncodeName(const std::string& name) {
 }
 
 bool DecodeName(const std::string& encoded, std::string& name) {
-    if (encoded.size()%2) return false;
+    if (encoded.size() % 2 != 0 || encoded.size() > 512) return false;
     auto nibble = [](char c) {
-        if (c >= '0' && c <= '9') return c-'0';
-        return c >= 'A' && c <= 'F' ? c-'A'+10 : -1;
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return -1;
     };
-    for (size_t i=0; i<encoded.size(); i+=2) {
-        const int a=nibble(encoded[i]), b=nibble(encoded[i+1]);
-        if (a<0 || b<0) return false;
-        name += static_cast<char>(a*16+b);
+    name.reserve(encoded.size() / 2);
+    for (size_t i = 0; i < encoded.size(); i += 2) {
+        const int a = nibble(encoded[i]), b = nibble(encoded[i + 1]);
+        if (a < 0 || b < 0) return false;
+        name += static_cast<char>(a * 16 + b);
     }
     return true;
+}
+
+std::string SanitizeField(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        if (c == '|' || c == '\r' || c == '\n') out += '_';
+        else out += c;
+    }
+    return out;
 }
 
 int ToInt(const std::string& s) {
@@ -63,6 +76,7 @@ std::vector<MatchRecord> Load(const std::string& path) {
 
     std::string line;
     while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line[0] == '#') continue;
         const auto f = Split(line, '|');
         if (f.size() < 10) continue;
@@ -83,6 +97,18 @@ std::vector<MatchRecord> Load(const std::string& path) {
             r.takeoverKills=ToInt(f[14]); r.takeoverDeaths=ToInt(f[15]);
             for (size_t i=16; i<f.size(); ++i) {
                 const auto values=Split(f[i],',');
+                auto& s = r.report;
+                if (values.size()==7 && values[0]=="stats") {
+                    s.assists=ToInt(values[1]); s.damage=ToInt(values[2]); s.headshots=ToInt(values[3]);
+                    s.plants=ToInt(values[4]); s.defuses=ToInt(values[5]); s.clutches=ToInt(values[6]);
+                    continue;
+                }
+                if (values.size()==5 && values[0]=="round") {
+                    int n=ToInt(values[1]), reason=ToInt(values[2]);
+                    if (n>0 && n<=32 && reason>=0 && reason<=int(Verdict::Draw) && s.timeline.size()<32)
+                        s.timeline.push_back({n,Verdict(reason),ToInt(values[3])!=0,ToInt(values[4])!=0});
+                    continue;
+                }
                 MatchHistoryRow p;
                 if (values.size()!=7 || !DecodeName(values[0],p.name)) continue;
                 p.team=ToInt(values[1]); p.kills=ToInt(values[2]); p.deaths=ToInt(values[3]);
@@ -103,42 +129,66 @@ void Append(const std::string& path, const MatchRecord& rec) {
         all.erase(all.begin(), all.begin() + (all.size() - kMaxRecords));
     }
 
-    const auto dest = std::filesystem::u8path(path);
-    auto temp = dest; temp += ".tmp";
     std::ostringstream out;
     out << "# CS2D 对局历史（time|mode|map|scoreT|scoreCT|result|kills|deaths|rounds|seconds）\n";
     for (const auto& r : all) {
-        out << r.time << '|' << r.modeId << '|' << r.mapId << '|'
-            << r.scoreT << '|' << r.scoreCT << '|' << r.result << '|'
+        out << SanitizeField(r.time) << '|' << SanitizeField(r.modeId) << '|' << SanitizeField(r.mapId) << '|'
+            << r.scoreT << '|' << r.scoreCT << '|' << SanitizeField(r.result) << '|'
             << r.kills << '|' << r.deaths << '|' << r.rounds << '|'
             << r.durationSec;
-        if (!r.players.empty()) {
+        if (!r.players.empty() || !r.report.timeline.empty()) {
             out << "|v2|" << r.winner << '|' << r.playerTeam << '|' << r.abandoned
                 << '|' << r.takeoverKills << '|' << r.takeoverDeaths;
+            const auto& s = r.report;
+            if (!s.timeline.empty()) {
+                out << "|stats," << s.assists << ',' << s.damage << ',' << s.headshots << ','
+                    << s.plants << ',' << s.defuses << ',' << s.clutches;
+                for (const auto& e : s.timeline)
+                    out << "|round," << e.number << ',' << int(e.reason) << ',' << e.won << ',' << e.ct;
+            }
             for (const auto& p : r.players)
                 out << '|' << EncodeName(p.name) << ',' << p.team << ',' << p.kills << ','
                     << p.deaths << ',' << p.money << ',' << p.alive << ',' << p.local;
         }
         out << '\n';
     }
-    const std::string bytes=out.str();
-#ifdef _WIN32
-    auto* file=_wfopen(temp.c_str(),L"wb");
-#else
-    auto* file=std::fopen(temp.c_str(),"wb");
-#endif
-    if (!file) return;
-    const bool written=std::fwrite(bytes.data(),1,bytes.size(),file)==bytes.size();
-    if (std::fclose(file)!=0 || !written) return;
-#ifdef _WIN32
-    MoveFileExW(temp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-#else
-    std::error_code ec;
-    std::filesystem::rename(temp,dest,ec);
-#endif
+    const std::string bytes = out.str();
+    (void)PathUtils::WriteFileBytesAtomic(path, bytes.data(), bytes.size());
+}
+
+bool PersonalBest::Update(const MatchRecord& r) {
+    if (r.abandoned || (r.modeId != "bomb" && r.modeId != "bomb_short")) return false;
+    int& best = r.modeId=="bomb_short" ? shortKills : longKills;
+    const bool changed = best < r.kills || bestDamage < r.report.damage ||
+        (!defuse && r.report.defuses>0) || (!clutch && r.report.clutches>0);
+    best = std::max(best,r.kills);
+    bestDamage = std::max(bestDamage,r.report.damage);
+    defuse |= r.report.defuses>0;
+    clutch |= r.report.clutches>0;
+    return changed;
+}
+
+void PersonalBest::Save(const std::string& path) const {
+    std::ostringstream out;
+    out << "v1 " << shortKills << ' ' << longKills << ' ' << bestDamage << ' '
+        << defuse << ' ' << clutch << ' ' << lineup << '\n';
+    const auto bytes = out.str();
+    PathUtils::WriteFileBytesAtomic(path,bytes.data(),bytes.size());
+}
+
+void PersonalBest::Load(const std::string& path) {
+    *this = {};
+    std::string bytes, version;
+    if (!PathUtils::ReadFileText(path,bytes)) return;
+    std::istringstream in(bytes);
+    PersonalBest tmp;
+    if (in >> version >> tmp.shortKills >> tmp.longKills >> tmp.bestDamage >>
+        tmp.defuse >> tmp.clutch >> tmp.lineup && version=="v1" &&
+        std::min({tmp.shortKills,tmp.longKills,tmp.bestDamage})>=0) *this = tmp;
 }
 
 const char* ModeLabel(const std::string& modeId) {
+    if (modeId == "bomb_short") return "短时赛";
     if (modeId == "bomb")    return "爆破";
     if (modeId == "elim")    return "团队歼灭";
     if (modeId == "dm")      return "死斗";

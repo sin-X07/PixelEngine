@@ -36,4 +36,6 @@ private:
     SDL_Texture* GetCropped(const std::string& relativePath, bool hudTint);
     SDL_Renderer* renderer_ = nullptr;
     std::unordered_map<std::string, SDL_Texture*> textures_;
+    std::unordered_map<std::string, SDL_Texture*> hudTextures_;
+    std::unordered_map<std::string, SDL_Texture*> buyTextures_;
 };

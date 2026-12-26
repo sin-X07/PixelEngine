@@ -109,7 +109,7 @@ bool AudioManager::Initialize() {
     IAudioSink::SetActive(this);
 
     int failedAudio = 0;
-    auto loadChunk = [&failedAudio](const std::string& relPath, const char* name, double loudness=.16) -> Mix_Chunk* {
+    auto loadChunk = [&failedAudio](const std::string& relPath, const char* name, double loudness=.16, bool softenPeaks=false) -> Mix_Chunk* {
         const std::string fullPath = PathUtils::ResolveProjectFile(relPath);
         Mix_Chunk* chunk = Mix_LoadWAV(fullPath.c_str());
         if (!chunk) {
@@ -134,11 +134,15 @@ bool AudioManager::Initialize() {
                 strongestWindow = std::max(strongestWindow, std::sqrt(energy / (end - start)));
             }
             if (strongestWindow > 0.0001 && peak > 0.0) {
-                const double gain = std::min({loudness / strongestWindow, 0.85 / peak, 8.0});
+                const double gain = std::min({loudness / strongestWindow, (softenPeaks ? 1.65 : 0.85) / peak, 8.0});
                 for (size_t i = 0; i < count; ++i) {
                     Sint16 sample;
                     std::memcpy(&sample, chunk->abuf + i * sizeof(sample), sizeof(sample));
-                    sample = static_cast<Sint16>(std::lround(sample * gain));
+                    double value = sample * gain / 32768.0;
+                    // Keep the mechanical detail audible without clipping its short transients.
+                    if (softenPeaks && std::abs(value) > .55)
+                        value = std::copysign(.55 + .30 * std::tanh((std::abs(value) - .55) / .30), value);
+                    sample = static_cast<Sint16>(std::lround(value * 32768.0));
                     std::memcpy(chunk->abuf + i * sizeof(sample), &sample, sizeof(sample));
                 }
             }
@@ -179,8 +183,11 @@ bool AudioManager::Initialize() {
         "assets/audio/reload_m249.mp3",
         "assets/audio/reload_negev.mp3",
     };
-    for (size_t i = 0; i < std::size(additionalPaths); ++i)
-        additionalSounds_[i] = loadChunk(additionalPaths[i], additionalPaths[i]);
+    for (size_t i = 0; i < std::size(additionalPaths); ++i) {
+        const auto effect = static_cast<SoundEffect>(static_cast<int>(SoundEffect::DEATH) + i);
+        const bool defuse = effect == SoundEffect::BOMB_DEFUSING || effect == SoundEffect::BOMB_DEFUSING_KIT;
+        additionalSounds_[i] = loadChunk(additionalPaths[i], additionalPaths[i], .16, defuse);
+    }
     additionalSounds_.back() = loadChunk("assets/audio/sfx_pickup.wav", "拾取");
 
     // ---- 界面 / 音乐 ----
@@ -199,7 +206,7 @@ bool AudioManager::Initialize() {
     }
 
     // ---- 通用反馈 ----
-    hitSound = loadChunk("assets/audio/sfx_hit.wav", "命中");
+    hitSound = loadChunk("assets/audio/sfx_hit.wav", "命中", .16, true);
     headshotSound = loadChunk("assets/audio/sfx_headshot.wav", "爆头");
     headshotHelmetSound = loadChunk("assets/audio/sfx_headshot_helmet.wav", "戴盔爆头");
     killSound = loadChunk("assets/audio/sfx_kill.mp3", "击杀");
@@ -222,6 +229,16 @@ bool AudioManager::Initialize() {
     smokeSound          = loadChunk("assets/audio/fx_smoke.mp3", "烟雾弹");
     fireIgniteSound     = loadChunk("assets/audio/fx_ignite.wav", "燃烧弹点燃");
     decoyExplodeSound   = loadChunk("assets/audio/fx_decoy.wav", "诱饵弹爆炸");
+    // 可选的本地视角播报。未安装配音时只显示文字。
+    auto loadVoice = [&](const char* path) -> Mix_Chunk* {
+        if (!PathUtils::FileExists(PathUtils::ResolveProjectFile(path))) return nullptr;
+        return loadChunk(path, "回合播报", .18);
+    };
+    const char* calls[] = {"he", "flash", "smoke", "fire", "decoy"};
+    for (int i = 0; i < 5; ++i)
+        radio_[i] = loadVoice((std::string("assets/audio/voice_radio_") + calls[i] + ".wav").c_str());
+    roundWinSound = loadVoice("assets/audio/voice_round_win.wav");
+    roundLossSound = loadVoice("assets/audio/voice_round_loss.wav");
     bombPlantSound      = loadChunk("assets/audio/bomb_planted.mp3", "下包");
     bombDefuseSound     = loadChunk("assets/audio/bomb_defused.mp3", "拆包");
     bombBeepSound       = loadChunk("assets/audio/bomb_beep.wav", "C4 滴答");
@@ -239,7 +256,9 @@ bool AudioManager::Initialize() {
 
     // ---- 分武器枪声（单发）----
     for (const auto& asset : kWeaponFireAssets) {
-        weaponFire_[static_cast<size_t>(asset.id)] = loadChunk(asset.path, asset.path, .20);
+        // 50 ms 窗口归一化会抵消文件本身的增益，单独提高 AK 的目标响度。
+        const double target = asset.id == WeaponId::AK47 ? .26 : .20;
+        weaponFire_[static_cast<size_t>(asset.id)] = loadChunk(asset.path, asset.path, target);
     }
 
     // ---- 切枪音效（按武器类别）----
@@ -280,17 +299,29 @@ void AudioManager::Clean() {
     if (headshotHelmetSound) { Mix_FreeChunk(headshotHelmetSound); headshotHelmetSound = nullptr; }
     if (killSound) { Mix_FreeChunk(killSound); killSound = nullptr; }
 
-    // 战局事件
+    // 战局事件（先释放可能回落引用 grenadeThrowSound 的专用出手音效，最后再释放并置空 grenadeThrowSound，杜绝 Double-Free）
     if (grenadeExplodeSound) { Mix_FreeChunk(grenadeExplodeSound); grenadeExplodeSound = nullptr; }
     if (equipSound) { Mix_FreeChunk(equipSound); equipSound = nullptr; }
-    if (grenadeThrowSound)   { Mix_FreeChunk(grenadeThrowSound);   grenadeThrowSound = nullptr; }
-    if (throwHeSound && throwHeSound != grenadeThrowSound) { Mix_FreeChunk(throwHeSound); throwHeSound = nullptr; }
-    if (throwFlashSound && throwFlashSound != grenadeThrowSound) { Mix_FreeChunk(throwFlashSound); throwFlashSound = nullptr; }
-    if (throwSmokeSound && throwSmokeSound != grenadeThrowSound) { Mix_FreeChunk(throwSmokeSound); throwSmokeSound = nullptr; }
+    if (throwHeSound) {
+        if (throwHeSound != grenadeThrowSound) Mix_FreeChunk(throwHeSound);
+        throwHeSound = nullptr;
+    }
+    if (throwFlashSound) {
+        if (throwFlashSound != grenadeThrowSound) Mix_FreeChunk(throwFlashSound);
+        throwFlashSound = nullptr;
+    }
+    if (throwSmokeSound) {
+        if (throwSmokeSound != grenadeThrowSound) Mix_FreeChunk(throwSmokeSound);
+        throwSmokeSound = nullptr;
+    }
+    if (grenadeThrowSound) { Mix_FreeChunk(grenadeThrowSound); grenadeThrowSound = nullptr; }
     if (flashSound)          { Mix_FreeChunk(flashSound);          flashSound = nullptr; }
     if (smokeSound)          { Mix_FreeChunk(smokeSound);          smokeSound = nullptr; }
     if (fireIgniteSound)     { Mix_FreeChunk(fireIgniteSound);     fireIgniteSound = nullptr; }
     if (decoyExplodeSound)   { Mix_FreeChunk(decoyExplodeSound);   decoyExplodeSound = nullptr; }
+    for (auto& clip : radio_) if (clip) { Mix_FreeChunk(clip); clip = nullptr; }
+    if (roundWinSound) { Mix_FreeChunk(roundWinSound); roundWinSound = nullptr; }
+    if (roundLossSound) { Mix_FreeChunk(roundLossSound); roundLossSound = nullptr; }
     if (bombPlantSound)      { Mix_FreeChunk(bombPlantSound);      bombPlantSound = nullptr; }
     if (bombDefuseSound)     { Mix_FreeChunk(bombDefuseSound);     bombDefuseSound = nullptr; }
     if (bombBeepSound)       { Mix_FreeChunk(bombBeepSound);       bombBeepSound = nullptr; }
@@ -406,6 +437,8 @@ void AudioManager::SetClickSound(int index) {
 Mix_Chunk* AudioManager::ChunkFor(SoundEffect effect) const {
     const int additional = static_cast<int>(effect) - static_cast<int>(SoundEffect::DEATH);
     if (additional >= 0 && additional < 31) return additionalSounds_[additional];
+    if (effect >= SoundEffect::RADIO_HE && effect <= SoundEffect::RADIO_DECOY)
+        return radio_[int(effect) - int(SoundEffect::RADIO_HE)];
     if (effect == SoundEffect::PICKUP) return additionalSounds_.back();
     if (effect == SoundEffect::DRYFIRE) return dryFireSound;
     switch (effect) {
@@ -431,6 +464,8 @@ Mix_Chunk* AudioManager::ChunkFor(SoundEffect effect) const {
         case SoundEffect::SMOKE:            return smokeSound;
         case SoundEffect::FIRE_IGNITE:      return fireIgniteSound;
         case SoundEffect::DECOY_EXPLODE:    return decoyExplodeSound;
+        case SoundEffect::ROUND_WIN:        return roundWinSound;
+        case SoundEffect::ROUND_LOSS:       return roundLossSound;
         case SoundEffect::BOMB_PLANT:       return bombPlantSound;
         case SoundEffect::BOMB_DEFUSE:      return bombDefuseSound;
         case SoundEffect::BOMB_BEEP:        return bombBeepSound;
@@ -543,6 +578,15 @@ void AudioManager::PlaySoundAt(SoundEffect effect, float sourceX, float sourceY,
     PlaySoundTrackedAt(effect, sourceX, sourceY, listenerX, listenerY);
 }
 
+void AudioManager::PlayTeammateShotAt(WeaponId id, float x, float y, float lx, float ly) {
+    const int ch = PlayChunkAt(WeaponFireChunk(id), x, y, lx, ly, GunshotRadius(WeaponDB::Get(id)));
+    if (ch >= 0) Mix_Volume(ch, static_cast<int>(std::lround(Mix_Volume(ch, -1) * .65)));
+}
+
+bool AudioManager::ObjectiveVoicePlaying() const {
+    return audioInitialized && Mix_Playing(kObjectiveVoiceChannel) != 0;
+}
+
 void AudioManager::PlayWeaponFireAt(WeaponId id, float sourceX, float sourceY,
                                     float listenerX, float listenerY) {
     PlayChunkAt(WeaponFireChunk(id),sourceX,sourceY,listenerX,listenerY,GunshotRadius(WeaponDB::Get(id)));
@@ -558,11 +602,25 @@ void AudioManager::UpdateVolumes() {
 
     const int effectiveMaster = masterMuted ? 0 : masterVolume;
     const int musicLevel = effectiveMaster * musicVolume * MIX_MAX_VOLUME / 10000;
-    const int effectsLevel = effectiveMaster * effectsVolume * MIX_MAX_VOLUME / 10000;
+    const int newEffectsLevel = effectiveMaster * effectsVolume * MIX_MAX_VOLUME / 10000;
 
-    effectsLevel_ = effectsLevel;
+    const int oldEffectsLevel = effectsLevel_;
+    effectsLevel_ = newEffectsLevel;
     Mix_VolumeMusic(musicLevel);
-    Mix_Volume(-1, effectsLevel);
+    if (newEffectsLevel == 0) {
+        Mix_Volume(-1, 0);
+    } else if (oldEffectsLevel > 0) {
+        // 按比例缩放正在播放的通道音量，保留 3D 距离衰减
+        const int numCh = Mix_AllocateChannels(-1);
+        for (int ch = 0; ch < numCh; ++ch) {
+            if (!Mix_Playing(ch)) continue;
+            const int curVol = Mix_Volume(ch, -1);
+            const int scaled = std::clamp(curVol * newEffectsLevel / oldEffectsLevel, 0, MIX_MAX_VOLUME);
+            Mix_Volume(ch, scaled);
+        }
+    } else {
+        Mix_Volume(-1, newEffectsLevel);
+    }
 }
 
 void AudioManager::SetMasterVolume(int vol) {
@@ -609,6 +667,13 @@ int AudioManager::PlaySoundTracked(SoundEffect effect, int channel) {
     if (!audioInitialized) return -1;
     Mix_Chunk* chunk = ChunkFor(effect);
     if (!chunk) return -1;
+    if (effect >= SoundEffect::RADIO_HE && effect <= SoundEffect::RADIO_DECOY) {
+        if (ObjectiveVoicePlaying()) return -1;
+        channel = kObjectiveVoiceChannel;
+    }
+    if (channel < 0 && (effect == SoundEffect::BOMB_DEFUSE || effect == SoundEffect::BOMB_PLANT ||
+                        effect == SoundEffect::ROUND_WIN || effect == SoundEffect::ROUND_LOSS))
+        channel = kObjectiveVoiceChannel;
     const int playingChannel = Mix_PlayChannel(channel, chunk, 0);
     if (playingChannel >= 0) {
         Mix_Volume(playingChannel, effectsLevel_);

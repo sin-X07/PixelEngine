@@ -29,6 +29,8 @@ public:
     Menu3DModel& operator=(const Menu3DModel&) = delete;
 
     bool Load(const std::string& path, const std::string& preferredAnimation = "");
+    // 从已加载原型内存克隆（共享只读 GL 纹理与贴图集，零磁盘 IO / 零 cgltf 重解析 / 零重复贴图上传）
+    bool CloneFrom(const Menu3DModel& source);
     bool IsReady() const { return ready_; }
     const std::string& LastError() const { return lastError_; }
     const std::string& AnimationName() const { return animationName_; }
@@ -165,12 +167,19 @@ private:
         bool srgb;
         unsigned int handle = 0;
     };
-    mutable std::vector<Texture> textures_;
-    mutable void* textureContext_ = nullptr;
-    mutable float anisotropy_ = 1.0f;
+    struct SharedTextureSet {
+        std::vector<Texture> textures;
+        void* context = nullptr;
+        float anisotropy = 1.0f;
+        ~SharedTextureSet();
+    };
+    mutable std::shared_ptr<SharedTextureSet> textureSet_;
     void ReleaseTextures();
     void DrawTexturedModel(float alpha, const SurfaceUniforms* surface) const;
-    static void UpdateTangents(Primitive& primitive);
+    void UpdateTangents(Primitive& primitive);
+    std::vector<Mat4> jointMatricesScratch_;
+    std::vector<Vec3> tangentScratch_;
+    std::vector<Vec3> bitangentScratch_;
     std::vector<Mesh> meshes_;
     std::vector<Node> nodes_;
     std::vector<Skin> skins_;

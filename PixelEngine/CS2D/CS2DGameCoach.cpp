@@ -347,6 +347,7 @@ void CS2DSimulation::CoachUpdate(float dt) {
             const PlanIntent prevIntent = st.plan.intent;
             const std::string prevTarget = st.plan.target;
             const bool prevSticky = st.stickyLlm;
+            ++st.gen;
             st.plan   = shaped;
             st.reason = shaped.reason;
             st.stickyLlm = false;
@@ -952,7 +953,7 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
             if (side != "A" && side != "B") {
                 const auto& contacts = ContactsOf(t);
                 if (!contacts.empty()) {
-                    const auto& c = *std::max_element(contacts.begin(), contacts.end(),
+                    const auto& c = *std::min_element(contacts.begin(), contacts.end(),
                         [](const auto& a, const auto& b) { return a.age < b.age; });
                     const std::string ca = world_ ? world_->FindAreaAt(c.x, c.y) : std::string();
                     if (!ca.empty()) {
@@ -1463,6 +1464,11 @@ bool CS2DSimulation::ApplySlotTemplate(Team t, TeamPlan& plan) {
     if (!tpl) tpl = tactics_.Slots(teamKey, intentKey);
     if (!tpl) return false;
     plan.slots = *tpl;
+    for (auto& sl : plan.slots) {
+        if (!sl.area.empty()) sl.area = tactics_.ResolveArea(sl.area);
+        if (!sl.lookArea.empty()) sl.lookArea = tactics_.ResolveArea(sl.lookArea);
+        if (!sl.utilArea.empty()) sl.utilArea = tactics_.ResolveArea(sl.utilArea);
+    }
     return true;
 }
 
@@ -2260,9 +2266,14 @@ void CS2DSimulation::CoachApplyPlan(Team t) {
             ai.utilKind  = so.util;
             ai.utilDone  = (so.util <= 0);
             ai.utilThrowFailed = false;
-            if (so.util > 0 && !so.utilArea.empty()) {
+            if (so.util > 0) {
                 float ux = 0.0f, uy = 0.0f;
-                if (AreaCenterByName(so.utilArea, ux, uy)) { ai.utilX = ux; ai.utilY = uy; }
+                if (!so.utilArea.empty() && AreaCenterByName(so.utilArea, ux, uy)) {
+                    ai.utilX = ux;
+                    ai.utilY = uy;
+                } else {
+                    ai.utilDone = true;
+                }
             }
             actorSquad_[i].site = areaSite;
             ++holdOk;
@@ -2371,7 +2382,7 @@ void CS2DSimulation::CoachRecordRound(Team t, bool won) {
     m.scoreT           = teams_.ScoreT();
     m.scoreCT          = teams_.ScoreCT();
     m.aliveEnd         = AliveCount(t);
-    m.bombPlanted      = bombPlanted_;
+    m.bombPlanted      = roundBombWasPlanted_ || bombPlanted_;
     m.plantSite        = (world_ && bombX_ && bombY_) ? world_->FindAreaAt(bombX_, bombY_)
                                                      : std::string();
     m.firstContactArea = st.firstContactArea;
@@ -2514,13 +2525,14 @@ BuyPlan CS2DSimulation::DecideBuyPlan(Team t) const {
 
     const CoachState& st = CoachFor(t);
 
-    // T19：赛点或半场末局（第12/24回合）→ 钱在下局会重置或比赛结束，严禁保枪/Eco，强起全花光
+    // T19：赛点或半场末局→ 钱在下局会重置或比赛结束，严禁保枪/Eco，强起全花光
     const bool finalHalfOrMatch =
-        (round_.RoundNumber() == TeamManager::kHalfRounds ||
-         round_.RoundNumber() == TeamManager::kHalfRounds * 2 ||
+        (round_.RoundNumber() == teams_.HalfRounds() ||
+         round_.RoundNumber() == teams_.HalfRounds() * 2 ||
          teams_.ScoreT() == teams_.ScoreToWin() - 1 ||
          teams_.ScoreCT() == teams_.ScoreToWin() - 1);
-    if (finalHalfOrMatch) {
+    // 短时赛按当前购买力采购，避免手枪局失利后强制空过一局。
+    if (finalHalfOrMatch || IsShortMatch()) {
         if (avg >= 3500) return BuyPlan::Full;
         if (avg >= 2600) return BuyPlan::Half;
         return BuyPlan::Force;
@@ -2574,10 +2586,10 @@ const char* CS2DSimulation::BuyPlanLabel(BuyPlan p) {
 //   4) 经济确实崩（已有阈值）
 bool CS2DSimulation::ShouldSaveNow(Team t) const {
     if (bombPlanted_) return false;
-    // 手枪局（第1/13回合）与半场末局/赛点局严禁保枪
+    // 手枪局与半场末局/赛点局严禁保枪
     if (IsPistolRound()) return false;
-    if (round_.RoundNumber() == TeamManager::kHalfRounds ||
-        round_.RoundNumber() == TeamManager::kHalfRounds * 2 ||
+    if (round_.RoundNumber() == teams_.HalfRounds() ||
+        round_.RoundNumber() == teams_.HalfRounds() * 2 ||
         teams_.ScoreT() >= teams_.ScoreToWin() - 1 ||
         teams_.ScoreCT() >= teams_.ScoreToWin() - 1) {
         return false;

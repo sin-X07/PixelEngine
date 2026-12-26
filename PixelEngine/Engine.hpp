@@ -65,6 +65,8 @@ private:
     bool  cs2dKeyW = false, cs2dKeyA = false, cs2dKeyS = false, cs2dKeyD = false;
     bool  cs2dKeyShift = false, cs2dKeyR = false;
     bool consumeTakeoverInteract_ = false;
+    Uint64 buyNoticeUntil_ = 0;
+    bool wasInBuyZone_ = false;
     bool  buyMenuOpen_ = false;   // 买枪菜单开关
     bool  buyMenuOpenedThisFrame_ = false; // 开盘当帧抑制同键导航
     bool  showScoreboard_ = false; // Tab 按住显示记分板
@@ -72,6 +74,7 @@ private:
     bool  scopeRightClickPending_ = false;
     // 武器图标缓存：GameUI 借用，Engine 负责生命周期（必须早于 SDL_DestroyRenderer）
     std::unique_ptr<WeaponIconCache> weaponIconCache_;
+    bool shortMatch_ = false;
     MatchMode currentMatchMode_ = MatchMode::TeamElimination;   // 暂停页"重新开始"用
 
     // 买枪菜单开关与渲染
@@ -178,7 +181,9 @@ private:
     Uint64 showcaseStarted_ = 0;
     int showcaseW_=0,showcaseH_=0;
     void DrawSideMapPreview();
-    void DrawHalftimeMapBackdrop();
+    void DrawHalftimeMapBackdrop(float elapsed);
+    Presentation::RoundPayout roundPayout_;
+    float halftimeVisualTime_ = -1.f;
     bool halftimeFxActive_ = false;
     bool halftimeSwapSfxPlayed_ = false;
     bool debugHalftime_ = false;
@@ -228,13 +233,17 @@ private:
     // 内部方法
     void HandleInput();
     GameUI::Actions BuildActions();
+    const GameUI::Actions& GetActions();
+    GameUI::Actions cachedActions_;
+    bool cachedActionsReady_ = false;
     void StartMatch(MatchMode mode);   // 按模式加载对应地图并开局
     void RestartCurrentMatch();        // 暂停菜单“重新开始”：沿用地图，重置回合
     void StartMatchWithMap(MatchMode mode, const std::string& mapRel,
                            Team playerTeam = Team::CT);  // 指定地图开局
     // 对局历史
     std::vector<MatchRecord> history_;
-    std::string historyPath_;
+    std::string historyPath_, bestPath_;
+    MatchHistory::PersonalBest best_;
     std::string currentMapId_;
     long long   matchStartMs_ = 0;
     void RecordMatchHistory(bool abandoned);
@@ -252,6 +261,9 @@ private:
                              nullptr, nullptr, nullptr, nullptr};  // 地图预览图
     void LoadAudioConfig();
     void SaveAudioConfig();
+    bool audioConfigLoaded_ = false;
+    std::uint64_t settingsPreviewFingerprint_ = 0;
+    bool settingsPreviewValid_ = false;
     void InitLLM();
     void EnsureLlmInitialized();
     bool llmInitialized_ = false;
@@ -271,6 +283,8 @@ private:
     bool        debugBuyMenuPending_ = false;
 
     // 联机会话：内置 Listen Server（房主走 Loopback，远端走 ENet）、准备大厅与 LAN 房间发现
+    bool SyncReturnedLobby();
+    std::string reconnectEndpoint_, reconnectTicket_, pendingEndpoint_;
     bool netActive_ = false;
     bool netInLobby_ = false;
     bool netIsHost_ = false;
@@ -317,13 +331,13 @@ public:
                            const std::string& playerName);
     bool StartListenLobby(const std::string& roomName, int mapCatalogIdx, std::uint16_t port,
                           Team team, const std::string& playerName,
-                          bool botFill, int botCount, int botDifficulty, bool useLlmCoach);
+                          bool botFill, int botCount, int botDifficulty, bool useLlmCoach, bool shortMatch);
     bool StartListenServerByMapId(const std::string& mapId, std::uint16_t port, Team team,
                                   const std::string& playerName,
                                   bool startInLobby = false,
                                   const std::string& roomName = "爆破房间",
                                   bool botFill = true, int botCount = 9,
-                                  int botDifficulty = 1, bool useLlmCoach = false);
+                                  int botDifficulty = 1, bool useLlmCoach = false, bool shortMatch = false);
     bool JoinRemoteServer(const std::string& host, std::uint16_t port,
                           const std::string& mapId, Team team,
                           const std::string& playerName);
@@ -335,6 +349,7 @@ public:
     // --buymenu：进入对局后自动打开一次购买菜单（验收截图用）
     void SetDebugBuyMenu(bool on) { debugBuyMenu_ = on; }
     void SetDebugKillPlayer(bool on) { debugKillPlayer_ = on; }
+    void SetShortMatch(bool on) { shortMatch_ = on; }
     void SetDebugHalftime(bool on) { debugHalftime_ = on; }
 
     bool Initialize(const char* title, int width, int height, bool autostart = false,

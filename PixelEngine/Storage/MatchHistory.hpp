@@ -8,6 +8,7 @@
 
 #include <string>
 #include <vector>
+#include "../Core/MatchReport.hpp"
 
 struct MatchHistoryRow {
     std::string name;
@@ -17,6 +18,7 @@ struct MatchHistoryRow {
 
 struct MatchRecord {
     std::vector<MatchHistoryRow> players;
+    MatchReport report;
     int winner = 0, playerTeam = 0;
     int takeoverKills = 0, takeoverDeaths = 0;
     bool abandoned = false;
@@ -33,6 +35,14 @@ struct MatchRecord {
 };
 
 namespace MatchHistory {
+
+struct PersonalBest {
+    int shortKills = 0, longKills = 0, bestDamage = 0;
+    bool defuse = false, clutch = false, lineup = false;
+    bool Update(const MatchRecord& record);
+    void Save(const std::string& path) const;
+    void Load(const std::string& path);
+};
 
 constexpr int  kMaxRecords = 50;
 constexpr const char* kFileName = "cs2d_history.txt";

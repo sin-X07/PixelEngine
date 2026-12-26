@@ -155,7 +155,7 @@ void TestSmokeThresholdAndBulletHoles() {
     Check(holeTrans > 0.75f, "#4 BulletHole opens temporary visual channel through smoke");
 
     game.AdvanceSmokeDispersal(Tuning::SmokeBulletHoleSeconds + 0.1f);
-    Check(game.smokeBulletHoles_.empty(), "#4 Expired smoke bullet holes are cleaned up after ~1s");
+    Check(game.smokeBulletHoles_.empty(), "#4 Expired smoke bullet holes are cleaned up in under half a second");
     const float closedTrans = game.SmokeTransmission(350.0f, 500.0f, 650.0f, 500.0f);
     Check(closedTrans < 0.05f, "#4 Smoke closes back once bullet hole expires");
 
@@ -170,6 +170,52 @@ void TestSmokeThresholdAndBulletHoles() {
     game.smokeBulletHoles_.clear();
     game.PushNetworkBulletVisual(netSeg);
     Check(game.smokeBulletHoles_.size() == 1, "Regression: PushNetworkBulletVisual syncs client smoke BulletHole");
+
+    // Same geometric chord, different flight distances before its first point.
+    auto trace = [&](float flown, WeaponId weapon) {
+        game.smokeBulletHoles_.clear();
+        CS2DSimulation::Bullet b;
+        b.weapon = weapon;
+        b.sourcePosition = {400.f - flown, 500.f};
+        game.AddBulletVisual(b, 400, 500, 600, 500, false);
+        game.AdvanceSmokeDispersal(.065f);
+        return game.smokeBulletHoles_.at(0);
+    };
+    const auto close = trace(0, WeaponId::AK47);
+    const auto medium = trace(320, WeaponId::AK47);
+    const auto distant = trace(768, WeaponId::AK47);
+    Check(close.radius <= 6.f && close.radius > medium.radius && medium.radius > distant.radius &&
+          distant.radius <= 1.2f, "Near, medium and far shots produce progressively narrower wakes");
+    Check(close.lifetime > medium.lifetime && medium.lifetime > distant.lifetime &&
+          close.lifetime < .5f && distant.lifetime < .2f, "Distant wakes refill sooner");
+    Check(close.OpacityLeft(500,500) < .15f && distant.OpacityLeft(500,500) > .85f &&
+          close.OpacityLeft(500,506) == 1.f, "A near shot opens a thin core, a distant shot barely disturbs it");
+    Check(close.OpacityLeft(450,503) < close.OpacityLeft(550,503),
+          "A pressure channel tapers toward the exit");
+    Check(game.SmokeTransmission(400,500,600,500) < .15f,
+          "An already distant projectile stays obscured through a dense cloud");
+    const auto remote = game.GetBulletVisuals().back();
+    game.smokeBulletHoles_.clear();
+    game.PushNetworkBulletVisual(remote);
+    Check(remote.smokeTravel > 0 && game.smokeBulletHoles_.front().radius == distant.radius,
+          "A late network segment retains its original distance class");
+    game.TickNetworkPresentation(.21f);
+    Check(game.smokeBulletHoles_.empty(), "Client ages out a distant wake independently of tracers");
+    const auto pellet = trace(0, WeaponId::Nova);
+    Check(pellet.radius < close.radius * .5f && pellet.strength < close.strength,
+          "A shotgun pellet cannot remove a large band of smoke");
+    game.smokeBulletHoles_.clear();
+    game.RecordSmokeBulletHoles(400,500,481,500,WeaponId::AK47);
+    game.AdvanceSmokeDispersal(.06f);
+    Check(game.SmokeTransmission(400,500,600,500) < .05f,
+          "A bullet stopped in the cloud leaves the smoke beyond impact intact");
+    game.smokeBulletHoles_.clear();
+    s.x = 980;
+    game.smokes_.push_back(s);
+    game.RecordSmokeBulletHoles(400,500,1090,500,WeaponId::AK47);
+    Check(game.smokeBulletHoles_.size() == 2 &&
+          game.smokeBulletHoles_[1].radius < game.smokeBulletHoles_[0].radius * .5f,
+          "Each intersected cloud uses its own muzzle-to-entry distance");
 }
 
 // #2/#3/#6 感知收敛、闪光余弦过渡与真转头背闪、AimMode、性格、射速解放

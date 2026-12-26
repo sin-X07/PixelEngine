@@ -4,7 +4,9 @@
 #include <sstream>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
+#include <filesystem>
 
 namespace {
 
@@ -103,7 +105,7 @@ float IniFile::GetFloat(const std::string& section, const std::string& key, floa
     try {
         size_t used = 0;
         const float v = std::stof(raw, &used);
-        return (used == raw.size()) ? v : def;
+        return (used == raw.size() && std::isfinite(v)) ? v : def;
     } catch (...) {
         return def;
     }
@@ -141,15 +143,14 @@ void IniFile::SetBool(const std::string& section, const std::string& key, bool v
 }
 
 bool IniFile::Save(const std::string& path) const {
-    std::ofstream f(path);
-    if (!f.is_open()) return false;
-
-    f << "; 由 PixelEngine 自动生成\n";
+    std::ostringstream out;
+    out << "; 由 PixelEngine 自动生成\n";
     for (const auto& [section, kvs] : data_) {
-        f << "\n[" << section << "]\n";
+        out << "\n[" << section << "]\n";
         for (const auto& [key, value] : kvs) {
-            f << key << "=" << value << "\n";
+            out << key << "=" << value << "\n";
         }
     }
-    return true;
+    const std::string bytes = out.str();
+    return PathUtils::WriteFileBytesAtomic(path, bytes.data(), bytes.size());
 }

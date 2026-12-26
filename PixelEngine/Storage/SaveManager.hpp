@@ -32,6 +32,7 @@ struct GameSettings {
     // 视野 / 开镜（契约 v1.2）
     int   fogOpacityPct          = 100;   // 迷雾透明度 0..100%，只影响视觉，不改可见性
     bool  sniperDelayedScopeClose = false; // 开镜开枪后：开启则按住扳机可延迟关镜
+    bool reducedShake = false, dimFlash = false;
     float scopeSensitivity        = 1.0f;  // 开镜时的鼠标灵敏度倍率（CS2 zoom_sensitivity_ratio）
     float scopeCrossThickness     = 2.0f;  // 开镜大十字线宽（逻辑像素）
     bool  scopeCrossDynamic       = false; // 开镜大十字是否随移动张开
@@ -74,6 +75,10 @@ public:
     // 读取 / 写入 cs2d_save.ini
     void Load();
     void Save();
+    void MarkDirty(float delaySec = 0.35f);
+    void FlushIfDue(float dt);
+    void FlushNow();
+    bool IsLoaded() const { return loaded_; }
 
     GameSettings&       MutableSettings()       { return settings_; }
     const GameSettings& GetSettings() const     { return settings_; }
@@ -81,4 +86,6 @@ public:
 private:
     GameSettings settings_;
     bool loaded_ = false;
+    bool dirty_ = false;
+    float dirtyTimer_ = 0.0f;
 };

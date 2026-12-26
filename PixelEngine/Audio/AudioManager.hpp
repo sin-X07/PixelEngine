@@ -47,6 +47,9 @@ private:
     Mix_Chunk* smokeSound = nullptr;
     Mix_Chunk* fireIgniteSound = nullptr;
     Mix_Chunk* decoyExplodeSound = nullptr;
+    Mix_Chunk* radio_[5]{};
+    Mix_Chunk* roundWinSound = nullptr;
+    Mix_Chunk* roundLossSound = nullptr;
     Mix_Chunk* bombPlantSound = nullptr;
     Mix_Chunk* bombDefuseSound = nullptr;
     Mix_Chunk* bombBeepSound = nullptr;
@@ -102,6 +105,7 @@ public:
     void ResumeMusic();
     void StopMusic();
     void StopEffects();
+    bool HasRoundVoice(bool won) const { return (won ? roundWinSound : roundLossSound) != nullptr; }
     bool IsMusicPlaying() const {
         return audioInitialized && Mix_PlayingMusic() != 0;
     }
@@ -132,6 +136,8 @@ public:
 
     // 枪声：每开一枪调用一次，素材必须是单发
     void PlayWeaponFire(WeaponId id) override;
+    bool ObjectiveVoicePlaying() const override;
+    void PlayTeammateShotAt(WeaponId id, float x, float y, float lx, float ly) override;
     void PlayWeaponFireAt(WeaponId id, float sourceX, float sourceY,
                           float listenerX, float listenerY) override;
 

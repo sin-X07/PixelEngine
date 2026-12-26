@@ -56,8 +56,9 @@ void CS2DSimulation::UpdatePlayerMovement(Player& actor, float dt, bool w, bool 
         actor.vx += (dx / len) * ACCEL * dt;
         actor.vy += (dy / len) * ACCEL * dt;
     } else {
-        actor.vx -= actor.vx * FRICTION * dt;
-        actor.vy -= actor.vy * FRICTION * dt;
+        const float damp = std::exp(-FRICTION * std::max(0.0f, dt));
+        actor.vx *= damp;
+        actor.vy *= damp;
         if (std::abs(actor.vx) < Tuning::PlayerStopSpeed) actor.vx = 0.0f;
         if (std::abs(actor.vy) < Tuning::PlayerStopSpeed) actor.vy = 0.0f;
     }
@@ -77,7 +78,9 @@ float CS2DSimulation::GetRecoilBloom() const {
     if (!local.alive) return 0.0f;
     const float raw = local.BallisticInaccuracy();
     if (raw <= 0.0f) return 0.0f;
-    return std::clamp(raw / 6.0f, 0.0f, 1.0f);
+    // BallisticInaccuracy is a spread slope (AK first shot = .0078), not degrees.
+    // Soft saturation keeps the centre readable during sustained bursts.
+    return raw / (raw + .020f);
 }
 
 bool CS2DSimulation::ActorFitsTerrain(float x, float y, float size, float angle) const {
@@ -173,7 +176,7 @@ void CS2DSimulation::UpdatePlayerShooting(Player& actor, float dt, bool mouseDow
     }
 
     if (def.cls == WeaponClass::Grenade) {
-        if (!mouseDown || actor.shootCooldown > 0.0f) return;
+        if (!mouseDown || actor.shootCooldown > 0.0f || (IsPractice() && actor.prevMouseDown)) return;
         if (actor.grenadeCount <= 0) return;
         ThrowGrenade(actor, actor.aimAngle);
         actor.shootCooldown = def.cooldown;
@@ -259,7 +262,23 @@ void CS2DSimulation::UpdatePlayerShooting(Player& actor, float dt, bool mouseDow
         }
         for (ActorId tid : hitTargets) {
             if (Player* target = FindActor(tid); target && target->IsActive() && target->alive) {
-                if (ApplyDamage(*target, static_cast<int>(def.damage), WeaponDB::ArmorPen(def.id)))
+                const int prevHp = target->health;
+                const bool armored = target->armor > 0;
+                const bool killed = ApplyDamage(*target, static_cast<int>(def.damage), WeaponDB::ArmorPen(def.id));
+                RecordDamage(*target, actorId, prevHp);
+                if (target->IsHuman() && target->health < prevHp) {
+                    SimEvent dmg{};
+                    dmg.type = SimEventType::DamageTaken;
+                    dmg.targetId = target->id;
+                    dmg.actorId = actorId;
+                    dmg.dirX = actor.x - target->x;
+                    dmg.dirY = actor.y - target->y;
+                    dmg.amount = static_cast<float>(prevHp - target->health);
+                    dmg.flagA = armored;
+                    dmg.flagB = true;
+                    EmitSimEvent(std::move(dmg));
+                }
+                if (killed)
                     OnCombatantKilled(*target, &actor, def.id);
             }
         }
@@ -375,6 +394,14 @@ void CS2DSimulation::FireBullet(float x, float y, float angle, const WeaponDef& 
     b.ownerTeam = ownerTeam;
     b.weapon   = def.id;      // 记录武器：击杀奖励按武器类型发放
     b.active   = true;
+    if (IsPractice() && training_.range && ownerId == localActorId_) {
+        if (training_.group.gun != def.id) ArchiveGroup();
+        auto& group = training_.group;
+        group.gun = def.id;
+        group.armored = training_.armor;
+        group.moving = training_.moving;
+        ++group.shots;
+    }
     bullets_.push_back(b);
 }
 
@@ -396,6 +423,14 @@ void CS2DSimulation::AddBulletVisual(const Bullet& b, float fromX, float fromY,
     seg.durationSeconds  = Presentation::kBulletVisualSeconds;
     seg.remainingSeconds = Presentation::kBulletVisualSeconds;
     seg.impact           = impact;   // 仅实际碰撞终止为 true；射程到期不算命中
+    if (!smokes_.empty()) {
+        // Use actual segment endpoints, including traces stopped by a wall.
+        const float flown = std::hypot(fromX - b.sourcePosition.x, fromY - b.sourcePosition.y);
+        const auto bucket = static_cast<std::uint8_t>(
+            std::lround(std::min(flown, Tuning::SmokeHoleFar) / Tuning::SmokeTravelUnit));
+        if (RecordSmokeBulletHoles(fromX, fromY, toX, toY, b.weapon, bucket * Tuning::SmokeTravelUnit))
+            seg.smokeTravel = bucket;
+    }
     bulletVisuals_.push_back(seg);
 
     // 硬上限：超过 512 段丢最旧的
@@ -497,6 +532,7 @@ void CS2DSimulation::UpdateBullets(float dt) {
         };
 
         const float wall = visibility_.FirstBulletWallFraction(prevX, prevY, bullet.x, bullet.y);
+        if (IsPractice() && training_.range && HitPracticeTarget(bullet,prevX,prevY,wall)) continue;
         float nearest = wall;
         ActorId hitActor = kInvalidActorId;
         for (std::size_t idx = 0; idx < actors_.size(); ++idx) {
@@ -518,18 +554,27 @@ void CS2DSimulation::UpdateBullets(float dt) {
                 }
             }
             const float dx = bullet.x - prevX, dy = bullet.y - prevY;
-            const float length = std::hypot(dx, dy);
+            const float lengthSq = dx * dx + dy * dy;
+            const float length = std::sqrt(lengthSq);
             const float projection =
-                length > 0 ? ((actor.x - prevX) * dx + (actor.y - prevY) * dy) / (length * length) : 0;
+                lengthSq > 1e-6f ? ((actor.x - prevX) * dx + (actor.y - prevY) * dy) / lengthSq : 0.0f;
             const float radius = actor.size;
-            const float from = std::max(0.0f, projection - radius / std::max(.001f, length));
-            const float to = std::min(nearest, projection + radius / std::max(.001f, length));
-            const float step = actor.size / (2 * BodyGeometry::Resolution) / std::max(.001f, length);
+            const float clampedProj = std::clamp(projection, 0.0f, nearest);
+            const float nearX = prevX + dx * clampedProj - actor.x;
+            const float nearY = prevY + dy * clampedProj - actor.y;
+            if (nearX * nearX + nearY * nearY > radius * radius * 1.35f) continue;
+
+            const float invLen = 1.0f / std::max(.001f, length);
+            const float from = std::max(0.0f, projection - radius * invLen);
+            const float to = std::min(nearest, projection + radius * invLen);
+            if (from > to) continue;
+            const float step = std::max(1e-4f, actor.size / (2 * BodyGeometry::Resolution) * invLen);
+            const auto bodySampler = BodyGeometry::FastSampler::Make(
+                actor.AppearanceKey(), slot, actor.x, actor.y, actor.size,
+                actor.EffectiveAim(), static_cast<int>(actor.animState), actor.animTimer);
             for (float fraction = from; fraction <= to; fraction += step) {
                 const float x = prevX + dx * fraction, y = prevY + dy * fraction;
-                if (!BodyGeometry::Contains(actor.AppearanceKey(), slot, actor.x, actor.y, actor.size,
-                                            actor.EffectiveAim(), static_cast<int>(actor.animState),
-                                            actor.animTimer, x, y))
+                if (!bodySampler.Contains(x, y))
                     continue;
                 nearest = fraction;
                 hitActor = actor.id;
@@ -563,7 +608,6 @@ void CS2DSimulation::UpdateBullets(float dt) {
         if (hitActor == kInvalidActorId && wall < 1) {
             bullet.active = false;
             AddBulletVisual(bullet, prevX, prevY, bullet.x, bullet.y, true);
-            RecordSmokeBulletHoles(prevX, prevY, bullet.x, bullet.y, bullet.weapon);
             continue;
         }
 
@@ -625,6 +669,7 @@ void CS2DSimulation::UpdateBullets(float dt) {
             const bool armored = target.armor > 0 && (!headshot || helmet);
             const int previousHealth = target.health;
             const bool killed = ApplyDamage(target, damage, penetration, headshot);
+            RecordDamage(target, bullet.ownerId, previousHealth);
 
             if (target.IsHuman()) {
                 SimEvent dmg{};
@@ -673,7 +718,6 @@ void CS2DSimulation::UpdateBullets(float dt) {
         // 本步的视觉段：命中角色 / 命中玩家都在这里补上，
         // 高速弹当帧失活也能留下可见的一段。
         AddBulletVisual(bullet, prevX, prevY, bullet.x, bullet.y, segImpact);
-        RecordSmokeBulletHoles(prevX, prevY, bullet.x, bullet.y, bullet.weapon);
         if (bullet.hasLagComp) {
             ++bullet.lagCompStepCount;
         }
@@ -733,10 +777,15 @@ void CS2DSimulation::ThrowGrenade(Player &thrower, float aimAngle, float targetD
     if (g.imitate == WeaponId::None)
         g.imitate = thrower.team == Team::CT ? WeaponId::USP_S : WeaponId::Glock18;
     g.active = true;
+    if (IsPractice() && throwerId == localActorId_) {
+        g.launch = {g.x,g.y};
+        training_.lastThrow = g;
+        training_.hasThrow = true;
+    }
     grenades_.push_back(g);
 
     // 每个投掷物一局只能用一次：用掉就从背包移除
-    thrower.ConsumeActiveGrenade();
+    if (!IsPractice()) thrower.ConsumeActiveGrenade();
 
     // 最后一颗投掷物用完后，自动回到切投掷物之前的武器槽
     if (thrower.IsHuman() && thrower.weaponSlot == 3 && thrower.grenadeCount <= 0) {
@@ -776,8 +825,110 @@ void CS2DSimulation::AdvanceSmokeDispersal(float dt) {
         [](const SmokeField::Blast& blast) { return blast.remaining <= 0.0f; }), smokeBlasts_.end());
     for (auto& hole : smokeBulletHoles_) hole.age += dt;
     smokeBulletHoles_.erase(std::remove_if(smokeBulletHoles_.begin(), smokeBulletHoles_.end(),
-        [](const SmokeField::BulletHole& hole) { return hole.age >= Tuning::SmokeBulletHoleSeconds; }),
+        [](const SmokeField::BulletHole& hole) { return hole.age >= hole.lifetime; }),
         smokeBulletHoles_.end());
+}
+
+void CS2DSimulation::StepGrenade(Grenade& g, float dt, bool preview) {
+    g.fuse -= dt;
+    if (g.bounceHearCooldown > 0.0f)
+        g.bounceHearCooldown -= dt;
+
+    // 子步进：每步不超过半个 tile，避免高速穿过薄墙
+    const float speed = std::sqrt(g.vx * g.vx + g.vy * g.vy);
+    const float halfTile = static_cast<float>(world_->GetTileWidth()) * 0.5f;
+    int steps = 1;
+    if (speed * dt > halfTile) {
+        steps = static_cast<int>(std::ceil(speed * dt / halfTile));
+    }
+    steps = std::min(steps, 16);
+    const float sub = dt / static_cast<float>(steps);
+
+    for (int st = 0; st < steps; ++st) {
+        if (g.vx == 0.0f && g.vy == 0.0f)
+            break;
+
+        const float oldX = g.x, oldY = g.y;
+        const float nx = oldX + g.vx * sub;
+        const float ny = oldY + g.vy * sub;
+
+        // 分轴判定：只把「被墙挡住」的分量反弹，切向速度保留（贴着墙滑行）。
+        // 例：斜着撞到竖直墙面 → vx 反转并按恢复系数衰减，vy 不变。
+        bool hitX = false, hitY = false;
+        int row = 0, col = 0;
+        if (g.vx != 0.0f) {
+            world_->WorldToTile(nx, oldY, row, col);
+            hitX = world_->IsBlockingBullet(row, col);
+            if (!hitX)
+                g.x = nx;
+        }
+        if (g.vy != 0.0f) {
+            world_->WorldToTile(g.x, ny, row, col);
+            hitY = world_->IsBlockingBullet(row, col);
+            if (!hitY)
+                g.y = ny;
+        }
+        // 斜向穿角：两个单轴都可行，但对角格是墙 → 回退并双轴反弹
+        if (!hitX && !hitY && g.vx != 0.0f && g.vy != 0.0f) {
+            world_->WorldToTile(nx, ny, row, col);
+            if (world_->IsBlockingBullet(row, col)) {
+                g.x = oldX;
+                g.y = oldY;
+                hitX = hitY = true;
+            }
+        }
+
+        if (hitX || hitY) {
+            const float before = std::sqrt(g.vx * g.vx + g.vy * g.vy);
+            ApplyNadeBounce(g.vx, g.vy, hitX, hitY, Tuning::NadeBounceRestitution,
+                            Tuning::NadeMinBounceSpeed);
+            const float after = std::sqrt(g.vx * g.vx + g.vy * g.vy);
+            ++g.wallBounces;
+
+            // 撞墙同样会发出听觉信息（附近敌人能据此判断投掷物位置）
+            if (!preview && g.bounceHearCooldown <= 0.0f) {
+                g.bounceHearCooldown = Tuning::NadeBounceHearCooldown;
+                EmitSound(SoundEventType::GrenadeBounce, g.x, g.y, g.team, g.ownerId, 0, g.type, g.fuse);
+                std::cout << "[Nade] 撞墙反弹 (" << static_cast<int>(g.x) << "," << static_cast<int>(g.y)
+                          << ") 速度 " << static_cast<int>(before) << " → " << static_cast<int>(after)
+                          << std::endl;
+            }
+        }
+    }
+
+    // 地面摩擦（指数衰减；v0/friction ≈ 总投掷距离）
+    // 飞行时缓慢自转（停下后保持角度）
+    const float spinSpeed = std::sqrt(g.vx * g.vx + g.vy * g.vy);
+    if (spinSpeed > 16.0f)
+        g.spin = std::fmod(g.spin + spinSpeed * dt * 0.7f, 360.0f);
+
+    const float nadeDamp = std::exp(-Tuning::NadeFriction * std::max(0.0f, dt));
+    g.vx *= nadeDamp;
+    g.vy *= nadeDamp;
+    g.x = std::clamp(g.x, 0.0f, world_->GetMapPixelW() - 1.0f);
+    g.y = std::clamp(g.y, 0.0f, world_->GetMapPixelH() - 1.0f);
+
+    // 落点预警：速度降下来（即将停住）时广播一次位置，附近敌人会躲开落点。
+    // 阈值取 200 而不是几十，是为了给反应留出约 1 秒的窗口。
+    if (!preview && !g.landingWarned) {
+        const float spd2 = g.vx * g.vx + g.vy * g.vy;
+        if (spd2 < 400.0f * 400.0f) {
+            g.landingWarned = true;
+            EmitSound(SoundEventType::GrenadeBounce, g.x, g.y, g.team, g.ownerId, 0, g.type, g.fuse);
+            std::cout << "[Nade] 落点 (" << static_cast<int>(g.x) << "," << static_cast<int>(g.y)
+                      << ") → 落点信息已广播"
+                      << "（反弹 " << g.wallBounces << " 次）" << std::endl;
+        }
+    }
+
+    if (g.type == WeaponId::GrenadeDecoy && g.fuse <= 0 && std::hypot(g.vx, g.vy) > 16)
+        g.fuse = .05f;
+    // A slow grenade in this 2D simulation has reached the ground.
+    if (g.type == WeaponId::GrenadeSmoke && spinSpeed <= Tuning::NadeMinBounceSpeed &&
+        std::any_of(fires_.begin(), fires_.end(), [&](const FireZone& fire) {
+            return FireContains(fire, g.x, g.y);
+        }))
+        g.fuse = 0.0f;
 }
 
 void CS2DSimulation::UpdateGrenades(float dt) {
@@ -787,105 +938,19 @@ void CS2DSimulation::UpdateGrenades(float dt) {
         if (!g.active)
             continue;
 
-        g.fuse -= dt;
-        if (g.bounceHearCooldown > 0.0f)
-            g.bounceHearCooldown -= dt;
-
-        // 子步进：每步不超过半个 tile，避免高速穿过薄墙
-        const float speed = std::sqrt(g.vx * g.vx + g.vy * g.vy);
-        const float halfTile = static_cast<float>(world_->GetTileWidth()) * 0.5f;
-        int steps = 1;
-        if (speed * dt > halfTile) {
-            steps = static_cast<int>(std::ceil(speed * dt / halfTile));
-        }
-        steps = std::min(steps, 16);
-        const float sub = dt / static_cast<float>(steps);
-
-        for (int st = 0; st < steps; ++st) {
-            if (g.vx == 0.0f && g.vy == 0.0f)
-                break;
-
-            const float oldX = g.x, oldY = g.y;
-            const float nx = oldX + g.vx * sub;
-            const float ny = oldY + g.vy * sub;
-
-            // 分轴判定：只把「被墙挡住」的分量反弹，切向速度保留（贴着墙滑行）。
-            // 例：斜着撞到竖直墙面 → vx 反转并按恢复系数衰减，vy 不变。
-            bool hitX = false, hitY = false;
-            int row = 0, col = 0;
-            if (g.vx != 0.0f) {
-                world_->WorldToTile(nx, oldY, row, col);
-                hitX = world_->IsBlockingBullet(row, col);
-                if (!hitX)
-                    g.x = nx;
-            }
-            if (g.vy != 0.0f) {
-                world_->WorldToTile(g.x, ny, row, col);
-                hitY = world_->IsBlockingBullet(row, col);
-                if (!hitY)
-                    g.y = ny;
-            }
-            // 斜向穿角：两个单轴都可行，但对角格是墙 → 回退并双轴反弹
-            if (!hitX && !hitY && g.vx != 0.0f && g.vy != 0.0f) {
-                world_->WorldToTile(nx, ny, row, col);
-                if (world_->IsBlockingBullet(row, col)) {
-                    g.x = oldX;
-                    g.y = oldY;
-                    hitX = hitY = true;
-                }
-            }
-
-            if (hitX || hitY) {
-                const float before = std::sqrt(g.vx * g.vx + g.vy * g.vy);
-                ApplyNadeBounce(g.vx, g.vy, hitX, hitY, Tuning::NadeBounceRestitution,
-                                Tuning::NadeMinBounceSpeed);
-                const float after = std::sqrt(g.vx * g.vx + g.vy * g.vy);
-                ++g.wallBounces;
-
-                // 撞墙同样会发出听觉信息（附近敌人能据此判断投掷物位置）
-                if (g.bounceHearCooldown <= 0.0f) {
-                    g.bounceHearCooldown = Tuning::NadeBounceHearCooldown;
-                    EmitSound(SoundEventType::GrenadeBounce, g.x, g.y, g.team, g.ownerId, 0, g.type, g.fuse);
-                    std::cout << "[Nade] 撞墙反弹 (" << static_cast<int>(g.x) << "," << static_cast<int>(g.y)
-                              << ") 速度 " << static_cast<int>(before) << " → " << static_cast<int>(after)
-                              << std::endl;
-                }
-            }
-        }
-
-        // 地面摩擦（指数衰减；v0/friction ≈ 总投掷距离）
-        // 飞行时缓慢自转（停下后保持角度）
-        const float spinSpeed = std::sqrt(g.vx * g.vx + g.vy * g.vy);
-        if (spinSpeed > 16.0f)
-            g.spin = std::fmod(g.spin + spinSpeed * dt * 0.7f, 360.0f);
-
-        g.vx -= g.vx * Tuning::NadeFriction * dt;
-        g.vy -= g.vy * Tuning::NadeFriction * dt;
-        g.x = std::clamp(g.x, 0.0f, world_->GetMapPixelW() - 1.0f);
-        g.y = std::clamp(g.y, 0.0f, world_->GetMapPixelH() - 1.0f);
-
-        // 落点预警：速度降下来（即将停住）时广播一次位置，附近敌人会躲开落点。
-        // 阈值取 200 而不是几十，是为了给反应留出约 1 秒的窗口。
-        if (!g.landingWarned) {
-            const float spd2 = g.vx * g.vx + g.vy * g.vy;
-            if (spd2 < 400.0f * 400.0f) {
-                g.landingWarned = true;
-                EmitSound(SoundEventType::GrenadeBounce, g.x, g.y, g.team, g.ownerId, 0, g.type, g.fuse);
-                std::cout << "[Nade] 落点 (" << static_cast<int>(g.x) << "," << static_cast<int>(g.y)
-                          << ") → 落点信息已广播"
-                          << "（反弹 " << g.wallBounces << " 次）" << std::endl;
-            }
-        }
-
-        if (g.type == WeaponId::GrenadeDecoy && g.fuse <= 0 && std::hypot(g.vx, g.vy) > 16)
-            g.fuse = .05f;
-        // A slow grenade in this 2D simulation has reached the ground.
-        if (g.type == WeaponId::GrenadeSmoke && spinSpeed <= Tuning::NadeMinBounceSpeed &&
-            std::any_of(fires_.begin(), fires_.end(), [&](const FireZone& fire) {
-                return FireContains(fire, g.x, g.y);
-            }))
-            g.fuse = 0.0f;
+        StepGrenade(g, dt, false);
         if (g.fuse <= 0.0f) {
+            if (IsPractice() && !g.practiceReplay && g.ownerId == localActorId_) {
+                auto& t = training_;
+                const bool bounced = g.wallBounces > 0 && std::hypot(g.x-g.launch.x,g.y-g.launch.y) >= 100.f;
+                if (t.bounced && bounced && t.landingType == g.type &&
+                    std::hypot(g.x-t.landing.x,g.y-t.landing.y) <= 8.f)
+                    t.qualified = true;
+                t.bounced = bounced;
+                t.landing = {g.x,g.y};
+                t.landingType = g.type;
+                t.hasLanding = true;
+            }
             ExplodeGrenade(g);
             g.active = false;
         }
@@ -937,9 +1002,24 @@ void CS2DSimulation::UpdateGrenades(float dt) {
         const int after = exposureTicks(actor.fireExposure);
         for (int tick = before; tick < after; ++tick) {
             const int damage = std::min(Tuning::FireMaxTickDamage, Tuning::FireMinTickDamage + tick);
+            const int prevHp = actor.health;
             counters_.fireDamage += std::min(actor.health, damage);
             ++counters_.fireTicks;
-            if (ApplyDamage(actor, damage, 1.0f)) {
+            const bool killed = ApplyDamage(actor, damage, 1.0f);
+            RecordDamage(actor, source->ownerId, prevHp);
+            if (actor.IsHuman() && actor.health < prevHp) {
+                SimEvent dmg{};
+                dmg.type = SimEventType::DamageTaken;
+                dmg.targetId = actor.id;
+                dmg.actorId = source->ownerId;
+                dmg.dirX = source->x - actor.x;
+                dmg.dirY = source->y - actor.y;
+                dmg.amount = static_cast<float>(prevHp - actor.health);
+                dmg.flagA = false;
+                dmg.flagB = true;
+                EmitSimEvent(std::move(dmg));
+            }
+            if (killed) {
                 OnCombatantKilled(actor, DamageOwner(source->ownerId), source->weapon,
                                   source->equipmentId, Vec2{source->x, source->y});
                 break;
@@ -1129,7 +1209,25 @@ void CS2DSimulation::ExplodeGrenade(const Grenade& g) {
                 const float dy = p.y - g.y;
                 const float d = std::sqrt(dx * dx + dy * dy);
                 if (d > RADIUS) continue;
-                if (ApplyDamage(p, static_cast<int>(ExpectedBlastDamage(g.x, g.y, p)), 0.5f)) {   // 爆炸按 50% 穿透
+                const int blastDmg = static_cast<int>(ExpectedBlastDamage(g.x, g.y, p));
+                if (blastDmg <= 0) continue;
+                const int prevHp = p.health;
+                const bool armored = p.armor > 0;
+                const bool killed = ApplyDamage(p, blastDmg, 0.5f);
+                RecordDamage(p, g.ownerId, prevHp);   // 爆炸按 50% 穿透
+                if (p.IsHuman() && p.health < prevHp) {
+                    SimEvent dmg{};
+                    dmg.type = SimEventType::DamageTaken;
+                    dmg.targetId = p.id;
+                    dmg.actorId = g.ownerId;
+                    dmg.dirX = g.x - p.x;
+                    dmg.dirY = g.y - p.y;
+                    dmg.amount = static_cast<float>(prevHp - p.health);
+                    dmg.flagA = armored;
+                    dmg.flagB = true;
+                    EmitSimEvent(std::move(dmg));
+                }
+                if (killed) {
                     OnCombatantKilled(p, DamageOwner(g.ownerId), g.type, g.equipmentId, Vec2{g.x, g.y});
                 }
             }
@@ -1283,18 +1381,19 @@ bool CS2DSimulation::SegmentBlockedBySmoke(float x1, float y1, float x2, float y
     return SmokeTransmission(x1, y1, x2, y2) <= (1.0f - blockDensity);
 }
 
-void CS2DSimulation::RecordSmokeBulletHoles(float x1, float y1, float x2, float y2, WeaponId weapon) {
+bool CS2DSimulation::RecordSmokeBulletHoles(float x1, float y1, float x2, float y2, WeaponId weapon,
+                                             float previousTravel) {
     if (smokes_.empty() || weapon == WeaponId::None ||
         WeaponDB::Get(weapon).cls == WeaponClass::Melee) {
-        return;
+        return false;
     }
     const float dx = x2 - x1;
     const float dy = y2 - y1;
     const float lenSq = dx * dx + dy * dy;
-    if (lenSq <= 0.01f) return;
+    if (lenSq <= 0.01f) return false;
 
-    const float holeRadius = (WeaponDB::Get(weapon).cls == WeaponClass::Shotgun)
-        ? Tuning::SmokeBulletHoleShotgunRadius : Tuning::SmokeBulletHoleRadius;
+    bool intersects = false;
+    const bool pellet = WeaponDB::Get(weapon).cls == WeaponClass::Shotgun;
     for (const auto& smoke : smokes_) {
         const float effR = Tuning::SmokeEffectiveRadius(smoke.radius, smoke.age, smoke.expandTime, smoke.life);
         if (effR <= 1.0f) continue;
@@ -1310,6 +1409,7 @@ void CS2DSimulation::RecordSmokeBulletHoles(float x1, float y1, float x2, float 
         if (t1 <= t0) continue;
         const float hx1 = x1 + t0 * dx, hy1 = y1 + t0 * dy;
         const float hx2 = x1 + t1 * dx, hy2 = y1 + t1 * dy;
+        intersects = true;
         const bool dupFresh = std::any_of(smokeBulletHoles_.begin(), smokeBulletHoles_.end(),
             [&](const SmokeField::BulletHole& ex) {
                 return ex.age < 0.04f && std::hypot(ex.x1 - hx1, ex.y1 - hy1) < 10.0f;
@@ -1322,9 +1422,10 @@ void CS2DSimulation::RecordSmokeBulletHoles(float x1, float y1, float x2, float 
         hole.x2 = hx2;
         hole.y2 = hy2;
         hole.age = 0.01f;
-        hole.radius = holeRadius;
+        hole.SetDistance(previousTravel + t0 * std::sqrt(lenSq), pellet);
         smokeBulletHoles_.push_back(hole);
     }
+    return intersects;
 }
 
 // ============================================================================
@@ -1393,6 +1494,12 @@ void CS2DSimulation::OnCombatantKilled(Player &victim, Player *killer, WeaponId 
     victim.scopeEngagement = 0.0f;
     victim.scoped = false;
     ++victim.deaths;
+    victim.tracking.damageBy = {};
+    if (!IsPractice() && mode_ != MatchMode::DeathMatch && !round_.IsDecided() &&
+        AliveCount(victim.team) == 1 && AliveCount(TeamManager::Opponent(victim.team)) >= 2) {
+        for (auto& a : actors_) if (a.team == victim.team && a.alive && a.IsActive())
+            a.tracking.outnumbered = true;
+    }
 
     const bool isLocalVictim = (victimId == localActorId_);
 
@@ -1435,13 +1542,18 @@ void CS2DSimulation::OnCombatantKilled(Player &victim, Player *killer, WeaponId 
     if (killer && killer != &victim) {
         if (IsHostile(victim, *killer)) {
             ++killer->kills;
+            if (headshot) ++killer->report.headshots;
+            for (auto& mate : actors_) {
+                if (mate.id != killerId && mate.team == killer->team && mate.IsActive() &&
+                    mate.id >= 0 && mate.id < kMaxActors && victim.tracking.damageBy[mate.id] >= 40)
+                    ++mate.report.assists;
+            }
         } else {
             // P0-2: friendly kill does not count as a kill; kept separately.
             ++killer->teamKills;
         }
         if (weapon != WeaponId::None && IsHostile(victim, *killer)) {
-            killer->money += economy_.GrantKill(WeaponDB::KillReward(weapon));
-            economy_.Clamp(killer->money);
+            Credit(*killer, economy_.GrantKill(WeaponDB::KillReward(weapon)), &Earnings::kills);
         }
     }
 
@@ -1507,9 +1619,11 @@ void CS2DSimulation::OnCombatantKilled(Player &victim, Player *killer, WeaponId 
         }
     }
 
+    if (mode_ == MatchMode::DeathMatch) {
+        victim.respawnTimer = BOT_RESPAWN_DELAY;
+        if (isLocalVictim) botRespawnTimer_ = BOT_RESPAWN_DELAY;
+    }
     if (isLocalVictim) {
-        if (mode_ == MatchMode::DeathMatch)
-            botRespawnTimer_ = BOT_RESPAWN_DELAY;
         std::cout << "[CS2D] 玩家阵亡 (累计 " << victim.deaths << ")" << std::endl;
     } else {
         std::cout << "[CS2D] #" << victimId << " 阵亡 (" << TeamName(victim.team) << ")" << std::endl;
@@ -1552,8 +1666,16 @@ CS2DSimulation::ArmorDamageResult CS2DSimulation::ResolveArmorDamage(int amount,
     return r;
 }
 
+void CS2DSimulation::RecordDamage(Player& victim, ActorId attacker, int before) {
+    auto* source = FindActor(attacker);
+    if (!source || !IsHostile(victim, *source) || source == &victim || IsPractice()) return;
+    const int dealt = std::max(0, before - victim.health);
+    source->report.damage += dealt;
+    if (attacker >= 0 && attacker < kMaxActors) victim.tracking.damageBy[attacker] += dealt;
+}
+
 bool CS2DSimulation::ApplyDamage(Player& victim, int amount, float armorPen, bool requiresHelmet) {
-    if (!victim.alive || amount <= 0) return false;
+    if (!victim.alive || amount <= 0 || IsPractice()) return false;
 
     const int protection = requiresHelmet && !victim.helmet ? 0 : victim.armor;
     const ArmorDamageResult r = ResolveArmorDamage(amount, armorPen, protection);
@@ -1616,12 +1738,14 @@ void CS2DSimulation::UpdateReload(Player& p, float dt) {
     }
 }
 
-bool CS2DSimulation::IsEnemyNearby(float x, float y, float safeRadius, Team myTeam) const {
+bool CS2DSimulation::IsEnemyNearby(float x, float y, float safeRadius, Team myTeam, ActorId excludeId) const {
+    const float r2 = safeRadius * safeRadius;
     for (const auto& u : actors_) {
-        if (!u.IsActive() || !u.alive || u.team == myTeam) continue;
+        if (!u.IsActive() || !u.alive || u.id == excludeId) continue;
+        if (mode_ != MatchMode::DeathMatch && u.team == myTeam) continue;
         const float dx = u.x - x;
         const float dy = u.y - y;
-        if (dx * dx + dy * dy < safeRadius * safeRadius) return true;
+        if (dx * dx + dy * dy < r2) return true;
     }
     return false;
 }
@@ -1771,9 +1895,11 @@ void CS2DSimulation::TryPickupDropsFor(ActorId actorId, bool manual) {
                 else actor.SetSlotWeapon(slot, d.id);
                 actor.equipment[slot] = d.equipment;
                 actor.fireStates[slot] = d.fireState;
-                if (actor.weaponSlot == slot) actor.LoadAmmoFromSlot();
-                actor.reloading = false;
-                actor.reloadTimer = 0.0f;
+                if (actor.weaponSlot == slot) {
+                    actor.LoadAmmoFromSlot();
+                    actor.reloading = false;
+                    actor.reloadTimer = 0.0f;
+                }
                 taken = true;
             }
             if (taken) {
@@ -1844,9 +1970,11 @@ void CS2DSimulation::TryPickupDropsFor(ActorId actorId, bool manual) {
                 else actor.SetSlotWeapon(slot, drop.id);
                 actor.equipment[slot] = drop.equipment;
                 actor.fireStates[slot] = drop.fireState;
-                if (actor.weaponSlot == slot) actor.LoadAmmoFromSlot();
-                actor.reloading = false;
-                actor.reloadTimer = 0.0f;
+                if (actor.weaponSlot == slot) {
+                    actor.LoadAmmoFromSlot();
+                    actor.reloading = false;
+                    actor.reloadTimer = 0.0f;
+                }
             }
             const WeaponId pickedWeapon = drop.id;
             drop.id = WeaponId::None;
@@ -1915,7 +2043,7 @@ void CS2DSimulation::DropWeaponToGround(Player &actor, int slot, float x, float 
 
 void CS2DSimulation::DropCurrentWeaponFor(ActorId actorId) {
     Player* actorPtr = FindActor(actorId);
-    if (!actorPtr) return;
+    if (!actorPtr || !actorPtr->alive) return;
     Player& actor = *actorPtr;
 
     // 槽位 4 = C4：G 键丢的就是 C4 本身
@@ -1934,7 +2062,6 @@ void CS2DSimulation::DropCurrentWeaponFor(ActorId actorId) {
         DropC4(actor.x, actor.y);
         return;
     }
-    if (!actor.alive) return;
 
     const int slot = actor.weaponSlot;
     const auto droppedReceipt = (slot == 3) ? actor.grenadeEquipment[actor.grenadeSlot] : actor.equipment[slot];

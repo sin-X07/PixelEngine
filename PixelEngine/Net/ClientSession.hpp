@@ -47,7 +47,7 @@ public:
     bool Connect(ITransport* transport, const std::string& host, std::uint16_t port,
                  const std::string& mapId, const std::string& mapFilePath,
                  const std::string& playerName, Team preferredTeam = Team::None,
-                 bool needTransportConnect = true);
+                 bool needTransportConnect = true, std::string reconnectTicket = {});
     void Disconnect();
 
     void Poll(double nowSec);
@@ -73,7 +73,9 @@ public:
     void SendLobbyConfig(const std::string& roomName, const std::string& mapId,
                          bool botFill, std::uint8_t botCount, std::uint8_t botDifficulty,
                          bool useLlmCoach,
-                         std::uint8_t ctBotCount = 255, std::uint8_t tBotCount = 255);
+                         std::uint8_t ctBotCount = 255, std::uint8_t tBotCount = 255,
+                         std::uint8_t scoreToWin = 0);
+    void SendReturnToLobby();
     void SendStartMatch();
     void SendKickPlayer(ActorId targetActorId);
     void SendChatMessage(const std::string& text, bool teamOnly);
@@ -118,6 +120,7 @@ public:
     ActorId AssignedActorId() const { return assignedActorId_; }
     const std::string& MapId() const { return welcome_.mapId; }
     std::uint8_t MatchModeRaw() const { return welcome_.matchMode; }
+    const std::string& ReconnectTicket() const { return welcome_.reconnectTicket; }
     std::uint8_t ScoreToWin() const { return welcome_.scoreToWin; }
     std::uint32_t LastAckedInputSeq() const { return lastAckedSeq_; }
     float RttMs() const { return smoothedRttMs_; }
@@ -153,6 +156,7 @@ private:
         float         dt = 1.0f / 60.0f;
     };
 
+    void ResetMatchBuffers();
     void SendClientHello();
     void SendReliableAction(const Protocol::ReliableAction& action);
     void HandlePacket(const NetEvent& ev, double nowSec);
@@ -163,6 +167,7 @@ private:
     std::string desiredMapId_;
     std::uint32_t desiredMapCrc32_ = 0;
     std::string playerName_;
+    std::string reconnectTicket_;
     Team preferredTeam_ = Team::None;
     std::string errorMessage_;
 

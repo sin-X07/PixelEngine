@@ -284,6 +284,52 @@ bool CS2DWorld::Build(const CS2DMapData& data) {
         }
     }
 
+    // 构建 64x64px 静态 CSR 空间网格索引，将 exactMovement_ 碰撞查询从 O(M) 降为 O(1)
+    exactGridW_ = 0;
+    exactGridH_ = 0;
+    exactGridOffsets_.clear();
+    exactGridIndices_.clear();
+    if (exactMovement_ && !exactRects_.empty() && mapWidth_ > 0 && mapHeight_ > 0) {
+        const float pxW = static_cast<float>(mapWidth_ * tileWidth_);
+        const float pxH = static_cast<float>(mapHeight_ * tileHeight_);
+        exactGridW_ = std::max(1, static_cast<int>(std::ceil(pxW / kExactGridCell)));
+        exactGridH_ = std::max(1, static_cast<int>(std::ceil(pxH / kExactGridCell)));
+        const size_t totalCells = static_cast<size_t>(exactGridW_) * static_cast<size_t>(exactGridH_);
+        std::vector<uint32_t> counts(totalCells, 0);
+        for (auto& r : exactRects_) {
+            const int c0 = std::clamp(static_cast<int>(std::floor(r.x / kExactGridCell)), 0, exactGridW_ - 1);
+            const int c1 = std::clamp(static_cast<int>(std::floor((r.x + r.w) / kExactGridCell)), 0, exactGridW_ - 1);
+            const int r0 = std::clamp(static_cast<int>(std::floor(r.y / kExactGridCell)), 0, exactGridH_ - 1);
+            const int r1 = std::clamp(static_cast<int>(std::floor((r.y + r.h) / kExactGridCell)), 0, exactGridH_ - 1);
+            r.minCol = c0;
+            r.minRow = r0;
+            for (int row = r0; row <= r1; ++row) {
+                for (int col = c0; col <= c1; ++col) {
+                    ++counts[static_cast<size_t>(row * exactGridW_ + col)];
+                }
+            }
+        }
+        exactGridOffsets_.assign(totalCells + 1, 0);
+        for (size_t i = 0; i < totalCells; ++i) {
+            exactGridOffsets_[i + 1] = exactGridOffsets_[i] + counts[i];
+        }
+        exactGridIndices_.resize(exactGridOffsets_.back(), 0);
+        std::vector<uint32_t> cursor = exactGridOffsets_;
+        for (uint32_t idx = 0; idx < static_cast<uint32_t>(exactRects_.size()); ++idx) {
+            const auto& r = exactRects_[idx];
+            const int c0 = r.minCol;
+            const int c1 = std::clamp(static_cast<int>(std::floor((r.x + r.w) / kExactGridCell)), 0, exactGridW_ - 1);
+            const int r0 = r.minRow;
+            const int r1 = std::clamp(static_cast<int>(std::floor((r.y + r.h) / kExactGridCell)), 0, exactGridH_ - 1);
+            for (int row = r0; row <= r1; ++row) {
+                for (int col = c0; col <= c1; ++col) {
+                    const size_t cell = static_cast<size_t>(row * exactGridW_ + col);
+                    exactGridIndices_[cursor[cell]++] = idx;
+                }
+            }
+        }
+    }
+
     for (auto& r : exactRects_) {
         for (unsigned i=0;i<4;++i) {
             const bool right=i==1 || i==2, bottom=i>=2;
@@ -359,8 +405,28 @@ int CS2DWorld::GetDamageAt(int tileRow, int tileCol) const {
 }
 
 bool CS2DWorld::CheckRectCollision(float x, float y, float w, float h) const {
-    // center 模式：像素级 AABB，直接用画好的矩形，不受 8px 栅格影响
+    // center 模式：像素级 AABB，直接用画好的矩形（通过 64px 空间网格 O(1) 检索）
     if (exactMovement_ && !exactRects_.empty()) {
+        if (exactGridW_ > 0 && exactGridH_ > 0 && !exactGridOffsets_.empty()) {
+            const int c0 = std::clamp(static_cast<int>(std::floor(x / kExactGridCell)), 0, exactGridW_ - 1);
+            const int c1 = std::clamp(static_cast<int>(std::floor((x + w) / kExactGridCell)), 0, exactGridW_ - 1);
+            const int r0 = std::clamp(static_cast<int>(std::floor(y / kExactGridCell)), 0, exactGridH_ - 1);
+            const int r1 = std::clamp(static_cast<int>(std::floor((y + h) / kExactGridCell)), 0, exactGridH_ - 1);
+            for (int row = r0; row <= r1; ++row) {
+                for (int col = c0; col <= c1; ++col) {
+                    const size_t cell = static_cast<size_t>(row * exactGridW_ + col);
+                    const uint32_t begin = exactGridOffsets_[cell];
+                    const uint32_t end = exactGridOffsets_[cell + 1];
+                    for (uint32_t k = begin; k < end; ++k) {
+                        const auto& r = exactRects_[exactGridIndices_[k]];
+                        if (x < r.x + r.w && x + w > r.x && y < r.y + r.h && y + h > r.y) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
         for (const auto& r : exactRects_) {
             if (x < r.x + r.w && x + w > r.x && y < r.y + r.h && y + h > r.y) {
                 return true;

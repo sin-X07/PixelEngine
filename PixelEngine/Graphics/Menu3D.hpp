@@ -283,4 +283,5 @@ private:
     std::array<float, kObjectCount> screenV_{};
     std::array<float, kObjectCount> screenRU_{};
     std::array<float, kObjectCount> screenRV_{};
+    int shadowBakedScene_ = -1;
 };

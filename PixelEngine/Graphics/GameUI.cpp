@@ -8,6 +8,7 @@
 #include "WeaponIconCache.hpp"
 #include "../Core/Resolutions.hpp"
 #include "../CS2D/MapCatalog.hpp"
+#include "../CS2D/CS2DRenderer.hpp"
 #include "../ThirdParty/imgui/imgui.h"
 #include "ImGuiUI.hpp"
 #include "../CS2D/CS2DGame.hpp"   // MatchMode
@@ -559,7 +560,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
             for (int i = 0; i < 5; ++i) {
                 if (Controls::Field(imGuiUI_, ImGui::BeginTabItem(sections[i]), Controls::FieldShape::Tab)) {
                     settingsSection = i;
-                    if (i != 4) {
+                    if (i != 4 && ctx.input) {
                         ctx.input->CancelCapture();
                     }
                     ImGui::EndTabItem();
@@ -633,7 +634,9 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
                 ImGui::SetCursorScreenPos(rowPos(x, y, 5));
                 ImGui::SetNextItemWidth(fieldW);
                 const char* difficultyNames[] = { "简单", "普通", "困难", "专家" };
-                Controls::Field(imGuiUI_, ImGui::Combo("##botDifficulty", &ctx.settings->botDifficulty, difficultyNames, 4));
+                if (ctx.settings) {
+                    Controls::Field(imGuiUI_, ImGui::Combo("##botDifficulty", &ctx.settings->botDifficulty, difficultyNames, 4));
+                }
                 rowLabel(x, y, 0, "鼠标灵敏度");
                 ImGui::SetCursorScreenPos(rowPos(x, y, 0));
                 ImGui::SetNextItemWidth(fieldW);
@@ -677,7 +680,9 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
                 bool vsync = ctx.vsync;
                 if (Controls::Field(imGuiUI_, ImGui::Checkbox("垂直同步", &vsync), Controls::FieldShape::Square) && actions.setVSync) actions.setVSync(vsync);
                 ImGui::SetCursorScreenPos(rowPos(x, y, 7));
-                Controls::Field(imGuiUI_, ImGui::Checkbox("单机 LLM 教练", &ctx.settings->singlePlayerLlm), Controls::FieldShape::Square);
+                if (ctx.settings) {
+                    Controls::Field(imGuiUI_, ImGui::Checkbox("单机 LLM 教练", &ctx.settings->singlePlayerLlm), Controls::FieldShape::Square);
+                }
                 if (!ctx.displayError.empty()) {
                     DrawImGuiText(imGuiUI_, ctx.displayError.c_str(), x + UI(28), y + header + rowH * 8,
                                   242, 132, 124, 255, 14);
@@ -685,7 +690,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
             }) + UI(16.0f);
 
             if (!twoColumns) rightY = leftY;
-            rightY += drawCard(rightX, rightY, "视野 / 开镜", nullptr, 5, UI(10.0f),
+            rightY += drawCard(rightX, rightY, "视野 / 开镜", nullptr, 7, UI(10.0f),
                                IM_COL32(150, 170, 220, 255), SettingsSection::VisionScope, [&](float x, float y) {
                 rowLabel(x, y, 0, "迷雾透明度");
                 ImGui::SetCursorScreenPos(rowPos(x, y, 0));
@@ -721,6 +726,12 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
                 bool crossDyn = ctx.scopeCrossDynamic;
                 if (Controls::Field(imGuiUI_, ImGui::Checkbox("开镜准星随移动扩散", &crossDyn), Controls::FieldShape::Square)) {
                     actions.setScopeCrossDynamic(crossDyn);
+                }
+                if (ctx.settings) {
+                    ImGui::SetCursorScreenPos(rowPos(x, y, 5));
+                    Controls::Field(imGuiUI_, ImGui::Checkbox("减少开火晃动", &ctx.settings->reducedShake), Controls::FieldShape::Square);
+                    ImGui::SetCursorScreenPos(rowPos(x, y, 6));
+                    Controls::Field(imGuiUI_, ImGui::Checkbox("暗色闪光遮罩", &ctx.settings->dimFlash), Controls::FieldShape::Square);
                 }
 
             }) + UI(16.0f);
@@ -864,9 +875,10 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
                 rowLabel(x, y, 6, "预览地图");
                 ImGui::SetCursorScreenPos(rowPos(x, y, 6));
                 ImGui::SetNextItemWidth(fieldW);
-                if (ImGui::BeginCombo("##radarPreviewMap", kMapCatalog[ctx.settingsRadarMapIndex].name)) {
+                const int safeRadarMapIdx = std::clamp(ctx.settingsRadarMapIndex, 0, kMapCatalogCount - 1);
+                if (ImGui::BeginCombo("##radarPreviewMap", kMapCatalog[safeRadarMapIdx].name)) {
                     for (int index = 0; index < kMapCatalogCount; ++index) {
-                        const bool selected = index == ctx.settingsRadarMapIndex;
+                        const bool selected = index == safeRadarMapIdx;
                         if (ImGui::Selectable(kMapCatalog[index].name, selected) && actions.setSettingsRadarMap)
                             actions.setSettingsRadarMap(index);
                         if (selected) ImGui::SetItemDefaultFocus();
@@ -875,7 +887,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
                 }
             }) + UI(16.0f);
 
-        } else if (settingsSection == 4) {
+        } else if (settingsSection == 4 && ctx.settings && ctx.input) {
             auto& bindings = ctx.settings->bindings;
             auto& input = *ctx.input;
             if (input.captureAction >= 0 && input.capturedInput.device != InputBinding::Device::None) {
@@ -1950,7 +1962,7 @@ void GameUI::DrawMapSelect(const MapSelectCtx& ctx, const Actions& actions) {
 
     // ---------- 标题 ----------
     DrawImGuiTextCentered(imGuiUI_, "选择地图", wp.y + UI(42.0f), 240, 246, 255, 255, 32);
-    DrawImGuiTextCentered(imGuiUI_, "爆破模式", wp.y + UI(88.0f),
+    DrawImGuiTextCentered(imGuiUI_, ctx.shortMatch ? "短时赛 · 抢 5" : "标准爆破 · 抢 13", wp.y + UI(88.0f),
                           150, 178, 200, 255, 18);
     dl->AddRectFilled(ImVec2(centerX - UI(70.0f), wp.y + UI(120.0f)),
                       ImVec2(centerX + UI(70.0f), wp.y + UI(123.0f)),
@@ -1998,16 +2010,16 @@ void GameUI::DrawMapSelect(const MapSelectCtx& ctx, const Actions& actions) {
         dl->AddRect(img0, img1, IM_COL32(255, 255, 255, 28), 6.0f, 0, 1.0f);
 
         // 地图名
-        DrawImGuiText(imGuiUI_, m.name, cp.x + pad + 2.0f, cp.y + 192.0f,
+        DrawImGuiText(imGuiUI_, m.name, cp.x + pad + UI(2.0f), cp.y + UI(192.0f),
                       236, 242, 250, 255, 24);
         // 一句话描述
-        DrawImGuiText(imGuiUI_, m.tagline, cp.x + pad + 2.0f, cp.y + 228.0f,
+        DrawImGuiText(imGuiUI_, m.tagline, cp.x + pad + UI(2.0f), cp.y + UI(228.0f),
                       150, 176, 196, 255, 15);
 
         // 元信息：包点 / 区域
         char meta[96];
         snprintf(meta, sizeof(meta), "包点 %d    战术区域 %d", m.bombSites, m.areas);
-        DrawImGuiText(imGuiUI_, meta, cp.x + pad + 2.0f, cp.y + 258.0f,
+        DrawImGuiText(imGuiUI_, meta, cp.x + pad + UI(2.0f), cp.y + UI(258.0f),
                       130, 160, 185, 255, 14);
 
         // 选中标识
@@ -2129,6 +2141,27 @@ void GameUI::DrawHistory(const HistoryCtx& ctx, const Actions& actions) {
         y += UI(72.0f) + UI(18.0f);
     }
 
+    {
+        const auto& b = ctx.best;
+        char best[120];
+        snprintf(best,sizeof(best),"单场最佳    抢 5  %d 杀    抢 13  %d 杀    最高伤害  %d",b.shortKills,b.longKills,b.bestDamage);
+        DrawImGuiText(imGuiUI_,best,panelX,y+UI(4),192,211,229,255,15);
+        const float span = UI(108);
+        const bool stacked = panelW < UI(800);
+        if (stacked) y += UI(30);
+        float bx = stacked ? panelX : panelX+panelW-span*3;
+        for (auto badge : {std::pair<const char*,bool>{"首次拆包",b.defuse},
+                           {"孤身逆转",b.clutch},{"精准反弹",b.lineup}}) {
+            const bool earned = badge.second;
+            dl->AddRectFilled({bx,y},{bx+span-UI(6),y+UI(26)},
+                earned?IM_COL32(78,63,35,244):IM_COL32(34,46,58,235),UI(5));
+            dl->AddCircleFilled({bx+UI(13),y+UI(13)},UI(4),
+                earned?IM_COL32(255,203,95,255):IM_COL32(96,119,141,255));
+            DrawImGuiText(imGuiUI_,badge.first,bx+UI(24),y+UI(4),earned?255:141,earned?219:162,earned?139:184,255,15);
+            bx += span;
+        }
+        y += UI(38);
+    }
     // ---- 列表 ----
     const float listH = std::max(UI(200.0f), (wp.y + vpH - UI(86.0f)) - y);
     ImGui::SetCursorScreenPos(ImVec2(panelX, y));
@@ -2366,6 +2399,30 @@ void GameUI::DrawHistoryDetail(const MatchRecord& record, const Actions& actions
         const float left = origin.x + UI(10);
         const float tableW = contentW - UI(20);
         float top = origin.y + UI(10);
+        const auto& s = record.report;
+        if (!s.timeline.empty()) {
+            char detail[195];
+            snprintf(detail,sizeof(detail),"助攻  %d     回合均伤  %.1f     爆头率  %.0f%%     下包  %d     拆包  %d     孤身逆转  %d",
+                s.assists,double(s.damage)/s.timeline.size(),record.kills?100.*s.headshots/record.kills:0.,s.plants,s.defuses,s.clutches);
+            DrawImGuiText(imGuiUI_,detail,left,top,210,226,240,255,16);
+            top += UI(34);
+            const int cols = std::max(1,int(tableW/UI(188)));
+            const float tile = tableW/cols;
+            int i = 0;
+            for (const auto& e : s.timeline) {
+                const float px = left+(i%cols)*tile;
+                const float py = top+(i/cols)*UI(36);
+                const bool draw = e.reason==Verdict::Draw;
+                const auto tint = draw ? IM_COL32(141,157,172,255) :
+                    e.won ? IM_COL32(95,217,174,255) : IM_COL32(244,129,109,255);
+                dl->AddRectFilled({px,py},{px+tile-UI(6),py+UI(30)},IM_COL32(28,39,51,245),UI(3));
+                dl->AddRectFilled({px,py},{px+UI(3),py+UI(30)},tint);
+                snprintf(detail,sizeof(detail),"%02d  %s  %s  %s",e.number,e.ct?"CT":"T",draw?"平":e.won?"胜":"负",VerdictName(e.reason));
+                DrawImGuiText(imGuiUI_,detail,px+UI(10),py+UI(6),217,229,239,255,14);
+                ++i;
+            }
+            top += UI(36*((i+cols-1)/cols)+12);
+        }
         const auto orange = IM_COL32(222, 165, 99, 255);
         const auto blue = IM_COL32(108, 174, 235, 255);
         if (tableW >= UI(820) && !tPlayers.empty() && !ctPlayers.empty()) {
@@ -2400,7 +2457,7 @@ static const char* BuyCodeText(Presentation::BuyCode code) {
         case Presentation::BuyCode::Ok:                return "";
         case Presentation::BuyCode::InvalidItem:       return "该物品不可购买";
         case Presentation::BuyCode::PlayerDead:        return "阵亡状态下无法购买";
-        case Presentation::BuyCode::WindowClosed:      return "当前不是购买阶段";
+        case Presentation::BuyCode::WindowClosed:      return "购买时间已结束";
         case Presentation::BuyCode::OutsideBuyZone:    return "不在购买区内";
         case Presentation::BuyCode::TeamRestricted:    return "本阵营无法购买该武器";
         case Presentation::BuyCode::NotInLoadout:      return "未配装";
@@ -2657,6 +2714,8 @@ void GameUI::DrawBuyMenu(const BuyMenuCtx& ctx,
             style.centerSubtitle = "$" + std::to_string(hoveredBuyItem->price) + " · 左键购买";
         } else {
             style.centerSubtitle = BuyCodeText(hoveredBuyItem->availability);
+            if (hoveredBuyItem->availability == Presentation::BuyCode::InsufficientFunds)
+                style.centerSubtitle += " · 差 $" + std::to_string(std::max(0, hoveredBuyItem->price - ctx.money));
         }
     } else if (buyWheel_.level == 1) {
         const int cat = std::clamp(buyWheel_.activeCategory, 0, 5);
@@ -2696,12 +2755,32 @@ void GameUI::DrawBuyMenu(const BuyMenuCtx& ctx,
 
         if (ctx.buyRemaining >= 0.0f) {
             const int sec = static_cast<int>(std::ceil(ctx.buyRemaining));
-            const std::string remStr = "购买剩余 " + std::to_string(sec) + " 秒";
+            const std::string remStr = (ctx.departureSec > 0
+                ? "出发 " + std::to_string(ctx.departureSec) + " 秒 · " : "基地内") +
+                "可买 " + std::to_string(sec) + " 秒";
             drawShadowText(remStr.c_str(), balP0.x + UI(16.0f), balP0.y + UI(46.0f),
                            sec <= 10 ? 239 : 156, sec <= 10 ? 119 : 176, sec <= 10 ? 102 : 194, 255, 14);
         } else {
-            drawShadowText("死斗模式 · 购买区可用", balP0.x + UI(16.0f), balP0.y + UI(46.0f),
+            drawShadowText("购买区内不限时", balP0.x + UI(16.0f), balP0.y + UI(46.0f),
                            156, 176, 194, 255, 14);
+        }
+    }
+
+    if (ctx.report && !ctx.report->timeline.empty()) {
+        const auto& cash = ctx.report->last;
+        const auto& entry = ctx.report->timeline.back();
+        const ImVec2 box(wp.x + padX, wp.y + padY + UI(82));
+        dl->AddRectFilled(box, ImVec2(box.x + UI(210), box.y + UI(116)), IM_COL32(16,24,32,226), UI(8));
+        char line[112];
+        snprintf(line,sizeof(line),"上局%s  ·  %s", entry.reason == Verdict::Draw ? "平" : entry.won ? "胜" : "负", VerdictName(entry.reason));
+        drawShadowText(line, box.x+UI(14),box.y+UI(10),225,202,145,255,16);
+        int row = 0;
+        for (auto item : {std::pair<const char*,int>{"胜负",cash.result}, {"击杀",cash.kills},
+                          {"目标",cash.objective}, {"超出上限",cash.capped}}) {
+            float y = box.y + UI(35 + 19*row++);
+            drawShadowText(item.first,box.x+UI(14),y,177,195,210,255,14);
+            snprintf(line,sizeof(line),"%s$%d",row==4 ? "未入账 " : "+",item.second);
+            drawShadowText(line,box.x+UI(109),y,224,233,241,255,14);
         }
     }
 
@@ -3052,7 +3131,7 @@ void GameUI::DrawMatchEnd(const MatchEndCtx& ctx, const Actions& actions) {
     };
 
     // ---- 标题 ----
-    ImFont* titleFont = imGuiUI_ ? imGuiUI_->GetFont(static_cast<int>(UI(26.0f))) : nullptr;
+    ImFont* titleFont = imGuiUI_ ? imGuiUI_->GetFont(26) : nullptr;
     if (titleFont) ImGui::PushFont(titleFont);
     {
         const char* title = "比赛结束";
@@ -3170,22 +3249,25 @@ void GameUI::DrawMatchEnd(const MatchEndCtx& ctx, const Actions& actions) {
         const float by = h - UI(92.0f);
 
         ImGui::SetCursorPos(ImVec2(bx, by));
-        if (Controls::Button(imGuiUI_, "返回主菜单", ImVec2(btnW, btnH))) {
+        if (Controls::Button(imGuiUI_, ctx.online ? "退出房间" : "返回主菜单", ImVec2(btnW, btnH))) {
             if (actions.playClick) actions.playClick();
             if (actions.goState) actions.goState(MAIN_MENU);
         }
 
         ImGui::SetCursorPos(ImVec2(bx + btnW + gap, by));
-        if (Controls::Button(imGuiUI_, "再来一局", ImVec2(btnW, btnH), Controls::Finish::Champagne)) {
+        if (Controls::Button(imGuiUI_, ctx.online ? "返回房间" : "再来一局", ImVec2(btnW, btnH), Controls::Finish::Champagne)) {
             if (actions.playClick) actions.playClick();
-            if (actions.startMatch) actions.startMatch();
+            if (ctx.online) {
+                if (actions.returnToLobby) actions.returnToLobby();
+            } else if (actions.startMatch) actions.startMatch();
         }
 
         if (ctx.takeoverKills || ctx.takeoverDeaths) {
             ImGui::SetCursorPos(ImVec2(UI(28), by-UI(24)));
             ImGui::Text("接管 BOT 期间   %d 击杀   %d 死亡",ctx.takeoverKills,ctx.takeoverDeaths);
         }
-        const char* hint = "Esc 返回主菜单";
+        const char* hint = !ctx.online ? "Esc 返回主菜单" :
+            (ctx.hosting ? "返回房间将带全员回大厅  ·  Esc 退出并关闭房间" : "返回房间将带全员回大厅  ·  Esc 退出房间");
         const float hintW = ImGui::CalcTextSize(hint).x;
         ImGui::SetCursorPos(ImVec2((w - hintW) * 0.5f, h - UI(30.0f)));
         ImGui::TextColored(Palette::TextFaint(), "%s", hint);
@@ -3311,18 +3393,31 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
             team(Team::CT, ctx.scoreCT, ctx.aliveCT, true);
             char timer[24];
             const int remaining =
-                ctx.bombPlanted ? static_cast<int>(std::ceil(ctx.bombTimer)) : ctx.roundRemainingSec;
+                ctx.bombPlanted ? static_cast<int>(std::ceil(ctx.bombTimer)) :
+                ctx.departureSec > 0 ? ctx.departureSec : ctx.roundRemainingSec;
             snprintf(timer, sizeof(timer), "%02d:%02d", std::max(0, remaining) / 60,
                      std::max(0, remaining) % 60);
-            const bool urgent = ctx.bombPlanted || (remaining <= 10 && remaining > 0);
+            const bool urgent = ctx.bombPlanted || (ctx.departureSec == 0 && remaining <= 10 && remaining > 0);
             DrawImGuiTextCentered(imGuiUI, timer, y + UI(8), urgent ? 242 : 232, urgent ? 123 : 239,
                                   urgent ? 105 : 245, 255, 28);
         }
-        const char *phases[] = {"热身", "冻结", "购买", "交战"};
-        const std::string subtitle = deathmatch ? "自由交战"
-                                                : "第 " + std::to_string(ctx.roundNumber) + " 回合 · " +
-                                                      phases[std::clamp(ctx.roundPhase, 0, 3)];
+        const char *phases[] = {"热身", "距出发", "距出发", "交战"};
+        std::string subtitle = deathmatch ? "自由交战"
+            : "第 " + std::to_string(ctx.roundNumber) + " 回合 · " + phases[std::clamp(ctx.roundPhase, 0, 3)];
+        if (ctx.shortMatch) {
+            subtitle = ctx.roundNumber == TeamManager::kDeciderRound
+                ? std::string("决胜局 · ") + phases[std::clamp(ctx.roundPhase, 0, 3)]
+                : "抢5 · " + subtitle;
+        }
         DrawImGuiTextCentered(imGuiUI, subtitle.c_str(), y + UI(49), 145, 164, 179, 255, 13);
+        if (!ctx.buyHint.empty()) {
+            const float cy = y + h + UI(7), cx = vpW * .5f;
+            const float half = std::max(UI(106), ImGui::CalcTextSize(ctx.buyHint.c_str()).x * .5f + UI(16));
+            fg->AddRectFilled(ImVec2(cx-half, cy), ImVec2(cx+half, cy+UI(26)),
+                              IM_COL32(15, 19, 25, 213), UI(6));
+            DrawImGuiTextCentered(imGuiUI, ctx.buyHint.c_str(), cy + UI(5),
+                                  245, ctx.buyAvailable ? 210 : 132, 111, 255, 14);
+        }
     }
 
     // ---- 左上角雷达下方：教练计划 ----
@@ -3455,13 +3550,22 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
         };
         SDL_Texture* headshotIcon = weaponIconCache_
             ? weaponIconCache_->Get("cs2d/sprites/kill_headshot.png") : nullptr;
+        if (ctx.killFeed.empty()) {
+            killFeedAnimY_.clear();
+        } else {
+            // 清理已过期条目的 Y 动画缓存，杜绝无界增长
+            for (auto it = killFeedAnimY_.begin(); it != killFeedAnimY_.end(); ) {
+                const bool alive = std::any_of(ctx.killFeed.begin(), ctx.killFeed.end(),
+                    [id = it->first](const auto& e) { return e.id == id; });
+                it = alive ? std::next(it) : killFeedAnimY_.erase(it);
+            }
+        }
         for (const auto& entry : ctx.killFeed) {
             const float yTarget = nextKillY;
-            auto* storage = ImGui::GetStateStorage();
-            const ImGuiID key = ImGui::GetID(("kill-" + std::to_string(entry.id)).c_str());
-            const float oldY = storage->GetFloat(key, yTarget - UI(8));
+            auto [it, inserted] = killFeedAnimY_.emplace(entry.id, yTarget - UI(8));
+            const float oldY = it->second;
             const float y = oldY + (yTarget - oldY) * (1 - std::exp(-ImGui::GetIO().DeltaTime * 20));
-            storage->SetFloat(key, y);
+            it->second = y;
             nextKillY = yTarget + height + UI(5);
             const int alpha = static_cast<int>(255 * std::min(
                 std::clamp(entry.life / .65f, 0.0f, 1.0f),
@@ -3655,7 +3759,8 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
         ImGui::PopStyleColor();
     }
 
-    if (!ctx.death.active && !ctx.bombSpectating) {
+    const bool showEquipment = !ctx.death.active && !ctx.bombSpectating;
+    if (showEquipment) {
         const float w = UI(260), x = vpW - w - UI(24);
         const float rowH = UI(42), selectedH = UI(68);
         const auto selected = std::find_if(ctx.equipment.begin(), ctx.equipment.end(),
@@ -3790,13 +3895,42 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
             weaponImage("cs2d/sprites/defuse_kit_d.png", x + UI(35), y + UI(7), UI(70), UI(26), 220, true);
             DrawImGuiText(imGuiUI, "拆包钳", x + UI(125), y + UI(12), 160, 194, 214, 255, 14);
         }
-        const float moneyY = vpH - UI(24) - UI(44);
-        const bool buying = ctx.roundPhase == 1 || ctx.roundPhase == 2;
+    }
+
+    const auto& payout = ctx.payout;
+    if (showEquipment || payout.active) {
+        const float w = UI(260), x = vpW - w - UI(24), y = vpH - UI(68);
+        if (!showEquipment)
+            Palette::DrawGlassPanel(fg, ImVec2(x, y), ImVec2(x + w, y + UI(44)),
+                                    Palette::GlassTint(IM_COL32(15, 19, 25, 205)), UI(8));
+        const bool buying = ctx.buyAvailable;
         const float pulse = buying ? .75f + .25f * std::sin(static_cast<float>(ImGui::GetTime()) * 3) : .55f;
-        fg->AddLine(ImVec2(x + UI(12), moneyY), ImVec2(x + w - UI(12), moneyY), IM_COL32(235,192,106,static_cast<int>(70*pulse)));
-        const std::string money = "$" + std::to_string(ctx.money);
-        DrawImGuiText(imGuiUI, money.c_str(), x + UI(125), moneyY + UI(10),
-            244, buying ? 210 : 191, buying ? 126 : 103, static_cast<Uint8>(190 + 65*pulse), 24);
+        fg->AddLine(ImVec2(x + UI(12), y), ImVec2(x + w - UI(12), y),
+                    IM_COL32(235, 192, 106, int(70 * pulse + 160 * payout.glow)));
+        if (payout.active)
+            fg->AddRectFilled(ImVec2(x + UI(4), y + UI(3)), ImVec2(x + w - UI(4), y + UI(41)),
+                              IM_COL32(8, 13, 20, int(90 * payout.spread)), UI(5));
+        if (payout.glow > 0)
+            fg->AddRectFilled(ImVec2(x + UI(4), y + UI(3)), ImVec2(x + w - UI(4), y + UI(41)),
+                              IM_COL32(255, 209, 105, int(40 * payout.glow)), UI(5));
+
+        // 左右两项始终相加为实际余额，奖励消失后余额回到原位。
+        fg->PushClipRect(ImVec2(x, y), ImVec2(x + w, y + UI(44)), true);
+        const std::string money = "$" + std::to_string(ctx.money - payout.remaining);
+        const float balanceX = 125 - (93 - 7 * payout.transfer) * payout.spread;
+        DrawImGuiText(imGuiUI, money.c_str(), x + UI(balanceX), y + UI(10),
+                      Uint8(244 + 11 * payout.glow), Uint8((buying ? 210 : 191) + 43 * payout.glow),
+                      Uint8((buying ? 126 : 103) + 85 * payout.glow), payout.active ? 255 : Uint8(190 + 65 * pulse), 24);
+        if (payout.remaining > 0) {
+            const std::string reward = "+ $" + std::to_string(payout.remaining);
+            const float rewardX = 235 - (110 + 10 * payout.transfer) * payout.spread;
+            DrawImGuiText(imGuiUI, reward.c_str(), x + UI(rewardX), y + UI(10),
+                          118, 240, 169, Uint8(255 * payout.opacity), 24);
+        } else if (!ctx.payoutNote.empty()) {
+            DrawImGuiText(imGuiUI, ctx.payoutNote.c_str(), x + UI(20), y + UI(14),
+                          177, 197, 211, Uint8(255 * (1 - payout.spread)), 16);
+        }
+        fg->PopClipRect();
     }
 
     // 提示（换弹等）
@@ -3905,36 +4039,50 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
 }
 
 void GameUI::DrawDamageDirections(const std::array<Presentation::DamageDirection, 4>& hits) {
-    auto* draw = ImGui::GetForegroundDrawList();
+    struct PreparedHit {
+        float target;
+        float weight;
+    };
+    std::array<PreparedHit, 4> active{};
+    int activeCount = 0;
+
     const float w = ImGui::GetIO().DisplaySize.x, h = ImGui::GetIO().DisplaySize.y;
-    const float perimeter = 2*(w+h);
-    const float spread = std::min(w,h)*.15f;
-    const float depth = std::min(w,h)*.08f;
+    if (w <= 1.0f || h <= 1.0f) return;
+    for (const auto& hit : hits) {
+        if (hit.remaining <= 0.0f) continue;
+        const float dx = std::cos(hit.angle), dy = std::sin(hit.angle);
+        const float reach = std::min(w * .5f / std::max(std::abs(dx), .0001f),
+                                     h * .5f / std::max(std::abs(dy), .0001f));
+        const float x = w * .5f + dx * reach, y = h * .5f + dy * reach;
+        float target = 0.0f;
+        if (y < .1f) target = x;
+        else if (x > w - .1f) target = w + y;
+        else if (y > h - .1f) target = w + h + (w - x);
+        else target = 2 * w + h + (h - y);
+        const float fade = std::clamp(hit.remaining / .2f, 0.0f, 1.0f);
+        active[activeCount++] = {target, 140.0f * fade * fade};
+    }
+    if (activeCount == 0) return;
+
+    auto* draw = ImGui::GetForegroundDrawList();
+    const float perimeter = 2 * (w + h);
+    const float spread = std::min(w, h) * .15f;
+    const float depth = std::min(w, h) * .08f;
     auto edgePosition = [&](float distance) {
-        if (distance < w) return ImVec2(distance,0);
+        if (distance < w) return ImVec2(distance, 0);
         distance -= w;
-        if (distance < h) return ImVec2(w,distance);
+        if (distance < h) return ImVec2(w, distance);
         distance -= h;
-        if (distance < w) return ImVec2(w-distance,h);
-        return ImVec2(0,h-(distance-w));
+        if (distance < w) return ImVec2(w - distance, h);
+        return ImVec2(0, h - (distance - w));
     };
     auto strength = [&](float distance) {
-        float total = 0;
-        for (const auto& hit : hits) {
-            if (hit.remaining <= 0) continue;
-            const float dx=std::cos(hit.angle), dy=std::sin(hit.angle);
-            const float reach=std::min(w*.5f/std::max(std::abs(dx),.0001f),h*.5f/std::max(std::abs(dy),.0001f));
-            const float x=w*.5f+dx*reach, y=h*.5f+dy*reach;
-            float target=0;
-            if (y < .1f) target=x;
-            else if (x > w-.1f) target=w+y;
-            else if (y > h-.1f) target=w+h+(w-x);
-            else target=2*w+h+(h-y);
-            const float delta=std::remainder(distance-target,perimeter)/spread;
-            const float fade=std::clamp(hit.remaining/.2f,0.0f,1.0f);
-            total += 140*std::exp(-4.5f*delta*delta)*fade*fade;
+        float total = 0.0f;
+        for (int i = 0; i < activeCount; ++i) {
+            const float delta = std::remainder(distance - active[i].target, perimeter) / spread;
+            total += active[i].weight * std::exp(-4.5f * delta * delta);
         }
-        return std::min(total,160.0f);
+        return std::min(total, 160.0f);
     };
     const float lengths[]={w,h,w,h};
     auto inset = [&](ImVec2 point, float amount) {
@@ -3978,7 +4126,6 @@ void GameUI::DrawHalftimeOverlay(const HalftimeCtx& ctx) {
     const ImVec2 ws = vp->WorkSize;
     if (ws.x <= 1.0f || ws.y <= 1.0f) return;
 
-    if (imGuiUI_) imGuiUI_->PrepareFrostedGlass();
 
     ImGui::SetNextWindowPos(wp);
     ImGui::SetNextWindowSize(ws);
@@ -4009,10 +4156,6 @@ void GameUI::DrawHalftimeOverlay(const HalftimeCtx& ctx) {
         v = std::clamp(v, 0.0f, 1.0f);
         return v * v * v;
     };
-    auto easeInOutCubic = [](float v) {
-        v = std::clamp(v, 0.0f, 1.0f);
-        return (v < 0.5f) ? (4.0f * v * v * v) : (1.0f - std::pow(-2.0f * v + 2.0f, 3.0f) * 0.5f);
-    };
 
     // 1. 全屏动态毛玻璃 + 压暗层 + CS2 风格冷暖氛围边光
     const float bgIn  = smooth(t / 0.45f);
@@ -4020,9 +4163,16 @@ void GameUI::DrawHalftimeOverlay(const HalftimeCtx& ctx) {
     const float bgAlpha = std::clamp(bgIn * bgOut, 0.0f, 1.0f);
 
     if (bgAlpha > 0.005f) {
-        if (Palette::frostTexture) {
+        if (ctx.cachedMap) {
+            const float drift = smooth((t - .45f) / 3.f);
+            const float inset = .5f * (1.f - .95f / (.95f + .11f * drift));
+            dl->AddImage(reinterpret_cast<ImTextureID>(ctx.cachedMap), wp, ImVec2(wp.x + ws.x, wp.y + ws.y),
+                         ImVec2(inset, inset), ImVec2(1.f-inset, 1.f-inset));
+            dl->AddRectFilled(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), IM_COL32(8,12,18,158));
+        } else if (imGuiUI_ && SDL_GetRenderTarget(imGuiUI_->renderer)) {
+            imGuiUI_->PrepareFrostedGlass(t >= .45f && t < 3.45f);
             Palette::DrawGlassPanel(dl, wp, ImVec2(wp.x + ws.x, wp.y + ws.y),
-                                    IM_COL32(8, 12, 18, static_cast<int>(158.0f * bgAlpha)), 0.0f);
+                                    IM_COL32(8, 12, 18, static_cast<int>(158.0f * bgAlpha)), 0.0f, bgAlpha);
         } else {
             dl->AddRectFilled(wp, ImVec2(wp.x + ws.x, wp.y + ws.y),
                               IM_COL32(8, 12, 18, static_cast<int>(188.0f * bgAlpha)));
@@ -4062,7 +4212,9 @@ void GameUI::DrawHalftimeOverlay(const HalftimeCtx& ctx) {
     const float uiOut = 1.0f - easeInCubic((t - 3.95f) / 0.55f);
     const float title1Alpha = smooth((t - 0.05f) / 0.40f) * (1.0f - smooth((t - 1.38f) / 0.22f));
     const float title2Alpha = smooth((t - 1.52f) / 0.28f) * uiOut;
-    const float titleBaseY = cy - UI(136.0f);
+    const float swapRaw = std::clamp((t - 1.45f) / .90f, 0.f, 1.f);
+    const float liftCards = smooth(std::min(swapRaw, 1.f-swapRaw) / .38f);
+    const float titleBaseY = cy - UI(136.f + 62.f * liftCards);
 
     if (title1Alpha > 0.01f) {
         const float lift = (1.0f - easeOutCubic((t - 0.05f) / 0.42f)) * UI(14.0f);
@@ -4091,8 +4243,7 @@ void GameUI::DrawHalftimeOverlay(const HalftimeCtx& ctx) {
 
     const float slideIn  = easeOutCubic((t - 0.46f) / 0.58f);
     const float slideOut = easeInCubic((t - 3.92f) / 0.62f);
-    const float swapRaw  = std::clamp((t - 1.55f) / 0.70f, 0.0f, 1.0f);
-    const float swapEase = easeInOutCubic(swapRaw);
+    const float swapEase = smooth(swapRaw);
     const float lockRaw  = std::clamp((t - 2.25f) / 0.62f, 0.0f, 1.0f); // 落锁香槟金扫光
     const float cardAlpha = std::clamp(smooth((t - 0.42f) / 0.25f) * (1.0f - slideOut), 0.0f, 1.0f);
 
@@ -4121,7 +4272,7 @@ void GameUI::DrawHalftimeOverlay(const HalftimeCtx& ctx) {
 
         // 交叉时错层弧线：玩家队走前景上弧，对手走后景下弧，清晰错开不遮挡
         const float arcSin = std::sin(swapRaw * 3.14159265f);
-        const float arcY   = arcSin * UI(34.0f) * (sq.isPlayer ? -1.0f : 1.0f);
+        const float arcY   = liftCards * UI(65.0f) * (sq.isPlayer ? -1.0f : 1.0f);
         const float scale  = 1.0f + arcSin * (sq.isPlayer ? 0.045f : -0.055f);
         const float dim    = sq.isPlayer ? 1.0f : (1.0f - 0.18f * arcSin);
 
@@ -4137,11 +4288,17 @@ void GameUI::DrawHalftimeOverlay(const HalftimeCtx& ctx) {
         const bool swapped = (swapRaw >= 0.5f);
         const Team activeTeam = swapped ? sq.afterTeam : sq.beforeTeam;
         const bool onRightSide = (swapped ? (sq.endSide > 0.0f) : (sq.startSide > 0.0f));
-        const TeamVisualStyle st = GetTeamVisualStyle(activeTeam);
+        TeamVisualStyle st = GetTeamVisualStyle(activeTeam);
+        const auto before = GetTeamVisualStyle(sq.beforeTeam).accent;
+        const auto after = GetTeamVisualStyle(sq.afterTeam).accent;
+        const float flip = smooth((swapRaw - .38f) / .24f);
+        const auto blend = [flip](Uint8 a, Uint8 b) { return static_cast<Uint8>(a + (b-a)*flip); };
+        st.accent = {blend(before.r,after.r), blend(before.g,after.g), blend(before.b,after.b), 255};
 
         // 翻面瞬间（0.42..0.58）的一抹柔和白金闪光
         const float flipFlash = std::max(0.0f, 1.0f - std::abs(swapRaw - 0.5f) / 0.10f);
         const float a = cardAlpha * dim;
+        const float labelAlpha = a * smooth((std::abs(swapRaw-.5f)-.035f)/.11f);
 
         // 14° 斜切平行四边形四顶点（上边向右偏 sk/2，下边向左偏 sk/2）
         const ImVec2 poly[4] = {
@@ -4182,7 +4339,7 @@ void GameUI::DrawHalftimeOverlay(const HalftimeCtx& ctx) {
             bar[3] = ImVec2(poly[2].x - barW, poly[2].y);
         }
         dl->AddConvexPolyFilled(bar, 4, IM_COL32(st.accent.r, st.accent.g, st.accent.b,
-                                                 static_cast<int>(248.0f * a)));
+                                                 static_cast<int>(248.0f * labelAlpha)));
 
         // 落锁 14° 香槟金斜向扫光（2.25s ~ 2.87s）
         if (lockRaw > 0.0f && lockRaw < 1.0f) {
@@ -4224,8 +4381,8 @@ void GameUI::DrawHalftimeOverlay(const HalftimeCtx& ctx) {
         const float badgeR = UI(14.0f) * scale;
         const float badgeX = !onRightSide ? (x0 + UI(42.0f) * scale) : (x1 - UI(42.0f) * scale);
         const float badgeY = y0 + h * 0.5f;
-        const ImU32 badgeFill = IM_COL32(st.accent.r, st.accent.g, st.accent.b, static_cast<int>(240.0f * a));
-        const ImU32 badgeRing = IM_COL32(st.accent.r, st.accent.g, st.accent.b, static_cast<int>(90.0f * a));
+        const ImU32 badgeFill = IM_COL32(st.accent.r, st.accent.g, st.accent.b, static_cast<int>(240.0f * labelAlpha));
+        const ImU32 badgeRing = IM_COL32(st.accent.r, st.accent.g, st.accent.b, static_cast<int>(90.0f * labelAlpha));
         if (st.badge == TeamVisualStyle::BadgeShape::Diamond) {
             const ImVec2 outerD[4] = {
                 ImVec2(badgeX, badgeY - badgeR * 1.25f), ImVec2(badgeX + badgeR * 1.25f, badgeY),
@@ -4255,7 +4412,7 @@ void GameUI::DrawHalftimeOverlay(const HalftimeCtx& ctx) {
             ? (badgeX + badgeR + UI(16.0f) * scale)
             : (badgeX - badgeR - UI(16.0f) * scale - nSize.x);
         dl->AddText(nameFont, nameSz, ImVec2(nameX, nameY),
-                    IM_COL32(238, 243, 250, static_cast<int>(255.0f * a)), teamLabel);
+                    IM_COL32(238, 243, 250, static_cast<int>(255.0f * labelAlpha)), teamLabel);
 
         if (showNewTag) {
             const float tagAlpha = smooth((t - 2.15f) / 0.25f) * a;
@@ -4278,12 +4435,16 @@ void GameUI::DrawHalftimeOverlay(const HalftimeCtx& ctx) {
         if (!scoreFont) scoreFont = ImGui::GetFont();
         const float scoreSz = UI(40.0f) * scale;
         const ImVec2 sSize = scoreFont->CalcTextSizeA(scoreSz, FLT_MAX, 0.0f, scoreBuf);
-        const float scoreX = !onRightSide
-            ? (x1 - UI(34.0f) * scale - sSize.x)
-            : (x0 + UI(34.0f) * scale);
+        // Keep each score on a continuous path as the badge changes sides.
+        const float scoreSide = sq.startSide * (2.f * smooth((swapRaw - .15f) / .70f) - 1.f);
+        const float scoreX = cardCx - .5f * sSize.x + scoreSide * (.5f * (w - sSize.x) - UI(34.f)*scale);
         const float scoreY = badgeY - sSize.y * 0.5f;
+        const auto scoreColor = [&](Uint8 channel) {
+            return static_cast<int>(channel + (250.f - channel) * flipFlash);
+        };
         dl->AddText(scoreFont, scoreSz, ImVec2(scoreX, scoreY),
-                    IM_COL32(st.accent.r, st.accent.g, st.accent.b, static_cast<int>(255.0f * a)), scoreBuf);
+                    IM_COL32(scoreColor(st.accent.r), scoreColor(st.accent.g), scoreColor(st.accent.b),
+                             static_cast<int>(255.f * a)), scoreBuf);
     };
 
     // 后景对手先画，前景玩家队后画，交叉时自然叠压
@@ -4293,7 +4454,7 @@ void GameUI::DrawHalftimeOverlay(const HalftimeCtx& ctx) {
     drawSkewCard(squads[frontIdx]);
 
     // 4. 中心矢量旋转双向交换图标（卡片掠过正中时自动柔和避让，落锁后再度凸显）
-    const float crossDip = 1.0f - 0.85f * std::sin(swapRaw * 3.14159265f);
+    const float crossDip = 1.f - liftCards;
     const float iconAlpha = cardAlpha * crossDip;
     if (iconAlpha > 0.01f) {
         const float angle = swapEase * 3.14159265f;
@@ -4328,6 +4489,109 @@ void GameUI::DrawHalftimeOverlay(const HalftimeCtx& ctx) {
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
+}
+
+void GameUI::DrawPractice(const CS2DGame& game, const CS2DRenderer& camera, int w, int h,
+                          const KeyBindings& keys, bool showHelp) {
+    const HudScale hudScale;
+    const auto& t = game.PracticeData();
+    const auto* vp = ImGui::GetMainViewport();
+    auto* dl = ImGui::GetForegroundDrawList();
+    const float sx=vp->Size.x/w, sy=vp->Size.y/h;
+    auto pixel = [&](Vec2 v) {
+        return ImVec2(vp->Pos.x+(v.x-camera.GetCameraX())*camera.GetZoom()*sx,
+                      vp->Pos.y+(v.y-camera.GetCameraY())*camera.GetZoom()*sy);
+    };
+    const auto cyan = IM_COL32(111,235,225,255), gold = IM_COL32(255,204,104,255);
+    const auto dark = IM_COL32(10,20,29,222);
+    auto line = [&](ImVec2 a,ImVec2 b,ImU32 color,float thickness) {
+        dl->AddLine(a,b,dark,thickness+UI(2));
+        dl->AddLine(a,b,color,thickness);
+    };
+    auto labelText = [&](const char* text, float x, float y, int size, ImU32 color) {
+        dl->AddText(imGuiUI_->GetFont(size),UI(size),{x,y},color,text);
+    };
+    if (game.GetPlayer().flashTimer > 0) return;
+    if (t.range) {
+        for (int i=0;i<3;++i) {
+            const auto& target = t.targets[i];
+            auto at = [&](float amount) {
+                return pixel({target.pos.x-t.forward.y*amount,target.pos.y+t.forward.x*amount});
+            };
+            line(at(-23),at(23),IM_COL32(112,131,149,250),UI(11));
+            line(at(-Tuning::PlayerSize),at(Tuning::PlayerSize),cyan,UI(9));
+            for (int notch=-20; notch<=20; notch+=5) {
+                auto mark=at(notch);
+                dl->AddLine({mark.x-UI(4)*t.forward.x,mark.y-UI(4)*t.forward.y},mark,dark,UI(1.4f));
+            }
+            dl->AddCircleFilled(at(0),UI(4),gold);
+            if (t.marks) for (auto m:t.group.marks) if (m.target==i) {
+                dl->AddCircleFilled(at(m.offset),UI(3),dark);
+                dl->AddCircleFilled(at(m.offset),UI(2),IM_COL32(255,98,73,255));
+            }
+            auto p=at(0);
+            const float y=std::min(at(23).y,at(-23).y)-UI(27);
+            dl->AddRectFilled({p.x-UI(29),y},{p.x+UI(29),y+UI(20)},dark,UI(4));
+            const std::string label = std::string(i==0?"近":i==1?"中":"远")+"  "+std::to_string(target.hits);
+            labelText(label.c_str(),p.x-UI(20),y+UI(2),14,IM_COL32(224,245,246,255));
+        }
+    }
+    for (size_t i=1;i<t.path.size();++i) {
+        const auto a=pixel(t.path[i-1]), b=pixel(t.path[i]);
+        line(a,b,cyan,UI(2));
+        const bool end=i+1==t.path.size();
+        dl->AddCircleFilled(b,UI(4),end?gold:cyan);
+        dl->AddCircle(b,UI(end?12:6),end?gold:cyan,28,UI(2));
+    }
+    if (t.hasLanding && !t.range) dl->AddCircle(pixel(t.landing),UI(8),gold,24,UI(2));
+    const auto k = keys.PracticeKeys();
+    std::vector<std::string> rows;
+    if (showHelp) {
+        rows.push_back(k[4].Label()+(t.range?"  返回跑图":"  进入靶场")+"    "+keys[GameAction::Buy].Label()+"  购买");
+        if (t.range) {
+            rows.push_back(k[5].Label()+(t.armor?"  有甲":"  无甲")+"    "+k[6].Label()+(t.moving?"  移动靶":"  固定靶"));
+            rows.push_back(k[7].Label()+"  弹着点    "+k[3].Label()+"  下一组");
+        } else {
+            rows.push_back(k[0].Label()+"  保存瞄点    "+k[1].Label()+"  返回");
+            rows.push_back(k[2].Label()+"  原位重投    "+k[3].Label()+"  清场");
+            rows.push_back(t.qualified ? "徽章已达成  ·  精准反弹" : "挑战  ·  连续两次反弹落在同一点");
+        }
+    }
+    std::vector<std::pair<size_t,const CS2DSimulation::Training::Group*>> plots;
+    if (t.range) {
+        auto group = [&](const auto& g, const char* name) {
+            if (!g.shots) return;
+            char buf[192];
+            snprintf(buf,sizeof(buf),"%s  %s  ·  %s  %s",name,WeaponDB::Get(g.gun).name,
+                     g.armored?"有甲":"无甲",g.moving?"移动":"固定");
+            rows.emplace_back(buf);
+            snprintf(buf,sizeof(buf),"命中 %d/%d   伤害 %d   偏移 %.1f",g.hits,g.shots,g.damage,g.worst);
+            rows.emplace_back(buf);
+            if (t.marks) {
+                plots.emplace_back(rows.size(),&g);
+                rows.emplace_back();
+            }
+        };
+        group(t.group,"本组");
+        group(t.previous,"上组");
+    }
+    if (t.hintLeft>0 && !t.hint.empty()) rows.push_back(t.hint);
+    if (rows.empty()) return;
+    const ImVec2 start(vp->Pos.x+vp->Size.x-UI(307),vp->Pos.y+UI(108));
+    dl->AddRectFilled(start,{start.x+UI(286),start.y+UI(47+22*rows.size())},dark,UI(7));
+    labelText(t.range?"弹道对比":"投掷训练",start.x+UI(14),start.y+UI(10),17,gold);
+    for (auto [index,g] : plots) {
+        const float y=start.y+UI(44+index*22),center=start.x+UI(143);
+        dl->AddRectFilled({center-UI(125),y-UI(7)},{center+UI(125),y+UI(7)},IM_COL32(50,67,80,255),UI(3));
+        dl->AddLine({center,y-UI(8)},{center,y+UI(8)},gold,UI(1));
+        for (auto m:g->marks) {
+            const float mx=center+UI(120)*m.offset/23.f;
+            dl->AddCircleFilled({mx,y+UI((m.target-1)*3)},UI(2.4f),
+                std::abs(m.offset)<=Tuning::PlayerSize ? cyan : IM_COL32(247,113,92,255));
+        }
+    }
+    for (size_t i=0;i<rows.size();++i)
+        labelText(rows[i].c_str(),start.x+UI(14),start.y+UI(36+i*22),15,IM_COL32(210,230,235,255));
 }
 
 void GameUI::DrawCombatHints(const KeyBindings &bindings) {
@@ -4485,6 +4749,14 @@ void GameUI::DrawChatHud(const ChatHudCtx &ctx) {
         Palette::GlassTint(IM_COL32(12, 16, 22, ctx.inputOpen ? 210 : 145)), UI(6));
 
     for (const auto *line : visible) {
+        if (line->radio) {
+            const float alpha = std::clamp(CS2DClientView::RadioMessageLifetime - line->ageSec, 0.f, 1.f);
+            const auto sender = FitHudText(imGuiUI_, line->sender, UI(124), 20);
+            ImGui::TextColored(ImVec4(.50f, .88f, .98f, alpha), "[无线电] %s", sender.c_str());
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(.94f, .97f, 1.f, alpha), "%s", line->text.c_str());
+            continue;
+        }
         const float fade = ctx.inputOpen ? 1.0f : std::clamp((10.0f - line->ageSec) / 2.0f, 0.0f, 1.0f);
         const ImVec4 tagCol = line->teamOnly
             ? (line->team == 2 ? ImVec4(0.45f, 0.82f, 1.0f, fade) : ImVec4(0.98f, 0.78f, 0.35f, fade))
@@ -4512,15 +4784,28 @@ void GameUI::DrawChatHud(const ChatHudCtx &ctx) {
         const bool submitted = ImGui::InputText(
             "##chatInput", chatBuf, sizeof(chatBuf),
             ImGuiInputTextFlags_EnterReturnsTrue);
-        // 将输入框屏幕矩形实时同步给 SDL2 / 系统 IME，确保中文候选框精准贴合聊天输入框显示
+        // 将输入框屏幕矩形经 SDL 逻辑坐标→窗口坐标转换后同步给系统 IME，确保高 DPI / 缩放下候选框精准贴合
         {
             const ImVec2 rMin = ImGui::GetItemRectMin();
             const ImVec2 rMax = ImGui::GetItemRectMax();
             SDL_Rect imeRect;
-            imeRect.x = static_cast<int>(std::lround(rMin.x));
-            imeRect.y = static_cast<int>(std::lround(rMin.y));
-            imeRect.w = std::max(1, static_cast<int>(std::lround(rMax.x - rMin.x)));
-            imeRect.h = std::max(1, static_cast<int>(std::lround(rMax.y - rMin.y)));
+            if (imGuiUI_ && imGuiUI_->renderer) {
+                int wx0 = 0, wy0 = 0, wx1 = 0, wy1 = 0;
+                SDL_Texture* curTarget = SDL_GetRenderTarget(imGuiUI_->renderer);
+                if (curTarget) SDL_SetRenderTarget(imGuiUI_->renderer, nullptr);
+                SDL_RenderLogicalToWindow(imGuiUI_->renderer, rMin.x, rMin.y, &wx0, &wy0);
+                SDL_RenderLogicalToWindow(imGuiUI_->renderer, rMax.x, rMax.y, &wx1, &wy1);
+                if (curTarget) SDL_SetRenderTarget(imGuiUI_->renderer, curTarget);
+                imeRect.x = wx0;
+                imeRect.y = wy0;
+                imeRect.w = std::max(1, wx1 - wx0);
+                imeRect.h = std::max(1, wy1 - wy0);
+            } else {
+                imeRect.x = static_cast<int>(std::lround(rMin.x));
+                imeRect.y = static_cast<int>(std::lround(rMin.y));
+                imeRect.w = std::max(1, static_cast<int>(std::lround(rMax.x - rMin.x)));
+                imeRect.h = std::max(1, static_cast<int>(std::lround(rMax.y - rMin.y)));
+            }
             SDL_SetTextInputRect(&imeRect);
         }
         if (submitted) {
@@ -4913,14 +5198,14 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
     const OfflineModeCard cards[4] = {
         {
             "爆破模式",
-            "5v5 攻防 · 13 回合制",
-            "包点攻防与完整经济配装",
-            "开始爆破模式",
+            "5v5 攻防",
+            "短时赛每半场 4 局，奖励更高",
+            "标准 · 抢13",
             IM_COL32(236, 174, 76, 255),
             Controls::Finish::Steel,
             1,
             [&] {
-                if (actions.goState) actions.goState(MAP_SELECT);
+                if (actions.startMatchMode) actions.startMatchMode(static_cast<int>(MatchMode::BombDefusal), false);
             }
         },
         {
@@ -4932,7 +5217,7 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
             Controls::Finish::Steel,
             2,
             [&] {
-                if (actions.startMatchMode) actions.startMatchMode(static_cast<int>(MatchMode::TeamElimination));
+                if (actions.startMatchMode) actions.startMatchMode(static_cast<int>(MatchMode::TeamElimination), false);
             }
         },
         {
@@ -4944,19 +5229,19 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
             Controls::Finish::Steel,
             0,
             [&] {
-                if (actions.startMatchMode) actions.startMatchMode(static_cast<int>(MatchMode::DeathMatch));
+                if (actions.startMatchMode) actions.startMatchMode(static_cast<int>(MatchMode::DeathMatch), false);
             }
         },
         {
-            "跑图模式",
+            "跑图与靶场",
             "30 分钟 · 全图无限购",
-            "无 BOT 干扰，自由跑图与投掷练习",
-            "开始跑图模式",
+            "练习反弹投掷，比较近中远靶弹着点",
+            "开始训练",
             IM_COL32(190, 146, 245, 255),
             Controls::Finish::Steel,
             1,
             [&] {
-                if (actions.startMatchMode) actions.startMatchMode(static_cast<int>(MatchMode::Practice));
+                if (actions.startMatchMode) actions.startMatchMode(static_cast<int>(MatchMode::Practice), false);
             }
         }
     };
@@ -4996,7 +5281,17 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
         const float btnH = UI(42.0f);
         ImGui::PushID(i + 100);
         ImGui::SetCursorScreenPos(ImVec2(p0.x + pad, p1.y - pad - btnH));
-        if (Controls::Button(imGuiUI_, c.btnLabel, ImVec2(cardW - pad * 2.0f, btnH), c.finish)) {
+        float buttonWidth = cardW - pad * 2.0f;
+        if (i == 0) {
+            buttonWidth = (buttonWidth - UI(6.0f)) * 0.5f;
+            if (Controls::Button(imGuiUI_, "短时赛 · 抢5", ImVec2(buttonWidth, btnH), Controls::Finish::Champagne)) {
+                doClick([&] {
+                    if (actions.startMatchMode) actions.startMatchMode(static_cast<int>(MatchMode::BombDefusal), true);
+                });
+            }
+            ImGui::SetCursorScreenPos(ImVec2(p1.x - pad - buttonWidth, p1.y - pad - btnH));
+        }
+        if (Controls::Button(imGuiUI_, c.btnLabel, ImVec2(buttonWidth, btnH), c.finish)) {
             doClick(c.onLaunch);
         }
         ImGui::PopID();
@@ -5080,6 +5375,7 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
     static char netNick[48] = "Player";
     static char roomNameBuf[64] = "5v5 爆破竞技房";
     static bool cfgUseLlm = false;
+    static bool cfgShortMatch = false;
     static char filterName[48] = "";
     static int  filterMapIdx = 0; // 0=全部
     static int  filterPingIdx = 0; // 0=全部, 1=<50, 2=<100, 3=<200
@@ -5110,7 +5406,8 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
         // ====================================================================
         // 状态 B：准备大厅（已创建或已加入房间）
         // ====================================================================
-        const std::string roomTitle = ctx.lobbyRoomName.empty() ? "5v5 爆破竞技房" : ctx.lobbyRoomName;
+        const std::string roomTitle = (ctx.lobbyRoomName.empty() ? "5v5 爆破竞技房" : ctx.lobbyRoomName)
+            + (ctx.lobbyShortMatch ? " · 短时赛抢 5" : " · 标准抢 13");
         DrawPageHeader(imGuiUI_, dl, wp, ws, nullptr, roomTitle.c_str(), nullptr, nullptr);
 
         // 统计大厅人数与准备数
@@ -5127,7 +5424,7 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
             }
             if (m.isHuman) {
                 ++humanCount;
-                if (m.ready) ++readyCount;
+                if (m.ready || m.isHost) ++readyCount;
             }
             if (m.id == ctx.netLocalActorId) {
                 myReady = m.ready;
@@ -5163,10 +5460,14 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
                            cfgTop + UI(14.0f), 112, 214, 152, 245, 14);
 
         if (ctx.netIsHost) {
+            bool shortGame = ctx.lobbyShortMatch;
+            ImGui::SetCursorScreenPos(ImVec2(ctrlX + UI(124.0f), cfgTop + UI(9.0f)));
+            const bool formatChanged = Controls::Field(imGuiUI_,
+                ImGui::Checkbox("短时赛抢 5##lobbyShort", &shortGame), Controls::FieldShape::Square);
             int editMapIdx = curMapIdx;
             int botDiff = curDiff;
             bool useLlm = ctx.lobbyUseLlmCoach;
-            bool changed = false;
+            bool changed = formatChanged;
 
             ImGui::SetCursorScreenPos(ImVec2(ctrlX, cfgTop + UI(44.0f)));
             ImGui::SetNextItemWidth(UI(160.0f));
@@ -5194,7 +5495,7 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
                 if (actions.updateLobbyConfig) {
                     actions.updateLobbyConfig(
                         "好友组队 vs AI战术战队", kMapCatalog[editMapIdx].id,
-                        0, 5, std::max(botDiff, 1), true);
+                        0, 5, std::max(botDiff, 1), true, shortGame);
                 }
                 changed = false;
             }
@@ -5202,7 +5503,7 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
             if (changed && actions.updateLobbyConfig) {
                 actions.updateLobbyConfig(
                     ctx.lobbyRoomName, kMapCatalog[editMapIdx].id,
-                    curCtBots, curTBots, botDiff, useLlm);
+                    curCtBots, curTBots, botDiff, useLlm, shortGame);
             }
         } else {
             float bx = ctrlX;
@@ -5244,7 +5545,7 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
                     doClick([&] {
                         const int nextCt = (teamVal == 2) ? (teamBots + 1) : curCtBots;
                         const int nextT  = (teamVal == 1) ? (teamBots + 1) : curTBots;
-                        actions.updateLobbyConfig(ctx.lobbyRoomName, ctx.lobbyMapId, nextCt, nextT, curDiff, ctx.lobbyUseLlmCoach);
+                        actions.updateLobbyConfig(ctx.lobbyRoomName, ctx.lobbyMapId, nextCt, nextT, curDiff, ctx.lobbyUseLlmCoach, ctx.lobbyShortMatch);
                     });
                 }
                 ImGui::EndDisabled();
@@ -5256,7 +5557,7 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
                     doClick([&] {
                         const int nextCt = (teamVal == 2) ? (teamBots - 1) : curCtBots;
                         const int nextT  = (teamVal == 1) ? (teamBots - 1) : curTBots;
-                        actions.updateLobbyConfig(ctx.lobbyRoomName, ctx.lobbyMapId, nextCt, nextT, curDiff, ctx.lobbyUseLlmCoach);
+                        actions.updateLobbyConfig(ctx.lobbyRoomName, ctx.lobbyMapId, nextCt, nextT, curDiff, ctx.lobbyUseLlmCoach, ctx.lobbyShortMatch);
                     });
                 }
                 ImGui::EndDisabled();
@@ -5344,11 +5645,12 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
                     DrawImGuiTextRight(imGuiUI_, pingStr, rightEdge, rp.y + UI(14.0f), pr, pg, pb, 245, 13);
                     rightEdge -= UI(60.0f);
 
-                    const char* rdyText = m.ready ? "已准备" : "未准备";
+                    const bool ready = m.isHost || m.ready;
+                    const char* rdyText = ready ? "已准备" : "未准备";
                     DrawPillBadge(imGuiUI_, cdl, rightEdge - UI(58.0f), rp.y + UI(11.0f), rdyText,
-                                  m.ready ? IM_COL32(24, 58, 40, 235) : IM_COL32(34, 40, 48, 220),
-                                  m.ready ? IM_COL32(90, 218, 130, 200) : IM_COL32(80, 92, 108, 160),
-                                  m.ready ? 148 : 156, m.ready ? 238 : 172, m.ready ? 176 : 190, 12);
+                                  ready ? IM_COL32(24, 58, 40, 235) : IM_COL32(34, 40, 48, 220),
+                                  ready ? IM_COL32(90, 218, 130, 200) : IM_COL32(80, 92, 108, 160),
+                                  ready ? 148 : 156, ready ? 238 : 172, ready ? 176 : 190, 12);
                 } else {
                     DrawImGuiText(imGuiUI_, m.name.c_str(), nx, textY, 136, 152, 170, 220, 15);
                     DrawPillBadge(imGuiUI_, cdl, rp1.x - UI(64.0f), rp.y + UI(11.0f), "BOT",
@@ -5389,7 +5691,7 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
         }
 
         float rx = wp.x + marginX + contentW;
-        const bool canStartMatch = (ctCount >= 1 && tCount >= 1);
+        const bool canStartMatch = (ctCount >= 1 && tCount >= 1 && readyCount == humanCount);
         if (ctx.netIsHost) {
             char startLabel[48];
             std::snprintf(startLabel, sizeof(startLabel), "开始 %dv%d 对局", ctCount, tCount);
@@ -5402,23 +5704,24 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
             }
             ImGui::EndDisabled();
             if (!canStartMatch) {
-                DrawImGuiText(imGuiUI_, "CT 与 T 双方均需至少 1 名玩家或 BOT 才可开局",
+                DrawImGuiText(imGuiUI_, (ctCount < 1 || tCount < 1) ? "双方均需至少 1 人或 BOT" : "等待队员准备",
                               wp.x + marginX + UI(166.0f), footerY + UI(12.0f),
                               244, 178, 96, 245, 14);
             }
             rx -= UI(12.0f);
         }
 
-        const float readyW = UI(150.0f);
-        rx -= readyW;
-        ImGui::SetCursorScreenPos(ImVec2(rx, footerY));
-        if (Controls::Button(imGuiUI_, myReady ? "取消准备" : "准备就绪", ImVec2(readyW, UI(42.0f)),
-                             myReady ? Controls::Finish::Smoke : (ctx.netIsHost ? Controls::Finish::Steel : Controls::Finish::Champagne),
-                             myReady)) {
-            doClick([&] { if (actions.toggleLobbyReady) actions.toggleLobbyReady(!myReady); });
+        if (!ctx.netIsHost) {
+            const float readyW = UI(150.0f);
+            rx -= readyW;
+            ImGui::SetCursorScreenPos(ImVec2(rx, footerY));
+            if (Controls::Button(imGuiUI_, myReady ? "取消准备" : "准备就绪", ImVec2(readyW, UI(42.0f)),
+                                 myReady ? Controls::Finish::Smoke : Controls::Finish::Champagne,
+                                 myReady)) {
+                doClick([&] { if (actions.toggleLobbyReady) actions.toggleLobbyReady(!myReady); });
+            }
+            rx -= UI(12.0f);
         }
-        rx -= UI(12.0f);
-
         const float swapW = UI(166.0f);
         rx -= swapW;
         ImGui::SetCursorScreenPos(ImVec2(rx, footerY));
@@ -5700,7 +6003,7 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
                 doClick([&] {
                     if (actions.createLobbyRoom) {
                         actions.createLobbyRoom(roomNameBuf, netMapIdx, netPort, netTeam, netNick,
-                                                true, 9, 1, cfgUseLlm);
+                                                true, 9, 1, cfgUseLlm, cfgShortMatch);
                     }
                 });
             }
@@ -5726,7 +6029,9 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
                               imGuiUI_, kMapCatalog[netMapIdx].name, nullptr, IM_COL32(236, 174, 76, 220), true);
 
             const float infoY = previewY + previewH + UI(16.0f);
-            DrawImGuiText(imGuiUI_, kMapCatalog[netMapIdx].tagline, rp0.x + pad, infoY, 212, 224, 236, 245, 16);
+            ImGui::SetCursorScreenPos(ImVec2(rp0.x + pad, infoY));
+            Controls::Field(imGuiUI_, ImGui::Checkbox("短时赛 · 抢 5（4 局换边，4 平决胜）##crShort",
+                &cfgShortMatch), Controls::FieldShape::Square);
         } else {
             // ---------------- 页签 2：快速直连（双栏布局） ----------------
             const float colGap = UI(20.0f);

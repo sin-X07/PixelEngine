@@ -47,6 +47,10 @@ public:
 
     // ---- 输入处理 ----
     void InitializeCursor(float angle);
+    void RestorePracticeAim(float x, float y) {
+        InitializeCursor(0.f);
+        aimOffsetX_ = x; aimOffsetY_ = y;
+    }
     void SetReferenceMode(float zoom, float cameraShift);
     void SetReferenceWorldBounds(float width, float height) {
         referenceWorldW_ = width;

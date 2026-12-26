@@ -44,9 +44,9 @@ SDL_Texture *WeaponIconCache::GetBuy(const std::string &relativePath) {
 SDL_Texture *WeaponIconCache::GetCropped(const std::string &relativePath, bool hudTint) {
     if (!renderer_ || relativePath.empty())
         return nullptr;
-    const std::string key = (hudTint ? "hud/" : "buy/") + relativePath;
-    const auto cached = textures_.find(key);
-    if (cached != textures_.end())
+    auto& cache = hudTint ? hudTextures_ : buyTextures_;
+    const auto cached = cache.find(relativePath);
+    if (cached != cache.end())
         return cached->second;
     const std::string rooted =
         relativePath.rfind("assets/", 0) == 0 ? relativePath : "assets/" + relativePath;
@@ -90,7 +90,7 @@ SDL_Texture *WeaponIconCache::GetCropped(const std::string &relativePath, bool h
     }
     if (texture)
         SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
-    textures_.emplace(key, texture);
+    cache.emplace(relativePath, texture);
     return texture;
 }
 
@@ -99,5 +99,13 @@ void WeaponIconCache::Shutdown() {
         if (kv.second) SDL_DestroyTexture(kv.second);
     }
     textures_.clear();
+    for (auto& kv : hudTextures_) {
+        if (kv.second) SDL_DestroyTexture(kv.second);
+    }
+    hudTextures_.clear();
+    for (auto& kv : buyTextures_) {
+        if (kv.second) SDL_DestroyTexture(kv.second);
+    }
+    buyTextures_.clear();
     renderer_ = nullptr;
 }

@@ -44,6 +44,7 @@ void TestHandshakeAndCrc() {
     hello.mapCrc32 = crc1;
     hello.playerName = "房主测试";
     hello.preferredTeam = Team::CT;
+    hello.reconnectTicket.assign(32, 'a');
     const auto helloBytes = PixelNet::Protocol::EncodeClientHello(hello);
     PixelNet::Protocol::MsgType mt{};
     Check(PixelNet::Protocol::PeekMsgType(helloBytes, mt) && mt == PixelNet::Protocol::MsgType::ClientHello,
@@ -54,10 +55,15 @@ void TestHandshakeAndCrc() {
               helloOut.mapCrc32 == hello.mapCrc32 &&
               helloOut.mapId == "dust_2" &&
               helloOut.playerName == "房主测试" &&
-              helloOut.preferredTeam == Team::CT,
+              helloOut.reconnectTicket == hello.reconnectTicket && helloOut.preferredTeam == Team::CT,
           "ClientHello round-trip preserves all fields");
 
     PixelNet::Protocol::ServerWelcome welcome;
+    auto malformed = hello;
+    malformed.reconnectTicket.pop_back();
+    Check(!PixelNet::Protocol::DecodeClientHello(PixelNet::Protocol::EncodeClientHello(malformed), helloOut),
+          "Reject a truncated reconnect ticket");
+    welcome.reconnectTicket.assign(32, 'b');
     welcome.assignedActorId = 4;
     welcome.matchMode = 2;
     welcome.tickRate = 60;
@@ -69,7 +75,7 @@ void TestHandshakeAndCrc() {
     const auto welcomeBytes = PixelNet::Protocol::EncodeServerWelcome(welcome);
     PixelNet::Protocol::ServerWelcome welcomeOut;
     Check(PixelNet::Protocol::DecodeServerWelcome(welcomeBytes, welcomeOut) &&
-              welcomeOut.assignedActorId == 4 &&
+              welcomeOut.reconnectTicket == welcome.reconnectTicket && welcomeOut.assignedActorId == 4 &&
               welcomeOut.serverTick == 1234 &&
               welcomeOut.mapCrc32 == crc1 &&
               welcomeOut.mapId == "dust_2",
@@ -247,6 +253,10 @@ void TestWorldSnapshot10PlayersBudget() {
         snap.drops.push_back({i == 0, false, WeaponId::M4A4, 410.0f + i * 18.0f, 600.0f, 90.0f});
     }
     snap.decoys.push_back({820.0f, 460.0f});
+    snap.report.damage=423;
+    snap.report.last.kills=275;
+    snap.report.last.reset=Earnings::Half;
+    for(int i=1;i<=25;++i) snap.report.timeline.push_back({i,Verdict::Defused,true,true});
 
     const auto bytes = PixelNet::Protocol::EncodeWorldSnapshot(snap);
     std::printf("  10人满局+6雷+4烟+3火+8掉落 WorldSnapshot 编码体积 = %zu 字节\n", bytes.size());
@@ -256,6 +266,9 @@ void TestWorldSnapshot10PlayersBudget() {
     PixelNet::Protocol::WorldSnapshot decoded;
     Check(PixelNet::Protocol::DecodeWorldSnapshot(bytes, decoded),
           "WorldSnapshot decodes cleanly");
+    Check(decoded.report.damage==423 && decoded.report.last.kills==275 && decoded.report.last.reset==Earnings::Half &&
+          decoded.report.timeline.size()==25 && decoded.report.timeline.back().reason==Verdict::Defused &&
+          decoded.report.timeline.back().won, "Private round reports survive the snapshot codec");
     Check(decoded.serverTick == snap.serverTick &&
               decoded.lastAckInputSeq == snap.lastAckInputSeq &&
               decoded.scoreT == 5 && decoded.scoreCT == 4 && decoded.matchOver &&
@@ -342,7 +355,7 @@ void TestRosterAndSimEventBatch() {
 
     batch.events.push_back(shot);
     batch.events.push_back(kf);
-    batch.bulletImpacts.push_back({42ull, WeaponId::AK47, 310.0f, 420.0f, 490.0f, 285.0f, 5, true});
+    batch.bulletImpacts.push_back({42ull, WeaponId::AK47, 310.0f, 420.0f, 490.0f, 285.0f, 5, true, 18});
 
     const auto bBytes = PixelNet::Protocol::EncodeNetSimEventBatch(batch);
     PixelNet::Protocol::NetSimEventBatch bOut;
@@ -354,7 +367,7 @@ void TestRosterAndSimEventBatch() {
               std::abs(bOut.events[0].dirX - 0.8f) < 1e-4f &&
               bOut.events[1].killerName == "你" &&
               bOut.events[1].killEventId == 17 &&
-              bOut.bulletImpacts[0].impact && bOut.bulletImpacts[0].hitActor == 5,
+              bOut.bulletImpacts[0].smokeTravel == 18 && bOut.bulletImpacts[0].impact && bOut.bulletImpacts[0].hitActor == 5,
           "NetSimEventBatch preserves SimEvents and authoritative BulletImpactEvent");
 
     // PingPong 含 serverTickUs 编解码校验
@@ -374,6 +387,8 @@ void TestRosterAndSimEventBatch() {
     // PIX-54 / PIX-56: RosterUpdate 大厅元数据、LobbyConfig、ChatBroadcast 与 TacticalPingBroadcast
     PixelNet::Protocol::RosterUpdate lobRoster;
     lobRoster.inLobby = true;
+    lobRoster.scoreToWin = 5;
+    lobRoster.matchStartTick = 42300;
     lobRoster.hostActorId = 0;
     lobRoster.roomName = "竞技5v5";
     lobRoster.mapId = "dust_2";
@@ -385,7 +400,7 @@ void TestRosterAndSimEventBatch() {
     const auto lobBytes = PixelNet::Protocol::EncodeRosterUpdate(lobRoster);
     PixelNet::Protocol::RosterUpdate lobOut;
     Check(PixelNet::Protocol::DecodeRosterUpdate(lobBytes, lobOut) &&
-              lobOut.inLobby && lobOut.hostActorId == 0 && lobOut.roomName == "竞技5v5" &&
+              lobOut.scoreToWin == 5 && lobOut.matchStartTick == 42300 && lobOut.inLobby && lobOut.hostActorId == 0 && lobOut.roomName == "竞技5v5" &&
               lobOut.botCount == 6 && lobOut.botDifficulty == 2 && lobOut.useLlmCoach &&
               lobOut.entries.size() == 1 && lobOut.entries[0].ready &&
               lobOut.entries[0].isHost && lobOut.entries[0].pingMs == 12,

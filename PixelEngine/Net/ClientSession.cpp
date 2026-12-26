@@ -10,7 +10,7 @@ namespace PixelNet {
 bool ClientSession::Connect(ITransport* transport, const std::string& host, std::uint16_t port,
                             const std::string& mapId, const std::string& mapFilePath,
                             const std::string& playerName, Team preferredTeam,
-                            bool needTransportConnect) {
+                            bool needTransportConnect, std::string reconnectTicket) {
     Disconnect();
     if (!transport) {
         errorMessage_ = "无效网络传输实例";
@@ -30,6 +30,7 @@ bool ClientSession::Connect(ITransport* transport, const std::string& host, std:
     desiredMapCrc32_ = crc;
     playerName_ = playerName.empty() ? "Player" : playerName;
     preferredTeam_ = preferredTeam;
+    reconnectTicket_ = std::move(reconnectTicket);
     errorMessage_.clear();
     helloSent_ = false;
 
@@ -54,6 +55,8 @@ void ClientSession::Disconnect() {
     }
     transport_ = nullptr;
     state_ = ClientConnState::Disconnected;
+    serverPeerId_ = 1;
+    errorMessage_.clear();
     assignedActorId_ = kInvalidActorId;
     welcome_ = {};
     mapLoadPending_ = false;
@@ -62,17 +65,8 @@ void ClientSession::Disconnect() {
     nextInputSeq_ = 1;
     clientTick_ = 0;
     lastAckedSeq_ = 0;
-    recentInputs_.clear();
-    unackedInputs_.clear();
-    lastReconciledServerTick_ = 0;
-    hasPredictedLocalPos_ = false;
-    predLocalX_ = 0.0f;
-    predLocalY_ = 0.0f;
-    predLocalVx_ = 0.0f;
-    predLocalVy_ = 0.0f;
-    visualErrorX_ = 0.0f;
-    visualErrorY_ = 0.0f;
-    lastSentScopeLevel_ = -1;
+    reconnectTicket_.clear();
+    ResetMatchBuffers();
     nextPingSeq_ = 1;
     lastPingSentSec_ = -10.0;
     smoothedRttMs_ = 0.0f;
@@ -92,12 +86,26 @@ void ClientSession::Disconnect() {
     reconcileCount_ = 0;
     lastCorrectionPx_ = 0.0f;
     roster_ = {};
+    chatMessages_.clear();
+}
+
+void ClientSession::ResetMatchBuffers() {
+    recentInputs_.clear();
+    unackedInputs_.clear();
+    lastReconciledServerTick_ = 0;
+    hasPredictedLocalPos_ = false;
+    predLocalX_ = 0.0f;
+    predLocalY_ = 0.0f;
+    predLocalVx_ = 0.0f;
+    predLocalVy_ = 0.0f;
+    visualErrorX_ = 0.0f;
+    visualErrorY_ = 0.0f;
+    lastSentScopeLevel_ = -1;
     interpolator_.Clear();
     pendingEvents_.clear();
     buyAndDropResult_.reset();
     coachOrder_.clear();
     pendingBulletImpacts_.clear();
-    chatMessages_.clear();
     activePings_.clear();
     pendingPingSound_ = false;
 }
@@ -125,20 +133,25 @@ void ClientSession::Poll(double nowSec) {
                 }
                 break;
 
-            case NetEventType::Disconnected:
-                if (state_ != ClientConnState::Rejected) {
+            case NetEventType::Disconnected: {
+                const bool wasRejected = (state_ == ClientConnState::Rejected);
+                std::string savedError = errorMessage_;
+                if (!wasRejected) {
                     if (ev.reason == DisconnectReason::Kicked) {
-                        errorMessage_ = "已被服务器移出房间";
+                        savedError = "已被服务器移出房间";
                     } else if (ev.reason == DisconnectReason::Timeout) {
-                        errorMessage_ = "与服务器连接超时";
-                    } else if (errorMessage_.empty()) {
-                        errorMessage_ = "与服务器断开连接";
+                        savedError = "与服务器连接超时";
+                    } else if (savedError.empty()) {
+                        savedError = "与服务器断开连接";
                     }
-                    state_ = ClientConnState::Disconnected;
                 }
                 transport_->Shutdown();
                 transport_ = nullptr;
+                Disconnect();
+                errorMessage_ = std::move(savedError);
+                state_ = wasRejected ? ClientConnState::Rejected : ClientConnState::Disconnected;
                 return;
+            }
 
             case NetEventType::Packet:
                 HandlePacket(ev, nowSec);
@@ -191,6 +204,7 @@ void ClientSession::SendClientHello() {
     hello.mapCrc32 = desiredMapCrc32_;
     hello.playerName = playerName_;
     hello.preferredTeam = preferredTeam_;
+    hello.reconnectTicket = reconnectTicket_;
     const auto packet = Protocol::EncodeClientHello(hello);
     if (transport_->Send(serverPeerId_, Channel::Reliable, DeliveryMode::Reliable, packet)) {
         transport_->Flush();
@@ -207,6 +221,11 @@ void ClientSession::HandlePacket(const NetEvent& ev, double nowSec) {
         case Protocol::MsgType::ServerWelcome: {
             Protocol::ServerWelcome w;
             if (Protocol::DecodeServerWelcome(ev.payload, w)) {
+                if (w.protocolVersion != Protocol::kProtocolVersion) {
+                    errorMessage_ = "联机版本不一致，请更新游戏";
+                    state_ = ClientConnState::Rejected;
+                    return;
+                }
                 welcome_ = w;
                 assignedActorId_ = w.assignedActorId;
                 state_ = ClientConnState::Connected;
@@ -225,6 +244,12 @@ void ClientSession::HandlePacket(const NetEvent& ev, double nowSec) {
         case Protocol::MsgType::RosterUpdate: {
             Protocol::RosterUpdate r;
             if (Protocol::DecodeRosterUpdate(ev.payload, r)) {
+                if (hasRoster_ && (r.inLobby != roster_.inLobby || r.matchStartTick != roster_.matchStartTick)) {
+                    ResetMatchBuffers();
+                    lastSnapshotServerTick_ = 0;
+                }
+                welcome_.scoreToWin = r.scoreToWin;
+                if (!r.mapId.empty()) welcome_.mapId = r.mapId;
                 roster_ = std::move(r);
                 hasRoster_ = true;
             }
@@ -233,6 +258,7 @@ void ClientSession::HandlePacket(const NetEvent& ev, double nowSec) {
         case Protocol::MsgType::WorldSnapshot: {
             Protocol::WorldSnapshot snap;
             if (Protocol::DecodeWorldSnapshot(ev.payload, snap)) {
+                if (InLobby() || snap.serverTick < roster_.matchStartTick) break;
                 if (snap.lastAckInputSeq > lastAckedSeq_) {
                     lastAckedSeq_ = snap.lastAckInputSeq;
                 }
@@ -267,12 +293,22 @@ void ClientSession::HandlePacket(const NetEvent& ev, double nowSec) {
         case Protocol::MsgType::NetSimEventBatch: {
             Protocol::NetSimEventBatch batch;
             if (Protocol::DecodeNetSimEventBatch(ev.payload, batch)) {
+                if (InLobby() || batch.serverTick < roster_.matchStartTick) break;
+                constexpr std::size_t kMaxPendingQueue = 512;
                 pendingEvents_.insert(pendingEvents_.end(),
                                       std::make_move_iterator(batch.events.begin()),
                                       std::make_move_iterator(batch.events.end()));
+                if (pendingEvents_.size() > kMaxPendingQueue) {
+                    pendingEvents_.erase(pendingEvents_.begin(),
+                                         pendingEvents_.begin() + (pendingEvents_.size() - kMaxPendingQueue));
+                }
                 pendingBulletImpacts_.insert(pendingBulletImpacts_.end(),
                                              std::make_move_iterator(batch.bulletImpacts.begin()),
                                              std::make_move_iterator(batch.bulletImpacts.end()));
+                if (pendingBulletImpacts_.size() > kMaxPendingQueue) {
+                    pendingBulletImpacts_.erase(pendingBulletImpacts_.begin(),
+                                                pendingBulletImpacts_.begin() + (pendingBulletImpacts_.size() - kMaxPendingQueue));
+                }
             }
             break;
         }
@@ -375,6 +411,7 @@ void ClientSession::SendInput(const InputCmd& rawCmd, float localActorX, float l
     }
 
     Protocol::InputBundle bundle;
+    bundle.matchStartTick = roster_.matchStartTick;
     bundle.samples.assign(recentInputs_.begin(), recentInputs_.end());
     transport_->Send(serverPeerId_, Channel::Unreliable, DeliveryMode::Unreliable,
                      Protocol::EncodeInputBundle(bundle));
@@ -467,9 +504,11 @@ void ClientSession::SendReadyToggle(bool ready) {
 void ClientSession::SendLobbyConfig(const std::string& roomName, const std::string& mapId,
                                     bool botFill, std::uint8_t botCount, std::uint8_t botDifficulty,
                                     bool useLlmCoach,
-                                    std::uint8_t ctBotCount, std::uint8_t tBotCount) {
+                                    std::uint8_t ctBotCount, std::uint8_t tBotCount,
+                                    std::uint8_t scoreToWin) {
     Protocol::ReliableAction act;
     act.kind = Protocol::ActionKind::LobbyConfig;
+    act.scoreToWin = scoreToWin;
     act.text = roomName.substr(0, 48);
     act.mapId = mapId;
     act.botFill = botFill;
@@ -478,6 +517,12 @@ void ClientSession::SendLobbyConfig(const std::string& roomName, const std::stri
     act.tBotCount = tBotCount;
     act.botDifficulty = static_cast<std::uint8_t>(std::clamp<int>(botDifficulty, 0, 3));
     act.useLlmCoach = useLlmCoach;
+    SendReliableAction(act);
+}
+
+void ClientSession::SendReturnToLobby() {
+    Protocol::ReliableAction act;
+    act.kind = Protocol::ActionKind::ReturnToLobby;
     SendReliableAction(act);
 }
 
@@ -696,6 +741,7 @@ void ClientSession::ApplyToGame(CS2DGame& game, IAudioSink* audio, double nowSec
         if (localNetActor && localNetActor->id >= 0 &&
             static_cast<std::size_t>(localNetActor->id) < actors.size()) {
             auto& dst = actors[static_cast<std::size_t>(localNetActor->id)];
+            dst.report = latest.report;
             const float authX = localNetActor->x;
             const float authY = localNetActor->y;
             const float authVx = localNetActor->vx;
@@ -928,6 +974,7 @@ void ClientSession::ApplyToGame(CS2DGame& game, IAudioSink* audio, double nowSec
         seg.durationSeconds = Presentation::kBulletVisualSeconds;
         seg.remainingSeconds = Presentation::kBulletVisualSeconds;
         seg.impact = imp.impact;
+        seg.smokeTravel = imp.smokeTravel;
         sim.PushNetworkBulletVisual(seg);
     }
     pendingBulletImpacts_.clear();

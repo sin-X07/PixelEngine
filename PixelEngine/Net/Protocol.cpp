@@ -121,12 +121,16 @@ bool ComputeFileCrc32(const std::string& filePath, std::uint32_t& outCrc32) {
 }
 
 bool PeekMsgType(const std::vector<std::uint8_t>& packet, MsgType& outType) {
-    if (packet.empty() || packet.size() > kMaxPacketBytes) return false;
+    if (packet.empty()) return false;
     const std::uint8_t raw = packet[0];
     if (raw < static_cast<std::uint8_t>(MsgType::ClientHello) ||
-        raw > static_cast<std::uint8_t>(MsgType::TacticalPingBroadcast)) {
+        raw > static_cast<std::uint8_t>(MsgType::CoachBroadcast)) {
         return false;
     }
+    const std::size_t maxLen = (raw == static_cast<std::uint8_t>(MsgType::NetSimEventBatch))
+        ? (kMaxPacketBytes * 4)
+        : kMaxPacketBytes;
+    if (packet.size() > maxLen) return false;
     outType = static_cast<MsgType>(raw);
     return true;
 }
@@ -183,6 +187,7 @@ std::vector<std::uint8_t> EncodeClientHello(const ClientHello& msg) {
     w.WriteString(msg.mapId, 64);
     w.WriteString(msg.playerName, 64);
     w.WriteU8(static_cast<std::uint8_t>(msg.preferredTeam));
+    w.WriteString(msg.reconnectTicket, kTicketChars);
     return w.TakeBuffer();
 }
 
@@ -194,6 +199,11 @@ bool DecodeClientHello(const std::vector<std::uint8_t>& packet, ClientHello& out
     out.mapId = r.ReadString(64);
     out.playerName = r.ReadString(64);
     const std::uint8_t t = r.ReadU8();
+    // Accept a legacy hello only to return an explicit version mismatch.
+    if (out.protocolVersion == kProtocolVersion || !r.AtEnd())
+        out.reconnectTicket = r.ReadString(kTicketChars);
+    else out.reconnectTicket.clear();
+    if (!out.reconnectTicket.empty() && out.reconnectTicket.size() != kTicketChars) return false;
     if (!r.Ok() || !r.AtEnd() || t > static_cast<std::uint8_t>(Team::CT)) return false;
     out.preferredTeam = static_cast<Team>(t);
     return true;
@@ -211,6 +221,7 @@ std::vector<std::uint8_t> EncodeServerWelcome(const ServerWelcome& msg) {
     w.WriteU32(msg.serverTick);
     w.WriteU32(msg.mapCrc32);
     w.WriteString(msg.mapId, 64);
+    w.WriteString(msg.reconnectTicket, kTicketChars);
     return w.TakeBuffer();
 }
 
@@ -226,6 +237,8 @@ bool DecodeServerWelcome(const std::vector<std::uint8_t>& packet, ServerWelcome&
     out.serverTick = r.ReadU32();
     out.mapCrc32 = r.ReadU32();
     out.mapId = r.ReadString(64);
+    out.reconnectTicket = r.ReadString(kTicketChars);
+    if (!out.reconnectTicket.empty() && out.reconnectTicket.size() != kTicketChars) return false;
     return r.Ok() && r.AtEnd();
 }
 
@@ -261,6 +274,7 @@ std::vector<std::uint8_t> EncodeInputBundle(const InputBundle& msg) {
     const std::size_t count = std::min(msg.samples.size(), kInputRedundancyMax);
     ByteWriter w(kMaxPacketBytes);
     w.WriteU8(static_cast<std::uint8_t>(MsgType::InputBundle));
+    w.WriteU32(msg.matchStartTick);
     w.WriteU8(static_cast<std::uint8_t>(count));
     for (std::size_t i = 0; i < count; ++i) {
         const auto& s = msg.samples[i];
@@ -276,6 +290,7 @@ std::vector<std::uint8_t> EncodeInputBundle(const InputBundle& msg) {
 bool DecodeInputBundle(const std::vector<std::uint8_t>& packet, InputBundle& out) {
     ByteReader r(packet);
     if (!BeginPacketDecode(packet, MsgType::InputBundle, r)) return false;
+    out.matchStartTick = r.ReadU32();
     const std::uint8_t count = r.ReadU8();
     if (!r.Ok() || count == 0 || count > kInputRedundancyMax) return false;
     out.samples.resize(count);
@@ -308,6 +323,7 @@ std::vector<std::uint8_t> EncodeReliableAction(const ReliableAction& msg) {
     w.WriteU16(PackCoordU16(msg.pingY));
     w.WriteString(msg.text, 200);
     if (msg.kind == ActionKind::LobbyConfig) {
+        w.WriteU8(msg.scoreToWin);
         w.WriteString(msg.mapId, 48);
         w.WriteBool(msg.botFill);
         w.WriteU8(msg.botCount);
@@ -337,6 +353,7 @@ bool DecodeReliableAction(const std::vector<std::uint8_t>& packet, ReliableActio
     out.pingY = UnpackCoordU16(r.ReadU16());
     out.text = r.ReadString(200);
     if (kind == static_cast<std::uint8_t>(ActionKind::LobbyConfig)) {
+        out.scoreToWin = r.ReadU8();
         out.mapId = r.ReadString(48);
         out.botFill = r.ReadBool();
         out.botCount = r.ReadU8();
@@ -345,6 +362,7 @@ bool DecodeReliableAction(const std::vector<std::uint8_t>& packet, ReliableActio
         out.botDifficulty = r.ReadU8();
         out.useLlmCoach = r.ReadBool();
     } else {
+        out.scoreToWin = 0;
         out.mapId.clear();
         out.botFill = true;
         out.botCount = 9;
@@ -355,7 +373,7 @@ bool DecodeReliableAction(const std::vector<std::uint8_t>& packet, ReliableActio
     }
 
     if (!r.Ok() || !r.AtEnd()) return false;
-    if (kind > static_cast<std::uint8_t>(ActionKind::KickPlayer)) return false;
+    if (kind > static_cast<std::uint8_t>(ActionKind::ReturnToLobby)) return false;
     if (buyKind > static_cast<std::uint8_t>(Presentation::BuyKind::DefuseKit)) return false;
     if (teamRaw > static_cast<std::uint8_t>(Team::CT)) return false;
 
@@ -380,6 +398,21 @@ std::vector<std::uint8_t> EncodeWorldSnapshot(const WorldSnapshot& msg) {
     w.WriteU32(msg.lastAckInputSeq);
     w.WriteU8(msg.roundPhase);
     w.WriteU8(msg.roundNumber);
+    const auto& report = msg.report;
+    const auto& cash = report.last;
+    const auto count = std::min<size_t>(report.timeline.size(), 32);
+    w.WriteU8(static_cast<uint8_t>(count));
+    if (count) {
+        for (int v : {report.assists, report.damage, report.headshots, report.plants, report.defuses,
+                      report.clutches, cash.result, cash.kills, cash.objective, cash.capped, cash.next})
+            w.WriteU16(static_cast<uint16_t>(std::clamp(v, 0, 65535)));
+        w.WriteU8(static_cast<uint8_t>(cash.reset));
+        for (size_t i = 0; i < count; ++i) {
+            const auto& entry = report.timeline[i];
+            w.WriteU8(static_cast<uint8_t>(entry.number));
+            w.WriteU8(static_cast<uint8_t>(entry.reason) | (entry.won ? 8 : 0) | (entry.ct ? 16 : 0));
+        }
+    }
     w.WriteU8(msg.scoreT);
     w.WriteU8(msg.scoreCT);
 
@@ -465,7 +498,17 @@ std::vector<std::uint8_t> EncodeWorldSnapshot(const WorldSnapshot& msg) {
         w.WriteU8(vis ? a.reloadProgressU8 : 0u);
     }
 
-    const std::size_t gCount = std::min<std::size_t>(msg.grenades.size(), 12);
+    // 按剩余字节预算安全裁剪动态物体，确保极端团战也绝不突破 kMaxWorldSnapshotBytes 导致截断残包
+    // 尾部 5 个计数段本身占 5 字节（grenades/smokes/fires/drops/decoys 各 1 字节）
+    auto fitCount = [&](std::size_t desired, std::size_t maxCap, std::size_t elemBytes, std::size_t trailingHeaders) -> std::size_t {
+        const std::size_t used = w.Size();
+        const std::size_t overhead = 1 + trailingHeaders;
+        if (used + overhead >= kMaxWorldSnapshotBytes) return 0;
+        const std::size_t avail = kMaxWorldSnapshotBytes - used - overhead;
+        return std::min({desired, maxCap, avail / elemBytes});
+    };
+
+    const std::size_t gCount = fitCount(msg.grenades.size(), 12, 10, 4);
     w.WriteU8(static_cast<std::uint8_t>(gCount));
     for (std::size_t i = 0; i < gCount; ++i) {
         const auto& g = msg.grenades[i];
@@ -477,7 +520,7 @@ std::vector<std::uint8_t> EncodeWorldSnapshot(const WorldSnapshot& msg) {
         w.WriteU8(PackSpinU8(g.spin));
     }
 
-    const std::size_t sCount = std::min<std::size_t>(msg.smokes.size(), 8);
+    const std::size_t sCount = fitCount(msg.smokes.size(), 8, 7, 3);
     w.WriteU8(static_cast<std::uint8_t>(sCount));
     for (std::size_t i = 0; i < sCount; ++i) {
         const auto& s = msg.smokes[i];
@@ -488,7 +531,7 @@ std::vector<std::uint8_t> EncodeWorldSnapshot(const WorldSnapshot& msg) {
         w.WriteU8(PackDeciSecU8(s.life));
     }
 
-    const std::size_t fCount = std::min<std::size_t>(msg.fires.size(), 8);
+    const std::size_t fCount = fitCount(msg.fires.size(), 8, 7, 2);
     w.WriteU8(static_cast<std::uint8_t>(fCount));
     for (std::size_t i = 0; i < fCount; ++i) {
         const auto& f = msg.fires[i];
@@ -499,7 +542,7 @@ std::vector<std::uint8_t> EncodeWorldSnapshot(const WorldSnapshot& msg) {
         w.WriteU8(PackDeciSecU8(f.life));
     }
 
-    const std::size_t dCount = std::min<std::size_t>(msg.drops.size(), 16);
+    const std::size_t dCount = fitCount(msg.drops.size(), 16, 7, 1);
     w.WriteU8(static_cast<std::uint8_t>(dCount));
     for (std::size_t i = 0; i < dCount; ++i) {
         const auto& d = msg.drops[i];
@@ -511,13 +554,14 @@ std::vector<std::uint8_t> EncodeWorldSnapshot(const WorldSnapshot& msg) {
         w.WriteU8(PackSpinU8(d.rot));
     }
 
-    const std::size_t decCount = std::min<std::size_t>(msg.decoys.size(), 8);
+    const std::size_t decCount = fitCount(msg.decoys.size(), 8, 4, 0);
     w.WriteU8(static_cast<std::uint8_t>(decCount));
     for (std::size_t i = 0; i < decCount; ++i) {
         w.WriteU16(PackCoordU16(msg.decoys[i].x));
         w.WriteU16(PackCoordU16(msg.decoys[i].y));
     }
 
+    if (!w.Ok()) return {};
     return w.TakeBuffer();
 }
 
@@ -529,6 +573,24 @@ bool DecodeWorldSnapshot(const std::vector<std::uint8_t>& packet, WorldSnapshot&
     out.lastAckInputSeq = r.ReadU32();
     out.roundPhase = r.ReadU8();
     out.roundNumber = r.ReadU8();
+    auto& report = out.report;
+    report = {};
+    const auto count = r.ReadU8();
+    if (count > 32) return false;
+    if (count) {
+        auto& cash = report.last;
+        for (int* v : {&report.assists, &report.damage, &report.headshots, &report.plants, &report.defuses,
+                       &report.clutches, &cash.result, &cash.kills, &cash.objective, &cash.capped, &cash.next})
+            *v = r.ReadU16();
+        const auto reset = r.ReadU8();
+        if (reset > Earnings::Finished) return false;
+        cash.reset = static_cast<Earnings::Reset>(reset);
+        for (int i = 0; i < count; ++i) {
+            const auto n = r.ReadU8(), flags = r.ReadU8();
+            if (n == 0 || flags >= 32 || (flags & 7) > static_cast<int>(Verdict::Draw)) return false;
+            report.timeline.push_back({n, static_cast<Verdict>(flags & 7), bool(flags & 8), bool(flags & 16)});
+        }
+    }
     out.scoreT = r.ReadU8();
     out.scoreCT = r.ReadU8();
 
@@ -744,6 +806,7 @@ std::vector<std::uint8_t> EncodeNetSimEventBatch(const NetSimEventBatch& msg) {
         w.WriteFloat(b.toY);
         w.WriteI8(PackActorIdI8(b.hitActor));
         w.WriteBool(b.impact);
+        w.WriteU8(b.smokeTravel);
     }
 
     return w.TakeBuffer();
@@ -781,16 +844,31 @@ bool DecodeNetSimEventBatch(const std::vector<std::uint8_t>& packet, NetSimEvent
         ev.dirX = r.ReadFloat();
         ev.dirY = r.ReadFloat();
         ev.amount = r.ReadFloat();
+        if (!std::isfinite(ev.x) || !std::isfinite(ev.y) ||
+            !std::isfinite(ev.dirX) || !std::isfinite(ev.dirY) ||
+            !std::isfinite(ev.amount)) {
+            return false;
+        }
         ev.intParam = static_cast<int>(r.ReadI16());
         const std::uint8_t flags = r.ReadU8();
         ev.flagA = (flags & 0x01u) != 0;
         ev.flagB = (flags & 0x02u) != 0;
         ev.flagC = (flags & 0x04u) != 0;
         ev.flagD = (flags & 0x08u) != 0;
-        ev.grenadeKind = static_cast<GrenadeEventKind>(r.ReadU8());
-        ev.bombKind = static_cast<BombEventKind>(r.ReadU8());
-        ev.roundKind = static_cast<RoundEventKind>(r.ReadU8());
-        ev.scopeReason = static_cast<Presentation::ScopeResetReason>(r.ReadU8());
+        const std::uint8_t gk = r.ReadU8();
+        const std::uint8_t bk = r.ReadU8();
+        const std::uint8_t rk = r.ReadU8();
+        const std::uint8_t sr = r.ReadU8();
+        if (gk > static_cast<std::uint8_t>(GrenadeEventKind::ExplodeDecoy) ||
+            bk > static_cast<std::uint8_t>(BombEventKind::StopAllObjectiveAudio) ||
+            rk > static_cast<std::uint8_t>(RoundEventKind::HalftimeStart) ||
+            sr > static_cast<std::uint8_t>(Presentation::ScopeResetReason::ShotFired)) {
+            return false;
+        }
+        ev.grenadeKind = static_cast<GrenadeEventKind>(gk);
+        ev.bombKind = static_cast<BombEventKind>(bk);
+        ev.roundKind = static_cast<RoundEventKind>(rk);
+        ev.scopeReason = static_cast<Presentation::ScopeResetReason>(sr);
 
         const bool hasDetails = r.ReadBool();
         if (hasDetails) {
@@ -824,8 +902,13 @@ bool DecodeNetSimEventBatch(const std::vector<std::uint8_t>& packet, NetSimEvent
         b.fromY = r.ReadFloat();
         b.toX = r.ReadFloat();
         b.toY = r.ReadFloat();
+        if (!std::isfinite(b.fromX) || !std::isfinite(b.fromY) ||
+            !std::isfinite(b.toX) || !std::isfinite(b.toY)) {
+            return false;
+        }
         b.hitActor = UnpackActorIdI8(r.ReadI8());
         b.impact = r.ReadBool();
+        b.smokeTravel = r.ReadU8();
     }
 
     return r.Ok() && r.AtEnd();
@@ -839,6 +922,8 @@ std::vector<std::uint8_t> EncodeRosterUpdate(const RosterUpdate& msg) {
     const std::size_t count = std::min<std::size_t>(msg.entries.size(), 16);
     ByteWriter w(kMaxPacketBytes);
     w.WriteU8(static_cast<std::uint8_t>(MsgType::RosterUpdate));
+    w.WriteU32(msg.matchStartTick);
+    w.WriteU8(msg.scoreToWin);
     w.WriteBool(msg.inLobby);
     w.WriteI8(PackActorIdI8(msg.hostActorId));
     w.WriteString(msg.roomName, 64);
@@ -868,6 +953,8 @@ std::vector<std::uint8_t> EncodeRosterUpdate(const RosterUpdate& msg) {
 bool DecodeRosterUpdate(const std::vector<std::uint8_t>& packet, RosterUpdate& out) {
     ByteReader r(packet);
     if (!BeginPacketDecode(packet, MsgType::RosterUpdate, r)) return false;
+    out.matchStartTick = r.ReadU32();
+    out.scoreToWin = r.ReadU8();
     out.inLobby = r.ReadBool();
     out.hostActorId = UnpackActorIdI8(r.ReadI8());
     out.roomName = r.ReadString(64);

@@ -9,11 +9,38 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#else
+#include <fstream>
+#endif
 
 ServerSession::ServerSession() = default;
 ServerSession::~ServerSession() { Shutdown(); }
 
 namespace {
+
+// Only sent in the private welcome. Never put a ticket in roster/chat or logs.
+std::string NewReconnectTicket() {
+    unsigned char bytes[PixelNet::Protocol::kTicketChars / 2];
+#ifdef _WIN32
+    if (BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return {};
+#else
+    std::ifstream rng("/dev/urandom", std::ios::binary);
+    if (!rng.read(reinterpret_cast<char*>(bytes), sizeof(bytes))) return {};
+#endif
+    constexpr char hex[] = "0123456789abcdef";
+    std::string ticket;
+    for (auto byte : bytes) {
+        ticket += hex[byte >> 4];
+        ticket += hex[byte & 15];
+    }
+    return ticket;
+}
 
 std::string ResolveMapPathFromArg(const std::string& mapArg) {
     if (mapArg.empty()) {
@@ -43,9 +70,8 @@ bool ServerSession::Init(const ServerConfig& config) {
         return false;
     }
 
-    sim_.SetMatchMode(config_.mode);
+    sim_.SetMatchMode(config_.mode, config_.scoreToWin);
     sim_.SetRngSeed(config_.rngSeed);
-    sim_.SetScoreToWin(config_.scoreToWin);
     sim_.SetBotDifficulty(std::clamp<int>(config_.botDifficulty, 0, 3));
     sim_.SetCoachBroadcastCallback(
         [this](Team team, const std::string& style, const std::string& text, bool isLlm) {
@@ -89,6 +115,7 @@ bool ServerSession::Init(const ServerConfig& config) {
         lastSentBulletVisualId_ = std::max(lastSentBulletVisualId_, bv.id);
     }
 
+    matchStartTick_ = 0;
     serverTick_ = 0;
     serverClockSec_ = 0.0;
     lastRosterSyncSec_ = 0.0;
@@ -135,6 +162,8 @@ void ServerSession::Shutdown() {
     }
     transports_.clear();
     peerToActor_.clear();
+    pendingHandshakes_.clear();
+    kickedPeers_.clear();
     reconnectSlots_.clear();
     pendingInputs_.clear();
     pendingInputQueues_.clear();
@@ -145,6 +174,7 @@ void ServerSession::Shutdown() {
     initialized_ = false;
     inLobby_ = false;
     hostActorId_ = kInvalidActorId;
+    matchStartTick_ = 0;
     serverTick_ = 0;
     serverClockSec_ = 0.0;
     lastRosterSyncSec_ = 0.0;
@@ -181,6 +211,20 @@ void ServerSession::Tick(float dt) {
         t->Poll(events, 0);
         for (const auto& ev : events) {
             HandleNetEvent(ti, ev);
+        }
+    }
+
+    // 清理超过 5 秒未发 ClientHello 的半开连接，防占坑 DoS
+    for (auto it = pendingHandshakes_.begin(); it != pendingHandshakes_.end(); ) {
+        if ((serverClockSec_ - it->second) >= 5.0) {
+            const auto ti = it->first.transportIndex;
+            const auto pid = it->first.peerId;
+            it = pendingHandshakes_.erase(it);
+            if (ti < transports_.size() && transports_[ti] && transports_[ti]->IsRunning()) {
+                transports_[ti]->Disconnect(pid, PixelNet::DisconnectReason::Timeout);
+            }
+        } else {
+            ++it;
         }
     }
 
@@ -242,10 +286,10 @@ void ServerSession::Tick(float dt) {
         }
     }
 
-    // 3. 推进权威仿真步进（启用延迟补偿采样源）& 记录 16-tick 碰撞箱历史
+    // 3. 推进权威仿真步进（启用延迟补偿采样源，复用静态线程局部采样缓冲消除热路径堆分配）
     sim_.SetLagCompensation(
         [this](float targetTick, std::vector<CS2DSimulation::LagActorPose>& out) {
-            std::vector<LagHistoryBuffer::ActorSample> samples;
+            static thread_local std::vector<LagHistoryBuffer::ActorSample> samples;
             if (!lagHistory_.SampleInterpolated(targetTick, samples)) return false;
             out.clear();
             out.reserve(samples.size());
@@ -264,6 +308,7 @@ void ServerSession::Tick(float dt) {
             return true;
         },
         serverTick_);
+    const int previousRound = sim_.GetRoundNumber();
     sim_.Step(dt, stepCmds);
     ++serverTick_;
     lagHistory_.Record(serverTick_, sim_);
@@ -276,6 +321,7 @@ void ServerSession::Tick(float dt) {
             PixelNet::Protocol::BulletImpactEvent imp;
             imp.segmentId = bv.id;
             imp.weapon = bv.weapon;
+            imp.smokeTravel = bv.smokeTravel;
             imp.fromX = bv.fromX;
             imp.fromY = bv.fromY;
             imp.toX = bv.toX;
@@ -289,13 +335,26 @@ void ServerSession::Tick(float dt) {
     bool forceSnap = false;
     for (const auto& ev : simEvents) {
         if (ev.type == SimEventType::RoundEvent &&
-            (ev.roundKind == RoundEventKind::RoundStart ||
+            (ev.roundKind == RoundEventKind::RoundWin || ev.roundKind == RoundEventKind::RoundStart ||
              ev.roundKind == RoundEventKind::MatchReset)) {
             forceSnap = true;
             break;
         }
     }
-    if (forceSnap && sim_.GetRoundNumber() == TeamManager::kHalfRounds + 1) SendRosterToAll();
+    // 换边时立即同步保留槽位，避免转场期间重连拿回旧阵营或旧余额。
+    if (previousRound != sim_.GetRoundNumber()) {
+        const bool halftime = sim_.GetRoundNumber() == sim_.GetHalfRounds() + 1;
+        const bool decider = sim_.IsShortMatch() && sim_.GetRoundNumber() == TeamManager::kDeciderRound;
+        if (halftime || decider) {
+            for (auto& kv : reconnectSlots_) {
+                auto& slot = kv.second;
+                if (halftime) slot.team = TeamManager::Opponent(slot.team);
+                slot.money = decider ? EconomyConfig::kDeciderMoney : sim_.GetStartMoney();
+            }
+            forceSnap = true;
+            if (halftime) SendRosterToAll();
+        }
+    }
     UpdateTeamVisibilityGrace(dt, forceSnap);
 
     if (!simEvents.empty() || !newImpacts.empty()) {
@@ -337,18 +396,25 @@ void ServerSession::HandleNetEvent(std::size_t transportIndex, const PixelNet::N
     const PeerKey key{transportIndex, ev.peer};
     switch (ev.type) {
         case PixelNet::NetEventType::Connected:
-            // 等待 ClientHello 握手完成后才分配 ActorId
+            // 记录握手起始时间，超时 5s 未完成 ClientHello 则清理
+            kickedPeers_.erase(key);
+            pendingHandshakes_[key] = serverClockSec_;
             break;
 
         case PixelNet::NetEventType::Disconnected:
+            pendingHandshakes_.erase(key);
+            kickedPeers_.erase(key);
             HandleDisconnect(key);
             break;
 
         case PixelNet::NetEventType::Packet: {
+            // 已被踢出但 ENet 尚未完成异步断链的 peer：立即丢弃一切后续包，封死重发 ClientHello 竞态窗口
+            if (kickedPeers_.find(key) != kickedPeers_.end()) return;
             PixelNet::Protocol::MsgType msgType{};
             if (!PixelNet::Protocol::PeekMsgType(ev.payload, msgType)) return;
 
             if (msgType == PixelNet::Protocol::MsgType::ClientHello) {
+                pendingHandshakes_.erase(key);
                 PixelNet::Protocol::ClientHello hello;
                 if (PixelNet::Protocol::DecodeClientHello(ev.payload, hello)) {
                     HandleClientHello(transportIndex, ev.peer, hello);
@@ -359,7 +425,15 @@ void ServerSession::HandleNetEvent(std::size_t transportIndex, const PixelNet::N
                 PixelNet::Protocol::PingPong pp;
                 if (PixelNet::Protocol::DecodePingPong(ev.payload, pp) && !pp.isPong) {
                     if (auto peerIt = peerToActor_.find(key); peerIt != peerToActor_.end()) {
-                        peerIt->second.rttMs = static_cast<float>(std::min<std::uint32_t>(pp.serverTick, 1000u));
+                        float measuredRtt = 0.0f;
+                        if (transportIndex < transports_.size() && transports_[transportIndex]) {
+                            measuredRtt = transports_[transportIndex]->GetPeerStats(ev.peer).rttMs;
+                        }
+                        if (measuredRtt > 0.0f) {
+                            peerIt->second.rttMs = std::min(measuredRtt, 1000.0f);
+                        } else {
+                            peerIt->second.rttMs = static_cast<float>(std::min<std::uint32_t>(pp.serverTick, 250u));
+                        }
                     }
                     pp.isPong = true;
                     pp.serverTick = serverTick_;
@@ -406,7 +480,11 @@ void ServerSession::HandleClientHello(std::size_t transportIndex, PixelNet::Peer
         t->Send(peerId, PixelNet::Channel::Reliable, PixelNet::DeliveryMode::Reliable,
                 PixelNet::Protocol::EncodeServerReject(rej));
         t->Flush();
-        t->Disconnect(peerId, PixelNet::DisconnectReason::ProtocolMismatch);
+        const PixelNet::DisconnectReason dcReason =
+            (reason == PixelNet::Protocol::RejectReason::ServerFull)
+                ? PixelNet::DisconnectReason::ServerFull
+                : PixelNet::DisconnectReason::ProtocolMismatch;
+        t->Disconnect(peerId, dcReason);
         t->Flush();
     };
 
@@ -438,20 +516,37 @@ void ServerSession::HandleClientHello(std::size_t transportIndex, PixelNet::Peer
         ? ("Player#" + std::to_string(peerId))
         : hello.playerName;
 
+    if (!hello.reconnectTicket.empty()) {
+        for (const auto& kv : peerToActor_) {
+            if (kv.second.reconnectTicket == hello.reconnectTicket) {
+                rejectClient(PixelNet::Protocol::RejectReason::BadHandshake, "原连接尚未断开，请稍后重连");
+                return;
+            }
+        }
+    }
+    const auto ticket = NewReconnectTicket();
+    if (ticket.empty()) {
+        rejectClient(PixelNet::Protocol::RejectReason::BadHandshake, "暂时无法创建会话");
+        return;
+    }
     // 优先检查 2 分钟断线重连槽位保留（恢复原 ActorId、经济与击杀/死亡战绩）
     ActorId assignedId = kInvalidActorId;
-    if (auto rIt = reconnectSlots_.find(cleanName); rIt != reconnectSlots_.end()) {
+    if (auto rIt = reconnectSlots_.find(hello.reconnectTicket); rIt != reconnectSlots_.end()) {
         const ReconnectSlot slot = rIt->second;
         if (serverClockSec_ < slot.expiresAtSec) {
             if (auto* existing = sim_.FindActor(slot.actorId);
                 existing && !existing->IsHuman()) {
                 if (sim_.SetActorController(slot.actorId, ControllerKind::Human, 0, cleanName)) {
                     existing->team = slot.team;
+                    if (slot.actorId == sim_.GetLocalActorId()) sim_.SetPlayerTeam(slot.team);
                     existing->spriteKey = (slot.team == Team::CT) ? 0 : 1;
                     existing->money = slot.money;
-                    existing->kills = std::max(existing->kills, slot.kills);
-                    existing->deaths = std::max(existing->deaths, slot.deaths);
-                    if (!existing->alive && inLobby_) {
+                    existing->kills = slot.kills;
+                    existing->deaths = slot.deaths;
+                    existing->report = slot.report;
+                    existing->settledReport = slot.settled;
+                    existing->tracking = slot.round == sim_.GetRoundNumber() ? slot.tracking : RoundTracking{};
+                    if (!existing->alive && sim_.IsFrozen()) {
                         sim_.SpawnPlayer(*existing);
                     }
                     assignedId = slot.actorId;
@@ -462,6 +557,10 @@ void ServerSession::HandleClientHello(std::size_t transportIndex, PixelNet::Peer
     }
 
     if (assignedId == kInvalidActorId) {
+        if (peerToActor_.size() + reconnectSlots_.size() >= config_.maxPlayers) {
+            rejectClient(PixelNet::Protocol::RejectReason::ServerFull, "剩余位置正在等待断线玩家重连");
+            return;
+        }
         assignedId = AllocateActorSlotForHuman(hello.preferredTeam, cleanName);
     }
     if (assignedId == kInvalidActorId) {
@@ -473,6 +572,7 @@ void ServerSession::HandleClientHello(std::size_t transportIndex, PixelNet::Peer
     client.key = key;
     client.actorId = assignedId;
     client.name = cleanName;
+    client.reconnectTicket = ticket;
     client.lastAckInputSeq = 0;
     if (hostActorId_ == kInvalidActorId) {
         hostActorId_ = assignedId;
@@ -488,6 +588,7 @@ void ServerSession::HandleClientHello(std::size_t transportIndex, PixelNet::Peer
     PixelNet::Protocol::ServerWelcome welcome;
     welcome.protocolVersion = PixelNet::Protocol::kProtocolVersion;
     welcome.assignedActorId = assignedId;
+    welcome.reconnectTicket = ticket;
     welcome.matchMode = static_cast<std::uint8_t>(sim_.GetMatchMode());
     welcome.tickRate = PixelNet::Protocol::kTickRate;
     welcome.snapshotRate = PixelNet::Protocol::kSnapshotRate;
@@ -513,16 +614,20 @@ void ServerSession::HandleDisconnect(PeerKey key, bool wasKicked) {
     pendingInputQueues_.erase(released);
 
     // 对局中非踢出断线：保留 2 分钟原槽位（经济/击杀/死亡），由 BOT 暂代或冻结等待重连
-    if (!wasKicked && !inLobby_ && !departing.name.empty()) {
+    if (!wasKicked && !inLobby_ && !sim_.IsMatchOver() && !departing.reconnectTicket.empty()) {
         if (const auto* actor = sim_.FindActor(released)) {
             ReconnectSlot rs;
             rs.actorId = released;
             rs.team = actor->team;
             rs.money = actor->money;
+            rs.report = actor->report;
+            rs.settled = actor->settledReport;
+            rs.tracking = actor->tracking;
+            rs.round = sim_.GetRoundNumber();
             rs.kills = actor->kills;
             rs.deaths = actor->deaths;
             rs.expiresAtSec = serverClockSec_ + kReconnectHoldSeconds;
-            reconnectSlots_[departing.name] = rs;
+            reconnectSlots_[departing.reconnectTicket] = rs;
         }
     }
 
@@ -540,6 +645,7 @@ void ServerSession::HandleDisconnect(PeerKey key, bool wasKicked) {
 }
 
 void ServerSession::HandleInputBundle(PeerKey key, const PixelNet::Protocol::InputBundle& bundle) {
+    if (inLobby_ || bundle.matchStartTick != matchStartTick_) return;
     auto it = peerToActor_.find(key);
     if (it == peerToActor_.end()) return;
     ConnectedClient& client = it->second;
@@ -617,7 +723,21 @@ void ServerSession::HandleReliableAction(PeerKey key, const PixelNet::Protocol::
     if (it == peerToActor_.end()) return;
     const ActorId actorId = it->second.actorId;
 
+    using Kind = PixelNet::Protocol::ActionKind;
+    if (inLobby_ && action.kind != Kind::ChooseTeam && action.kind != Kind::ReadyToggle &&
+        action.kind != Kind::LobbyConfig && action.kind != Kind::StartMatch &&
+        action.kind != Kind::Chat && action.kind != Kind::KickPlayer) return;
     switch (action.kind) {
+        case Kind::ReturnToLobby:
+            if (!inLobby_ && sim_.IsMatchOver() && ReloadMapInLobby(sim_.GetMapId())) {
+                inLobby_ = true;
+                reconnectSlots_.clear();
+                pendingInputs_.clear();
+                pendingInputQueues_.clear();
+                ApplyLobbyBotAllocation();
+                SendRosterToAll();
+            }
+            break;
         case PixelNet::Protocol::ActionKind::Buy:
             (void)sim_.ExecutePurchaseFor(actorId, action.buyRequest);
             break;
@@ -704,8 +824,15 @@ void ServerSession::HandleReliableAction(PeerKey key, const PixelNet::Protocol::
                 config_.useLlmCoach = action.useLlmCoach;
                 sim_.SetBotDifficulty(config_.botDifficulty);
                 ConfigureCoachLlm();
-                if (!action.mapId.empty() && action.mapId != sim_.GetMapId()) {
-                    ReloadMapInLobby(action.mapId);
+                const int oldTarget = sim_.GetScoreToWin();
+                const int target = config_.mode == MatchMode::BombDefusal &&
+                    (action.scoreToWin == TeamManager::kShortScoreToWin ||
+                     action.scoreToWin == TeamManager::kScoreToWin) ? action.scoreToWin : oldTarget;
+                const auto map = action.mapId.empty() ? sim_.GetMapId() : action.mapId;
+                if (map != sim_.GetMapId() || oldTarget != target) {
+                    sim_.SetScoreToWin(target);
+                    if (ReloadMapInLobby(map)) config_.scoreToWin = target;
+                    else sim_.SetScoreToWin(oldTarget);
                 }
                 ApplyLobbyBotAllocation();
                 SendRosterToAll();
@@ -731,6 +858,8 @@ void ServerSession::HandleReliableAction(PeerKey key, const PixelNet::Protocol::
                     }
                 }
                 if (found) {
+                    kickedPeers_.insert(victimKey);
+                    pendingHandshakes_.erase(victimKey);
                     if (victimKey.transportIndex < transports_.size() &&
                         transports_[victimKey.transportIndex]) {
                         transports_[victimKey.transportIndex]->Disconnect(
@@ -890,9 +1019,22 @@ void ServerSession::ApplyLobbyBotAllocation() {
 }
 
 bool ServerSession::ReloadMapInLobby(const std::string& newMapId) {
-    const std::string newPath = ResolveMapPathFromArg(newMapId);
-    std::uint32_t newCrc = 0;
-    if (!PixelNet::Protocol::ComputeFileCrc32(newPath, newCrc)) {
+    // 严格校验地图白名单，禁止路径穿越（../、绝对路径等）读取服务器任意文件
+    const bool sameMap = newMapId == sim_.GetMapId();
+    bool allowed = sameMap;
+    for (int i = 0; i < kMapCatalogCount; ++i) {
+        if (newMapId == kMapCatalog[i].id) {
+            allowed = true;
+            break;
+        }
+    }
+    if (!allowed) {
+        std::cerr << "[PixelServer] 拒绝切换未知/非法地图 ID: " << newMapId << std::endl;
+        return false;
+    }
+    const std::string newPath = sameMap ? resolvedMapPath_ : ResolveMapPathFromArg(newMapId);
+    std::uint32_t newCrc = mapCrc32_;
+    if (!sameMap && !PixelNet::Protocol::ComputeFileCrc32(newPath, newCrc)) {
         return false;
     }
     struct SavedHuman {
@@ -906,12 +1048,17 @@ bool ServerSession::ReloadMapInLobby(const std::string& newMapId) {
         humans.push_back({kv.second.actorId, a ? a->team : Team::CT, kv.second.name});
     }
 
+    // 先校验并加载新地图，成功后再提交修改服务端配置，防止加载失败污染 mapCrc32_ 与路径状态
+    if (sameMap) sim_.Reset();
+    else if (!sim_.LoadMapHeadless(newPath, true)) {
+        return false;
+    }
+    for (auto& kv : peerToActor_) kv.second.ready = false;
+    lastSentBulletVisualId_ = 0;
+    (void)sim_.DrainEvents();
     config_.mapArg = newMapId;
     resolvedMapPath_ = newPath;
     mapCrc32_ = newCrc;
-    if (!sim_.LoadMapHeadless(resolvedMapPath_, true)) {
-        return false;
-    }
     for (auto& a : sim_.GetActors()) {
         sim_.SetActorController(a.id, ControllerKind::Empty, 0, "");
         a.alive = false;
@@ -931,6 +1078,9 @@ bool ServerSession::ReloadMapInLobby(const std::string& newMapId) {
 
 void ServerSession::StartMatchFromLobby() {
     if (!inLobby_) return;
+    for (const auto& kv : peerToActor_) {
+        if (!kv.second.isHost && !kv.second.ready) return;
+    }
     ApplyLobbyBotAllocation();
 
     // 权威校验：CT 与 T 双方均至少存在 1 名玩家或 BOT 才允许开局
@@ -951,9 +1101,11 @@ void ServerSession::StartMatchFromLobby() {
 
     for (auto& a : sim_.GetActors()) {
         if (!a.IsActive()) continue;
+        a.report = a.settledReport = {};
+        a.tracking = {};
         a.kills = 0;
         a.deaths = 0;
-        a.money = 800;
+        a.money = sim_.GetStartMoney();
         if (a.id == sim_.GetLocalActorId()) sim_.SetPlayerTeam(a.team);
         sim_.SpawnPlayer(a);
     }
@@ -962,7 +1114,9 @@ void ServerSession::StartMatchFromLobby() {
     }
     (void)sim_.DrainEvents();
     inLobby_ = false;
-    serverTick_ = 0;
+    // 保持 serverTick_ 单调递增（不归零），避免客户端 EntityInterpolator 将首帧判为旧帧丢弃
+    ++serverTick_;
+    matchStartTick_ = serverTick_;
     lagHistory_.Clear();
     lagHistory_.Record(serverTick_, sim_);
     teamVisibleGrace_[0].fill(0.0f);
@@ -990,7 +1144,6 @@ void ServerSession::SendChatToClients(const PixelNet::Protocol::ChatBroadcast& m
         if (ti < transports_.size() && transports_[ti] && transports_[ti]->IsRunning()) {
             transports_[ti]->Send(kv.first.peerId, PixelNet::Channel::Reliable,
                                   PixelNet::DeliveryMode::Reliable, packet);
-            transports_[ti]->Flush();
         }
     }
 }
@@ -1004,7 +1157,6 @@ void ServerSession::SendTacticalPingToTeam(const PixelNet::Protocol::TacticalPin
         if (ti < transports_.size() && transports_[ti] && transports_[ti]->IsRunning()) {
             transports_[ti]->Send(kv.first.peerId, PixelNet::Channel::Reliable,
                                   PixelNet::DeliveryMode::Reliable, packet);
-            transports_[ti]->Flush();
         }
     }
 }
@@ -1019,7 +1171,6 @@ void ServerSession::SendCoachBroadcastToTeam(const PixelNet::Protocol::CoachBroa
         if (ti < transports_.size() && transports_[ti] && transports_[ti]->IsRunning()) {
             transports_[ti]->Send(kv.first.peerId, PixelNet::Channel::Reliable,
                                   PixelNet::DeliveryMode::Reliable, packet);
-            transports_[ti]->Flush();
         }
     }
 }
@@ -1060,7 +1211,8 @@ void ServerSession::ConfigureCoachLlm() {
     std::string chosenModel;
     for (const char* rel : kPreferred05b) {
         const std::string p = PathUtils::ResolveAppPath(rel);
-        if (std::filesystem::is_regular_file(p)) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(p, ec) && !ec) {
             chosenModel = p;
             isCompact05b = true;
             break;
@@ -1068,7 +1220,8 @@ void ServerSession::ConfigureCoachLlm() {
     }
     if (chosenModel.empty() && !llmCfg.modelPath.empty()) {
         const std::string p = PathUtils::ResolveAppPath(llmCfg.modelPath);
-        if (std::filesystem::is_regular_file(p)) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(p, ec) && !ec) {
             chosenModel = p;
             std::string low = p;
             std::transform(low.begin(), low.end(), low.begin(),
@@ -1078,7 +1231,8 @@ void ServerSession::ConfigureCoachLlm() {
         }
     }
 
-    if (chosenModel.empty() || !std::filesystem::is_regular_file(llmCfg.serverExePath)) {
+    std::error_code exeEc;
+    if (chosenModel.empty() || !std::filesystem::is_regular_file(llmCfg.serverExePath, exeEc) || exeEc) {
         std::cout << "[PixelServer] 未找到 0.5B LLM 模型或 llama-server，自动降级为 RuleCoach"
                   << std::endl;
         sim_.SetCoachLlmEnabled(false);
@@ -1096,8 +1250,9 @@ void ServerSession::ConfigureCoachLlm() {
         llmCfg.ctxTokens = 2048;
         llmCfg.threads = 2;
         llmCfg.temperature = 0.65f;
-        llmCfg.startupWaitSec = 15;
     }
+    // 非阻塞启动：避免在 60Hz 服务端主线程中同步等待 15s 导致远端玩家 ENet 超时断线
+    llmCfg.startupWaitSec = 0;
 
     auto ctrl = std::make_unique<LLMBotController>();
     if (!ctrl->Initialize(llmCfg)) {
@@ -1150,46 +1305,49 @@ ActorId ServerSession::AllocateActorSlotForHuman(Team preferredTeam, const std::
     };
 
     const Team assignTeam = balanceTeam();
+    auto beginPlayer = [](CS2DSimulation::Player& a) {
+        a.kills = a.deaths = 0;
+        a.report = a.settledReport = {};
+        a.tracking = {};
+    };
 
     // 1. 优先分配空闲 (Empty) 槽位（跳过 2 分钟重连保留位）
-    for (bool skipReserved : {true, false}) {
-        for (auto& a : actors) {
-            if (a.controller != ControllerKind::Empty) continue;
-            if (skipReserved && isReservedSlot(a.id)) continue;
-            if (sim_.SetActorController(a.id, ControllerKind::Human, 0, name)) {
-                a.team = assignTeam;
-                if (a.id == sim_.GetLocalActorId()) sim_.SetPlayerTeam(assignTeam);
-                a.spriteKey = (assignTeam == Team::CT) ? 0 : 1;
-                sim_.SpawnPlayer(a);
-                return a.id;
-            }
+    for (auto& a : actors) {
+        if (a.controller != ControllerKind::Empty) continue;
+        if (isReservedSlot(a.id)) continue;
+        if (sim_.SetActorController(a.id, ControllerKind::Human, 0, name)) {
+            beginPlayer(a);
+            a.team = assignTeam;
+            if (a.id == sim_.GetLocalActorId()) sim_.SetPlayerTeam(assignTeam);
+            a.spriteKey = (assignTeam == Team::CT) ? 0 : 1;
+            sim_.SpawnPlayer(a);
+            return a.id;
         }
     }
 
     // 2. 优先顶替同阵营非保留 BOT（Drop-in 中途加入）
-    for (bool skipReserved : {true, false}) {
-        for (bool requireSameTeam : {true, false}) {
-            for (auto& a : actors) {
-                if (!a.IsBot()) continue;
-                if (skipReserved && isReservedSlot(a.id)) continue;
-                if (requireSameTeam && a.team != assignTeam) continue;
-                const Team oldTeam = a.team;
-                const bool hadBomb = (sim_.GetBombCarrierId() == a.id);
-                if (sim_.SetActorController(a.id, ControllerKind::Human, 0, name)) {
-                    a.team = assignTeam;
-                    if (a.id == sim_.GetLocalActorId()) sim_.SetPlayerTeam(assignTeam);
-                    a.spriteKey = (assignTeam == Team::CT) ? 0 : 1;
-                    if (oldTeam != assignTeam || sim_.IsFrozen()) {
-                        sim_.SpawnPlayer(a);
-                        if (hadBomb && assignTeam != Team::T) {
-                            sim_.AssignBombCarrier();
-                        }
+    for (bool requireSameTeam : {true, false}) {
+        for (auto& a : actors) {
+            if (!a.IsBot()) continue;
+            if (isReservedSlot(a.id)) continue;
+            if (requireSameTeam && a.team != assignTeam) continue;
+            const Team oldTeam = a.team;
+            const bool hadBomb = (sim_.GetBombCarrierId() == a.id);
+            if (sim_.SetActorController(a.id, ControllerKind::Human, 0, name)) {
+                beginPlayer(a);
+                a.team = assignTeam;
+                if (a.id == sim_.GetLocalActorId()) sim_.SetPlayerTeam(assignTeam);
+                a.spriteKey = (assignTeam == Team::CT) ? 0 : 1;
+                if (oldTeam != assignTeam || sim_.IsFrozen()) {
+                    sim_.SpawnPlayer(a);
+                    if (hadBomb && assignTeam != Team::T) {
+                        sim_.AssignBombCarrier();
                     }
-                    if (sim_.GetBombCarrierId() == a.id && assignTeam == Team::T && !sim_.IsBombPlanted()) {
-                        a.weapons[4] = WeaponId::C4;
-                    }
-                    return a.id;
                 }
+                if (sim_.GetBombCarrierId() == a.id && assignTeam == Team::T && !sim_.IsBombPlanted()) {
+                    a.weapons[4] = WeaponId::C4;
+                }
+                return a.id;
             }
         }
     }
@@ -1216,6 +1374,8 @@ void ServerSession::ReleaseActorSlot(ActorId actorId) {
 void ServerSession::SendRosterToAll() {
     PixelNet::Protocol::RosterUpdate roster;
     roster.inLobby = inLobby_;
+    roster.matchStartTick = matchStartTick_;
+    roster.scoreToWin = static_cast<std::uint8_t>(sim_.GetScoreToWin());
     roster.hostActorId = hostActorId_;
     roster.roomName = config_.roomName;
     roster.mapId = sim_.GetMapId();
@@ -1400,11 +1560,15 @@ bool ServerSession::IsActorVisibleToClient(const ConnectedClient& client,
     return teamVisibleGrace_[side][static_cast<std::size_t>(target.id)] > 0.0f;
 }
 
-PixelNet::Protocol::WorldSnapshot ServerSession::BuildSnapshotForClient(
-    const ConnectedClient& client, PixelNet::Protocol::WorldSnapshot snap) const {
+void ServerSession::BuildSnapshotForClient(
+    const ConnectedClient& client,
+    const PixelNet::Protocol::WorldSnapshot& baseSnap,
+    PixelNet::Protocol::WorldSnapshot& snap) const {
+    snap = baseSnap;
     const auto* viewer = sim_.FindActor(client.actorId);
     const Team viewerTeam = viewer ? viewer->team : Team::None;
 
+    if (viewer) snap.report = viewer->settledReport;
     snap.coachOrder = sim_.GetCoachHudText(viewerTeam);
     std::uint16_t visibleMask = 0;
     for (std::size_t i = 0; i < snap.actors.size(); ++i) {
@@ -1471,7 +1635,6 @@ PixelNet::Protocol::WorldSnapshot ServerSession::BuildSnapshotForClient(
     }
 
     snap.lastAckInputSeq = client.lastAckInputSeq;
-    return snap;
 }
 
 void ServerSession::SendSnapshotToClient(const ConnectedClient& client,
@@ -1480,8 +1643,8 @@ void ServerSession::SendSnapshotToClient(const ConnectedClient& client,
     PixelNet::ITransport* t = transports_[client.key.transportIndex];
     if (!t || !t->IsRunning()) return;
 
-    const auto clientSnap = BuildSnapshotForClient(client, baseSnap);
-    const auto packet = PixelNet::Protocol::EncodeWorldSnapshot(clientSnap);
+    BuildSnapshotForClient(client, baseSnap, clientSnapScratch_);
+    const auto packet = PixelNet::Protocol::EncodeWorldSnapshot(clientSnapScratch_);
     if (!packet.empty()) {
         t->Send(client.key.peerId, PixelNet::Channel::Unreliable,
                 PixelNet::DeliveryMode::Unreliable, packet);
@@ -1533,9 +1696,40 @@ void ServerSession::SendEventBatchToClient(
         return false;
     };
 
+    auto teamCanSeePoint = [&](float x, float y) {
+        bool hasAliveTeammate = false;
+        for (const auto& a : actors) {
+            if (!a.IsActive() || !a.alive) continue;
+            if (sim_.GetMatchMode() == MatchMode::DeathMatch) {
+                if (a.id != client.actorId) continue;
+            } else {
+                if (viewerTeam == Team::None || a.team != viewerTeam) continue;
+            }
+            hasAliveTeammate = true;
+            if (sim_.CanSeePoint(a, x, y)) return true;
+        }
+        if (!hasAliveTeammate && viewer) {
+            return sim_.CanSeePoint(*viewer, x, y);
+        }
+        return false;
+    };
+
     PixelNet::Protocol::NetSimEventBatch batch;
     batch.serverTick = serverTick_;
-    batch.bulletImpacts = newImpacts;
+    batch.bulletImpacts.reserve(newImpacts.size());
+    if (sim_.IsMatchOver()) {
+        batch.bulletImpacts = newImpacts;
+    } else {
+        // 防透视裁剪：仅下发起点或终点在己方听距或视野内的弹道，屏蔽跨半图墙后枪线
+        for (const auto& imp : newImpacts) {
+            if (withinTeamHearing(imp.fromX, imp.fromY, kHearingEventMaxDist) ||
+                withinTeamHearing(imp.toX, imp.toY, kHearingEventMaxDist) ||
+                teamCanSeePoint(imp.fromX, imp.fromY) ||
+                teamCanSeePoint(imp.toX, imp.toY)) {
+                batch.bulletImpacts.push_back(imp);
+            }
+        }
+    }
     batch.events.reserve(simEvents.size());
 
     for (const auto& ev : simEvents) {
@@ -1544,6 +1738,14 @@ void ServerSession::SendEventBatchToClient(
         switch (ev.type) {
             case SimEventType::BuyResult:
                 keep = isSameTeam(ev.actorId);
+                break;
+
+            case SimEventType::ShotFired:
+                if (!sim_.IsMatchOver() && !isSameTeam(ev.actorId) && !isVisibleActor(ev.actorId)) {
+                    const float hearDist = std::max(
+                        GunshotRadius(WeaponDB::Get(ev.weapon)), kFootstepHearingMaxDist);
+                    keep = withinTeamHearing(ev.x, ev.y, hearDist);
+                }
                 break;
 
             case SimEventType::RecoilImpulse:

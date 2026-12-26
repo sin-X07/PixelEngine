@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class LLMBotController;
@@ -85,7 +86,9 @@ private:
     };
     struct PeerKeyHash {
         std::size_t operator()(const PeerKey& k) const {
-            return (k.transportIndex << 32) ^ static_cast<std::size_t>(k.peerId);
+            std::size_t h1 = std::hash<std::size_t>{}(k.transportIndex);
+            std::size_t h2 = std::hash<PixelNet::PeerId>{}(k.peerId);
+            return h1 ^ (h2 + 0x9e3779b9u + (h1 << 6) + (h1 >> 2));
         }
     };
     struct ConnectedClient {
@@ -94,6 +97,7 @@ private:
         std::uint32_t lastAckInputSeq = 0;
         float rttMs = 0.0f;
         std::string name;
+        std::string reconnectTicket;
         bool ready = false;
         bool isHost = false;
         double lastChatSec = -10.0;
@@ -101,6 +105,9 @@ private:
         double lastPingActionSec = -10.0;
     };
     struct ReconnectSlot {
+        MatchReport report, settled;
+        RoundTracking tracking;
+        int round = 0;
         ActorId actorId = kInvalidActorId;
         Team    team    = Team::None;
         int     money   = 800;
@@ -136,9 +143,10 @@ private:
     void    SendRosterToAll();
     void    UpdateTeamVisibilityGrace(float dt, bool resetAll);
     bool    IsActorVisibleToClient(const ConnectedClient& client, const CS2DSimulation::Player& target) const;
-    PixelNet::Protocol::WorldSnapshot BuildSnapshotForClient(
+    void BuildSnapshotForClient(
         const ConnectedClient& client,
-        PixelNet::Protocol::WorldSnapshot snap) const;
+        const PixelNet::Protocol::WorldSnapshot& baseSnap,
+        PixelNet::Protocol::WorldSnapshot& outSnap) const;
     void    SendSnapshotToClient(const ConnectedClient& client,
                                  const PixelNet::Protocol::WorldSnapshot& baseSnap);
     void    SendEventBatchToClient(
@@ -157,6 +165,7 @@ private:
     CS2DSimulation sim_;
     std::unique_ptr<LLMBotController> llmCoach_;
     LagHistoryBuffer lagHistory_;
+    std::uint32_t matchStartTick_ = 0;
     std::uint32_t serverTick_ = 0;
     double serverClockSec_ = 0.0;
     double lastRosterSyncSec_ = 0.0;
@@ -165,9 +174,12 @@ private:
 
     std::vector<PixelNet::ITransport*> transports_;
     std::unordered_map<PeerKey, ConnectedClient, PeerKeyHash> peerToActor_;
+    std::unordered_map<PeerKey, double, PeerKeyHash> pendingHandshakes_;
+    std::unordered_set<PeerKey, PeerKeyHash> kickedPeers_;
     std::unordered_map<std::string, ReconnectSlot> reconnectSlots_;
     std::unordered_map<ActorId, InputCmd> pendingInputs_;
     std::unordered_map<ActorId, std::deque<InputCmd>> pendingInputQueues_;
+    PixelNet::Protocol::WorldSnapshot clientSnapScratch_;
     std::uint32_t lastTickUs_ = 0;
     float smoothedTickUs_ = 0.0f;
 };

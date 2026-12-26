@@ -24,6 +24,8 @@ void SaveManager::Load() {
 
     settings_.botDifficulty = std::clamp(ini.GetInt("settings", "bot_difficulty", 2), 0, 3);
     settings_.singlePlayerLlm = ini.GetBool("settings", "single_player_llm", false);
+    settings_.reducedShake = ini.GetBool("settings", "reduced_shake", false);
+    settings_.dimFlash = ini.GetBool("settings", "dim_flash", false);
     settings_.combatHintsVisible = ini.GetBool("settings", "combat_hints", true);
     const KeyBindings defaults;
     const int bindingVersion = ini.GetInt("bindings", "version", 0);
@@ -55,32 +57,32 @@ void SaveManager::Load() {
         settings_.bindings.keys[i] = duplicate ? InputBinding{} : input;
     }
 
-    // ---- 通用设置 ----
-    settings_.mouseSensitivity = ini.GetFloat("settings", "sensitivity", 1.0f);
-    settings_.resIdx           = ini.GetInt  ("settings", "res_idx", 0);
+    // ---- 通用设置（全部做有限性与安全范围钳制，抵御损坏存档）----
+    settings_.mouseSensitivity = std::clamp(ini.GetFloat("settings", "sensitivity", 1.0f), 0.1f, 5.0f);
+    settings_.resIdx           = std::clamp(ini.GetInt  ("settings", "res_idx", 0), 0, 32);
     if (ini.GetInt("settings", "resolution_list_version", 1) < 2) {
         if (settings_.resIdx == 11) settings_.resIdx = 12; // retired 800x600 -> 1024x768
         if (settings_.resIdx > 11) --settings_.resIdx;
     }
     settings_.fullscreen       = ini.GetBool ("settings", "fullscreen", false);
-    settings_.targetFPS        = std::max(0, ini.GetInt("settings", "target_fps", 60));
+    settings_.targetFPS        = std::clamp(ini.GetInt("settings", "target_fps", 60), 0, 1000);
     settings_.vsync            = ini.GetBool("settings", "vsync", false);
-    settings_.renderScalePct   = ini.GetInt  ("settings", "render_scale", 100);
-    settings_.fogOpacityPct    = ini.GetInt  ("settings", "fog_opacity", 100);
+    settings_.renderScalePct   = std::clamp(ini.GetInt  ("settings", "render_scale", 100), 25, 100);
+    settings_.fogOpacityPct    = std::clamp(ini.GetInt  ("settings", "fog_opacity", 100), 0, 100);
     settings_.sniperDelayedScopeClose =
         ini.GetBool("settings", "sniper_delayed_scope_close", false);
-    settings_.scopeSensitivity    = ini.GetFloat("settings", "scope_sensitivity", 1.0f);
-    settings_.scopeCrossThickness = ini.GetFloat("settings", "scope_cross_thickness", 2.0f);
+    settings_.scopeSensitivity    = std::clamp(ini.GetFloat("settings", "scope_sensitivity", 1.0f), 0.1f, 5.0f);
+    settings_.scopeCrossThickness = std::clamp(ini.GetFloat("settings", "scope_cross_thickness", 2.0f), 1.0f, 8.0f);
     settings_.scopeCrossDynamic   = ini.GetBool ("settings", "scope_cross_dynamic", false);
 
     // ---- 准星 ----
-    settings_.crossR         = ini.GetInt  ("crosshair", "r", 255);
-    settings_.crossG         = ini.GetInt  ("crosshair", "g", 255);
-    settings_.crossB         = ini.GetInt  ("crosshair", "b", 255);
-    settings_.crossA         = ini.GetInt  ("crosshair", "a", 200);
-    settings_.crossThickness = ini.GetFloat("crosshair", "thickness", 1.5f);
-    settings_.crossLength    = ini.GetFloat("crosshair", "length", 12.0f);
-    settings_.crossGap       = ini.GetFloat("crosshair", "gap", 3.0f);
+    settings_.crossR         = std::clamp(ini.GetInt  ("crosshair", "r", 255), 0, 255);
+    settings_.crossG         = std::clamp(ini.GetInt  ("crosshair", "g", 255), 0, 255);
+    settings_.crossB         = std::clamp(ini.GetInt  ("crosshair", "b", 255), 0, 255);
+    settings_.crossA         = std::clamp(ini.GetInt  ("crosshair", "a", 200), 0, 255);
+    settings_.crossThickness = std::clamp(ini.GetFloat("crosshair", "thickness", 1.5f), 0.5f, 10.0f);
+    settings_.crossLength    = std::clamp(ini.GetFloat("crosshair", "length", 12.0f), 1.0f, 40.0f);
+    settings_.crossGap       = std::clamp(ini.GetFloat("crosshair", "gap", 3.0f), 0.0f, 30.0f);
     settings_.crossCenterDot = ini.GetBool ("crosshair", "center_dot", true);
     settings_.aimLine = ini.GetBool("crosshair", "aim_line", true);
     settings_.crossDynamic   = ini.GetBool ("crosshair", "dynamic", true);
@@ -106,14 +108,16 @@ void SaveManager::Load() {
     settings_.radarPlayerCentered   = ini.GetBool ("radar", "player_centered", true);
     settings_.radarRotateWithPlayer = ini.GetBool ("radar", "rotate_with_player", false);
     settings_.radarBlendBg          = ini.GetBool ("radar", "blend_bg", false);
-    settings_.radarBgAlpha          = ini.GetInt  ("radar", "bg_alpha", 160);
+    settings_.radarBgAlpha          = std::clamp(ini.GetInt  ("radar", "bg_alpha", 160), 0, 255);
     settings_.radarHudSize = ini.GetInt("radar", "hud_size", Tuning::DefaultRadarHudSize);
     const int radarSizeVersion = ini.GetInt("radar", "hud_size_version", 0);
     if ((radarSizeVersion == 0 && settings_.radarHudSize == 120) ||
         (radarSizeVersion < kRadarSizeVersion && settings_.radarHudSize == 160))
         settings_.radarHudSize = Tuning::DefaultRadarHudSize;
     settings_.radarMapZoom          = ini.GetFloat("radar", "map_zoom", 1.0f);
-    if (settings_.radarMapZoom < .5f || settings_.radarMapZoom > 8) settings_.radarMapZoom = 1;
+    if (!std::isfinite(settings_.radarMapZoom) || settings_.radarMapZoom < .5f || settings_.radarMapZoom > 8.0f) {
+        settings_.radarMapZoom = 1.0f;
+    }
     settings_.radarHudSize = std::clamp(settings_.radarHudSize, Tuning::MinRadarHudSize, Tuning::MaxRadarHudSize);
 
     // ---- 主菜单 3D 自定义 ----
@@ -170,6 +174,8 @@ void SaveManager::Save() {
     IniFile ini;
     ini.SetInt("settings", "bot_difficulty", settings_.botDifficulty);
     ini.SetBool("settings", "single_player_llm", settings_.singlePlayerLlm);
+    ini.SetBool("settings", "reduced_shake", settings_.reducedShake);
+    ini.SetBool("settings", "dim_flash", settings_.dimFlash);
     ini.SetBool("settings", "combat_hints", settings_.combatHintsVisible);
     ini.SetInt("bindings", "version", kBindingVersion);
     for (int i = 0; i < GameActionCount; ++i) {
@@ -263,5 +269,26 @@ void SaveManager::Save() {
     const std::string path = PathUtils::ResolveWritablePath(kSaveFile);
     if (!ini.Save(path)) {
         std::cerr << "[Save] 写入失败: " << path << std::endl;
+    }
+    dirty_ = false;
+    dirtyTimer_ = 0.0f;
+}
+
+void SaveManager::MarkDirty(float delaySec) {
+    dirty_ = true;
+    dirtyTimer_ = std::max(0.0f, delaySec);
+}
+
+void SaveManager::FlushIfDue(float dt) {
+    if (!dirty_) return;
+    dirtyTimer_ -= std::max(0.0f, dt);
+    if (dirtyTimer_ <= 0.0f) {
+        Save();
+    }
+}
+
+void SaveManager::FlushNow() {
+    if (dirty_) {
+        Save();
     }
 }

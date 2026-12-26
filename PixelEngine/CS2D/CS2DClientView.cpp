@@ -16,8 +16,14 @@ void CS2DClientView::OnNewMatchReset(const CS2DSimulation& sim, IAudioSink* audi
     damageFlashTimer_ = hitMarkerTimer_ = 0.0f;
     dryFireHintTimer_ = 0.0f;
     hitMarkerKind_ = HitMarkerKind::Normal;
+    hitMarkerHeadshot_ = false;
+    shots_ = {};
+    recoilShake_ = 0;
     announcement_.clear();
     announcementTimer_ = 0.0f;
+    radioVoiceCooldown_ = 0; radioMessages_.clear();
+    objectiveVoiceRemaining_ = 0.0f;
+    pendingRoundWinner_ = Team::None;
     deathPresentation_ = {};
     deathCam_ = false;
     specMode_ = SpectateMode::None;
@@ -27,7 +33,8 @@ void CS2DClientView::OnNewMatchReset(const CS2DSimulation& sim, IAudioSink* audi
 
 void CS2DClientView::OnLocalActorSpawned(const CS2DSimulation& sim) {
     ++playerSpawnVersion_;
-    recoilShake_ = recoilShakeAge_ = 0.0f;
+    recoilShake_ = 0.0f;
+    shotDirection_ = {};
     aimFollowsPlayer_ = false;
     const auto& local = sim.LocalActor();
     const float safeAngle = std::isfinite(local.aimAngle) ? local.aimAngle : 0.0f;
@@ -50,6 +57,17 @@ void CS2DClientView::OnLocalActorSpawned(const CS2DSimulation& sim) {
 void CS2DClientView::BeginTick(float dt, CS2DSimulation& sim, const ActorInput* localInput) {
     if (!sim.LocalActor().alive)
         deathPresentation_.remaining = std::max(0.0f, deathPresentation_.remaining - dt);
+    radioVoiceCooldown_ = std::max(0.f, radioVoiceCooldown_ - dt);
+    for (auto& msg : radioMessages_) msg.ageSec += dt;
+    while (!radioMessages_.empty() && radioMessages_.front().ageSec >= RadioMessageLifetime)
+        radioMessages_.erase(radioMessages_.begin());
+    objectiveVoiceRemaining_ = std::max(0.0f, objectiveVoiceRemaining_ - dt);
+    if (pendingRoundWinner_ != Team::None && objectiveVoiceRemaining_ <= 0.0f &&
+        (!audioSink_ || !audioSink_->ObjectiveVoicePlaying())) {
+        if (audioSink_) audioSink_->PlaySound(pendingRoundWinner_ == sim.LocalActor().team
+            ? SoundEffect::ROUND_WIN : SoundEffect::ROUND_LOSS);
+        pendingRoundWinner_ = Team::None;
+    }
     dryFireHintTimer_ = std::max(0.0f, dryFireHintTimer_ - dt);
 
     if (IsSpectating(sim)) {
@@ -77,7 +95,11 @@ void CS2DClientView::BeginTick(float dt, CS2DSimulation& sim, const ActorInput* 
         SetAimTarget(sim, localInput->aimWorldX, localInput->aimWorldY, aimFollowsPlayer_);
     }
 
-    recoilShakeAge_ += dt;
+    for (auto& shot : shots_) {
+        if (shot.weapon == WeaponId::None) continue;
+        shot.age += dt;
+        if (shot.age >= .12f) shot = {};
+    }
     recoilShake_ *= std::exp(-Tuning::RecoilShakeDecay * dt);
 
     TickScope(dt, sim);
@@ -179,6 +201,7 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
     const float lx = ListenerX(sim);
     const float ly = ListenerY(sim);
 
+    bool playedImpact = false;
     for (const auto& ev : events) {
         const bool isLocalActor = (ev.actorId == localId);
         switch (ev.type) {
@@ -197,9 +220,17 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                         else audio->PlaySoundAt(SoundEffect::KATANA_SWING, ev.x, ev.y, lx, ly);
                     }
                 } else {
+                    if (!ev.flagD && ev.actorId >= 0 && ev.actorId < kMaxActors) {
+                        shots_[ev.actorId] = {ev.weapon, 0.f};
+                        if (isLocalActor) shotDirection_ = {ev.dirX, ev.dirY};
+                    }
                     // 枪声 / 诱饵弹假枪声
                     if (audio) {
+                        const auto* shooter = sim.FindActor(ev.actorId);
                         if (!ev.flagD && isLocalActor) audio->PlayWeaponFire(ev.weapon);
+                        else if (!ev.flagD && shooter && shooter->team != Team::None &&
+                                 !sim.IsHostileTeam(shooter->team, sim.LocalActor().team))
+                            audio->PlayTeammateShotAt(ev.weapon, ev.x, ev.y, lx, ly);
                         else audio->PlayWeaponFireAt(ev.weapon, ev.x, ev.y, lx, ly);
                     }
                     if (WeaponDB::IsBoltAction(ev.weapon) && !ev.flagD && ev.actorId < pendingBolts_.size())
@@ -209,6 +240,7 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
             }
             case SimEventType::WeaponSwitched: {
                 if (ev.actorId >= 0 && ev.actorId < kMaxActors) {
+                    shots_[ev.actorId] = {};
                     pendingBolts_[ev.actorId] = {};
                     playingReload_[ev.actorId]=false;
                     int ch=kActionChannelBase+ev.actorId;
@@ -236,7 +268,6 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
             case SimEventType::RecoilImpulse: {
                 if (isLocalActor) {
                     recoilShake_ = std::min(Tuning::RecoilShakeMax, recoilShake_ + ev.amount);
-                    recoilShakeAge_ = 0.0f;
                 }
                 break;
             }
@@ -251,6 +282,7 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                     if (killed || hitMarkerKind_ != HitMarkerKind::Kill || hitMarkerTimer_ <= 0.0f) {
                         hitMarkerKind_ = killed ? HitMarkerKind::Kill
                                                 : (armored ? HitMarkerKind::Armor : HitMarkerKind::Normal);
+                        hitMarkerHeadshot_ = ev.flagD;
                         hitMarkerTimer_ = killed ? 0.30f : 0.18f;
                     }
                 }
@@ -272,6 +304,10 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 } else if (audio) {
                     if (victimIsLocal) {
                         audio->PlaySound(armored ? SoundEffect::ARMOR_HIT : SoundEffect::HIT);
+                    } else if (attackerIsLocal && !suppressMarker) {
+                        // A shotgun can report many pellet hits in the same tick.
+                        if (!playedImpact) audio->PlaySound(armored ? SoundEffect::ARMOR_HIT : SoundEffect::HIT, .72f);
+                        playedImpact = true;
                     } else {
                         audio->PlaySoundAt(
                             (attackerIsLocal && armored) ? SoundEffect::ARMOR_HIT : SoundEffect::HIT,
@@ -344,6 +380,33 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 break;
             }
             case SimEventType::GrenadeEvent: {
+                if (ev.grenadeKind == GrenadeEventKind::Throw && !sim.IsDeathMatch() &&
+                    !sim.IsRoundDecided() && !sim.IsMatchOver()) {
+                    const auto* who = sim.FindActor(ev.actorId);
+                    if (who && who->team != Team::None && who->team == sim.LocalActor().team) {
+                        const char* line = nullptr;
+                        SoundEffect cue = SoundEffect::RADIO_HE;
+                        switch (ev.weapon) {
+                            case WeaponId::GrenadeHE: line = "手雷出去！"; break;
+                            case WeaponId::GrenadeSmoke: line = "封烟！"; cue = SoundEffect::RADIO_SMOKE; break;
+                            case WeaponId::GrenadeFlash: line = "闪光弹，背闪！"; cue = SoundEffect::RADIO_FLASH; break;
+                            case WeaponId::GrenadeMolotov:
+                            case WeaponId::GrenadeIncendiary: line = "扔燃烧弹！"; cue = SoundEffect::RADIO_FIRE; break;
+                            case WeaponId::GrenadeDecoy: line = "诱饵弹出去！"; cue = SoundEffect::RADIO_DECOY; break;
+                            default: break;
+                        }
+                        if (line) {
+                            // 同时投掷时逐条显示，只有语音需要避让其他播报。
+                            if (radioMessages_.size() >= 4) radioMessages_.erase(radioMessages_.begin());
+                            radioMessages_.push_back({isLocalActor ? "我" : who->name, line});
+                            if (audio && radioVoiceCooldown_ <= 0.f && objectiveVoiceRemaining_ <= 0.f &&
+                                pendingRoundWinner_ == Team::None && !audio->ObjectiveVoicePlaying()) {
+                                audio->PlaySound(cue);
+                                radioVoiceCooldown_ = 1.25f;
+                            }
+                        }
+                    }
+                }
                 if (!audio) break;
                 switch (ev.grenadeKind) {
                     case GrenadeEventKind::PullPin:
@@ -398,6 +461,7 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                         break;
                     }
                     case BombEventKind::Planted:
+                        objectiveVoiceRemaining_ = 1.82f;
                         if (audio) audio->PlaySound(SoundEffect::BOMB_PLANT);
                         break;
                     case BombEventKind::Beep:
@@ -428,6 +492,7 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                         break;
                     }
                     case BombEventKind::Defused:
+                        objectiveVoiceRemaining_ = 1.82f;
                         if (audio) audio->PlaySound(SoundEffect::BOMB_DEFUSE);
                         break;
                     case BombEventKind::Exploded:
@@ -450,11 +515,20 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 break;
             }
             case SimEventType::RoundEvent: {
+                if (ev.roundKind == RoundEventKind::RoundStart || ev.roundKind == RoundEventKind::HalftimeStart) {
+                    shots_ = {};
+                    radioVoiceCooldown_ = 0;
+                    radioMessages_.clear();
+                    objectiveVoiceRemaining_ = 0.0f;
+                    pendingRoundWinner_ = Team::None;
+                }
                 switch (ev.roundKind) {
                     case RoundEventKind::RoundStart:
                         StopActionAudio(audio);
                         pendingBolts_ = {};
-                        announcement_ = "第 " + std::to_string(ev.intParam) + " 回合";
+                        announcement_ = sim.IsShortMatch() && ev.intParam == TeamManager::kDeciderRound
+                            ? "决胜局 · 每人 $" + std::to_string(EconomyConfig::kDeciderMoney)
+                            : "第 " + std::to_string(ev.intParam) + " 回合";
                         announcementTimer_ = 2.0f;
                         ResetScope(sim, Presentation::ScopeResetReason::RoundRestart);
                         SpectatorEnd();
@@ -472,9 +546,15 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                         deathCam_ = false;
                         break;
                     case RoundEventKind::RoundWin: {
+                        radioVoiceCooldown_ = 0; radioMessages_.clear();
                         const Team viewerTeam = sim.LocalActor().team;
                         if (ev.team != Team::None) {
-                            announcement_ = (ev.team == viewerTeam) ? "回合胜利" : "回合失败";
+                            const bool won = ev.team == viewerTeam;
+                            if (audio && viewerTeam != Team::None && !sim.IsPractice()) {
+                                if (objectiveVoiceRemaining_ > 0.0f || audio->ObjectiveVoicePlaying()) pendingRoundWinner_ = ev.team;
+                                else audio->PlaySound(won ? SoundEffect::ROUND_WIN : SoundEffect::ROUND_LOSS);
+                            }
+                            announcement_ = ev.team == Team::T ? "Terrorists Win" : "Counter-Terrorists Win";
                             announcementTimer_ = 2.4f;
                         }
                         break;
@@ -488,6 +568,7 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 break;
             }
             case SimEventType::ActorSpawned: {
+                if (ev.actorId >= 0 && ev.actorId < kMaxActors) shots_[ev.actorId] = {};
                 if (isLocalActor) OnLocalActorSpawned(sim);
                 break;
             }
@@ -598,6 +679,14 @@ void CS2DClientView::SetAimTarget(CS2DSimulation& sim, float x, float y, bool fo
         local.aimAngle = std::atan2(y - local.y, x - local.x);
         local.aimDistance = std::max(std::hypot(x - local.x, y - local.y), 0.001f);
     }
+}
+
+Presentation::ShotFeedback CS2DClientView::GetShotFeedback(const CS2DSimulation::Player& actor) const {
+    if (!actor.alive || actor.id < 0 || actor.id >= kMaxActors) return {};
+    const auto& shot = shots_[actor.id];
+    if (shot.weapon == WeaponId::None || shot.weapon != actor.CurrentWeapon().id) return {};
+    // Interpolate within the 60 Hz tick. Never delay the first visible impulse by a tick.
+    return Presentation::ShotFeedback::Sample(actor.CurrentWeapon(), shot.age + renderInterpolation_ / 60.f);
 }
 
 CS2DClientView::ActorView CS2DClientView::GetActorView(
@@ -863,7 +952,13 @@ void CS2DClientView::UpdateSpectatorState(const CS2DSimulation& sim) {
         specTarget_ = kInvalidActorId;
         return;
     }
-    if (specMode_ == SpectateMode::Bomb) return;
+    if (specMode_ == SpectateMode::Bomb) {
+        if (sim.AliveCount(local.team) == 0 &&
+            (sim.IsBombPlanted() || sim.IsBombWaveActive() || sim.IsRoundDecided())) {
+            return;
+        }
+        specMode_ = SpectateMode::None;
+    }
     if (specMode_ == SpectateMode::None) {
         specFreeX_ = local.x;
         specFreeY_ = local.y;

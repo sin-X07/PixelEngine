@@ -39,14 +39,16 @@ public:
     // 并集观察者上限：一名玩家 + 4 名队友，留一档余量
     static constexpr std::size_t kMaxObservers = 8;
 
+    VisibilityQuery() { UpdateCachedCone(); UpdateCachedRadius(); }
+
     void SetWorld(const CS2DWorld* world) { world_ = world; }
     const CS2DWorld* World() const { return world_; }
 
-    void  SetVisionRadius(float r) { radius_ = std::clamp(r, 1.0f, kMaxRadius); }
+    void  SetVisionRadius(float r) { radius_ = std::clamp(r, 1.0f, kMaxRadius); UpdateCachedRadius(); }
     float VisionRadius() const { return radius_; }
     float ConeAngleDeg() const { return coneDeg_; }
     void SetDistanceLimited(bool limited) { distanceLimited_ = limited; }
-    void SetConeAngleDeg(float angle) { coneDeg_ = std::clamp(angle, 1.0f, 360.0f); }
+    void SetConeAngleDeg(float angle) { coneDeg_ = std::clamp(angle, 1.0f, 360.0f); UpdateCachedCone(); }
 
     // 墙体遮挡（阻挡子弹的瓦片即阻挡视线）
     // First blocking tile entry in [0, 1], or 1 when the full segment is clear.
@@ -95,9 +97,31 @@ public:
     }
 
 private:
+    void UpdateCachedRadius() {
+        radiusSq_ = radius_ * radius_;
+        fullyLitRadius_ = radius_ - kSoftEdge;
+        fullyLitRadiusSq_ = (fullyLitRadius_ > 0.0f) ? (fullyLitRadius_ * fullyLitRadius_) : 0.0f;
+    }
+    void UpdateCachedCone() {
+        constexpr float kDegToRad = 3.14159265f / 180.0f;
+        halfConeRad_ = (coneDeg_ * 0.5f - kAngleSoftDeg * 0.5f) * kDegToRad;
+        angleSoftRad_ = kAngleSoftDeg * kDegToRad;
+        outerHalfRad_ = halfConeRad_ + angleSoftRad_;
+        cosInner_ = std::cos(halfConeRad_);
+        cosOuter_ = std::cos(outerHalfRad_);
+    }
+
     const CS2DWorld* world_ = nullptr;
     float radius_ = Tuning::VisionRadius;
+    float radiusSq_ = Tuning::VisionRadius * Tuning::VisionRadius;
+    float fullyLitRadius_ = Tuning::VisionRadius - kSoftEdge;
+    float fullyLitRadiusSq_ = (Tuning::VisionRadius - kSoftEdge) * (Tuning::VisionRadius - kSoftEdge);
     bool distanceLimited_ = true;
     float coneDeg_ = kConeDeg;
+    float halfConeRad_ = 0.0f;
+    float angleSoftRad_ = 0.0f;
+    float outerHalfRad_ = 0.0f;
+    float cosInner_ = 1.0f;
+    float cosOuter_ = 1.0f;
 
 };

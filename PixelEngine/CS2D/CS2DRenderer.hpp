@@ -1,5 +1,6 @@
 #pragma once
 #include "CharacterFrames.hpp"
+#include "ShotFeedback.hpp"
 #include <functional>
 #include "AimLineStyle.hpp"
 #include "Tuning.hpp"
@@ -21,6 +22,7 @@
 
 // 精灵绘制参数（由 CS2DGame 填充，避免循环 include）
 struct SpriteDrawParams {
+    Presentation::ShotFeedback shot;
     float meleeSwing = 0;
     float x       = 0.0f;
     float y       = 0.0f;
@@ -63,7 +65,7 @@ public:
     void SetWorld(const CS2DWorld* world, bool radarOnly = false);
 
     // zoomMultiplier 控制主场景距离档。镜内倍率由 BeginScopeScene 独立应用。
-    void ResetCamera() { cameraInitialized_ = false; }
+    void ResetCamera() { cameraInitialized_ = false; appliedShake_ = {}; }
     void UpdateCamera(float playerCenterX, float playerCenterY,
                       int viewportW, int viewportH, float zoomMultiplier = 1.0f);
     void UpdatePlayerCamera(float playerX, float playerY, float actorRadius, float aimX, float aimY,
@@ -109,7 +111,7 @@ public:
     // 雷达（左上角 HUD + 中心全屏覆盖 — Tab）
     // 雷达上的一个标记（世界坐标 + 颜色）
     struct RadarDot {
-        enum class Shape { Circle, Carrier, DroppedBomb, TacticalPing };
+        enum class Shape { Circle, Carrier, DroppedBomb, TacticalPing, Enemy };
         float x = 0.0f, y = 0.0f;
         Uint8 r = 255, g = 255, b = 255, alpha = 255;
         Shape shape = Shape::Circle;
@@ -146,7 +148,7 @@ public:
 
     // Continuous procedural fire, clipped to the active simulation cells.
     void DrawFireCells(const std::vector<Vec2>& cells,float x,float y,float radius,float age,float life,float seed, WeaponId weapon = WeaponId::GrenadeMolotov);
-    void DrawFlashOverlay(Uint8 alpha);
+    void DrawFlashOverlay(Uint8 alpha, bool dim = false);
 
     // 命中反馈（屏幕坐标，X 形准星）与受伤红色边缘
     void DrawHitMarker(float screenX, float screenY, float scale, Uint8 alpha, SDL_Color color = {255, 255, 255, 255});
@@ -201,14 +203,18 @@ private:
         std::vector<std::int8_t> pixels;
         std::vector<std::uint32_t> rowVersions;
         std::uint32_t version = 0;
-        void Reset(int width, int height);
-        std::int8_t* Row(int y, int width);
+        int width = 0;
+        int height = 0;
+        void Reset(int w, int h);
+        std::int8_t* Row(int y, int w);
     };
     std::function<bool(float,float)> visibilityFilter_;
     VisibilityLayer visibilityLayer_ = VisibilityLayer::World;
     std::array<VisibilityRows, static_cast<size_t>(VisibilityLayer::Count)> visibilityRows_;
     std::vector<SDL_Vertex> maskedVertices_;
     std::vector<int> maskedIndices_;
+    std::vector<Uint8> fireCovered_;
+    bool kitLoadAttempted_ = false;
     bool cameraSettled_ = true;
     float frameDelta_ = 0.0f;
     float lastFogMs_ = 0.0f;
@@ -228,6 +234,7 @@ private:
     const CS2DWorld* world_ = nullptr;
     std::string mapDir_;
 
+    SDL_FPoint appliedShake_{};
     float cameraX_ = 0.0f;
     float cameraY_ = 0.0f;
     float zoom_    = 6.0f;   // 镜头缩放（6px 命中盒 → 屏上约 36px）
@@ -283,8 +290,19 @@ private:
 
     // 雷达底图：把地图背景（或碰撞网格）一次性烘焙成纹理，避免每帧逐像素采样
     SDL_Texture* kitTexture_ = nullptr;
-    // Shared streaming texture for the continuous fire field.
-    SDL_Texture* fireTex_ = nullptr;
+    // 4 槽位火区纹理池：多燃烧弹并存时各自保帧并按 30Hz 节流重烘，避免频繁 LockTexture 打断合批
+    struct FireTexSlot {
+        SDL_Texture* tex = nullptr;
+        float seed = -1.0f;
+        float x = 0.0f;
+        float y = 0.0f;
+        float lastAge = -10.0f;
+        std::uint64_t maskHash = 0;
+        std::uint64_t lastUsedFrame = 0;
+        bool valid = false;
+    };
+    std::array<FireTexSlot, 4> firePool_{};
+    std::uint64_t fireFrameCounter_ = 0;
     SDL_Texture* radarMapTex_ = nullptr;
     std::array<SDL_Texture*, 2> radarFrameTex_{};
     std::array<int, 2> radarFrameSize_{};
@@ -292,8 +310,8 @@ private:
     void BuildRadarTexture();
 
     void DrawWeaponForCharacter(float cx, float cy, float size, float aimAngle,
-                                int weaponSlot, int weaponId, bool muzzleFlash, float meleeSwing, Uint8 alpha, float forwardGrip, float rightGrip);
-    void DrawMuzzleFlash(float cx, float cy, float size, float aimAngle, int weaponSlot);
+                                int weaponSlot, int weaponId, Presentation::ShotFeedback shot, float meleeSwing, Uint8 alpha, float forwardGrip, float rightGrip);
+    void DrawMuzzleFlash(float mx, float my, float aimAngle, float flash, Uint8 alpha);
 
     // ========= 视野遮罩 =========
     static constexpr int VISION_MASK_SCALE = 4;
@@ -311,6 +329,8 @@ private:
     std::vector<Uint8> visionPixels_;
     std::vector<VisibilityQuery::Observer> cachedFogObservers_;
     std::array<float, 6> cachedFogView_{};
+    std::uint64_t cachedFogSmokeSig_ = 0;
+    bool cachedFogHadSmoke_ = false;
     int maskW_ = 0;
     int maskH_ = 0;
 

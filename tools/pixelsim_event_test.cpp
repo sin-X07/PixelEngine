@@ -49,7 +49,11 @@ public:
     std::vector<WeaponId> fireSoundsAt;
     std::vector<WeaponId> switchSounds;
     std::vector<WeaponId> switchSoundsAt;
-    std::array<bool, 32> activeChannels{};
+    bool voiceActive = false;
+    bool ObjectiveVoicePlaying() const override { return voiceActive; }
+    int friendlyShots = 0;
+    void PlayTeammateShotAt(WeaponId, float, float, float, float) override { ++friendlyShots; }
+    std::array<bool, kReservedChannels+16> activeChannels{};
     std::array<bool, 32> pausedChannels{};
     std::vector<int> stoppedChannels;
 
@@ -122,6 +126,45 @@ private:
         return -1;
     }
 };
+
+void TestShortMatchRules() {
+    CS2DSimulation sim;
+    sim.SetMatchMode(MatchMode::BombDefusal, TeamManager::kShortScoreToWin);
+    Check(sim.LoadMapHeadless(MapPath(), true), "Short match loads");
+    Check(sim.IsShortMatch() && sim.GetHalfRounds() == 4 && sim.GetScoreToWin() == 5 &&
+          sim.GetRoundRemaining() == 1.0f, "Short rules survive a new map");
+    for (const auto& actor : sim.GetActors())
+        Check(actor.money == 1000, "Short pistol budget applies to humans and bots");
+    Check(sim.DepartureRemaining() == 6 && sim.BuyRemaining() == 35, "Short match starts with two clocks");
+    auto mirror = [&](RoundPhase phase, float left, float elapsed) {
+        sim.ApplyNetworkMatchState(0, 0, phase, 1, Team::None, left, elapsed,
+                                   false, false, false, kInvalidActorId, kInvalidActorId, 0, 0, 0, 0, 0, 0);
+    };
+    mirror(RoundPhase::Buy, 3, 3);
+    Check(sim.DepartureRemaining() == 3 && sim.BuyRemaining() == 32, "Departure and shopping clocks are independent");
+    mirror(RoundPhase::Live, 65, 6);
+    Check(sim.DepartureRemaining() == 0 && sim.BuyRemaining() == 29 && sim.IsBuyPhase(), "May shop after departure");
+    mirror(RoundPhase::Live, 36, 35);
+    Check(sim.BuyRemaining() == 0 && !sim.IsBuyPhase(), "No shopping at zero seconds");
+    mirror(RoundPhase::Halftime, 1, 0);
+    Check(sim.BuyRemaining() == 0 && !sim.IsBuyPhase(), "No purchases during the side swap");
+    EconomySystem economy;
+    economy.Reset(EconomyConfig::ShortMatch());
+    Check(economy.GrantKill(300) == 450 && economy.GrantKill(600) == 900 &&
+          economy.GrantKill(0) == 0 && economy.GrantPlant() == 500 && economy.GrantDefuse() == 500,
+          "Short match keeps weapon incentives and boosts objective payouts");
+    for (int amount : {2900, 3300, 3700, 3700})
+        Check(economy.GrantRoundResult(Team::CT, Team::T) == amount, "Short loss compensation capped");
+    Check(economy.GrantRoundResult(Team::T, Team::T) == 4000 &&
+          economy.GrantRoundResult(Team::CT, Team::T) == 2900, "Win resets the loss bonus");
+    sim.Reset();
+    Check(sim.IsShortMatch() && sim.GetPlayerMoney() == 1000, "Restart preserves short format");
+    sim.SetMatchMode(MatchMode::BombDefusal);
+    sim.Reset();
+    Check(!sim.IsShortMatch() && sim.GetHalfRounds() == 12 && sim.GetScoreToWin() == 13 &&
+          sim.GetPlayerMoney() == 800 && sim.GetRoundRemaining() == 2.0f && sim.DepartureRemaining() == 8,
+          "Returning to standard restores MR12 rules and economy");
+}
 
 void TestInputCmdRoundTrip() {
     InputCmd cmd;
@@ -278,6 +321,31 @@ void TestHeadlessSimulationAndEvents() {
     CS2DClientView view;
     MockAudioSink audio;
 
+    SimEvent radio{};
+    radio.type=SimEventType::GrenadeEvent;
+    radio.grenadeKind=GrenadeEventKind::Throw;
+    radio.actorId=p1.id; radio.weapon=WeaponId::GrenadeSmoke;
+    view.ConsumeEvents({radio},sim,&audio);
+    Check(view.RadioMessages().empty() && !audio.HasLocalSound(SoundEffect::RADIO_SMOKE),"Enemy throw has no team radio");
+    radio.actorId=p0.id;
+    view.ConsumeEvents({radio},sim,&audio);
+    Check(!view.RadioMessages().empty() && audio.HasLocalSound(SoundEffect::RADIO_SMOKE),"Friendly throw routes a radio cue and caption");
+    radio.weapon=WeaponId::GrenadeFlash;
+    view.ConsumeEvents({radio},sim,&audio);
+    Check(!audio.HasLocalSound(SoundEffect::RADIO_FLASH),"Radio suppresses simultaneous calls");
+    Check(view.RadioMessages().size() == 2 && view.RadioMessages().back().text == "闪光弹，背闪！",
+          "Simultaneous throws keep separate radio lines even during voice cooldown");
+    CS2DClientView feed;
+    for (WeaponId id : {WeaponId::GrenadeHE, WeaponId::GrenadeSmoke, WeaponId::GrenadeFlash,
+                        WeaponId::GrenadeIncendiary, WeaponId::GrenadeMolotov, WeaponId::GrenadeDecoy}) {
+        radio.weapon = id;
+        feed.ConsumeEvents({radio}, sim, nullptr);
+    }
+    Check(feed.RadioMessages().size() == 4 && feed.RadioMessages().front().text == "闪光弹，背闪！",
+          "Radio feed keeps the four latest throws without audio");
+    feed.BeginTick(CS2DClientView::RadioMessageLifetime, sim, nullptr);
+    Check(feed.RadioMessages().empty(), "Old throw notifications expire");
+    audio.sounds.clear();
     for (int step = 0; step < 30 && p1.alive; ++step) {
         const ActorInput fireAi = fire0.ToActorInput();
         view.BeginTick(1.0f / 60.0f, sim, &fireAi);
@@ -307,6 +375,7 @@ void TestHeadlessSimulationAndEvents() {
     Check(sawHeadshotKill && !sim.GetKillFeed().empty() && sim.GetKillFeed().front().headshot,
           "A lethal headshot marks the authoritative event and displayed kill entry");
     Check(sawRoundWin, "CS2DSimulation emits RoundWin when last T dies");
+    Check(view.RadioMessages().empty(), "Round win clears throw messages");
     Check(view.GetHitMarkerKind() == HitMarkerKind::Kill && view.GetHitMarkerTimer() > 0.0f,
           "CS2DClientView sets red Kill hit marker from SimEvent::HitConfirm");
     Check(sawHeadshot && !audio.fireSounds.empty() && audio.HasLocalSound(SoundEffect::HEADSHOT),
@@ -322,7 +391,7 @@ void TestHeadlessSimulationAndEvents() {
     view.ConsumeEvents({helmetHit}, sim, &audio);
     Check(audio.HasLocalSound(SoundEffect::HEADSHOT_HELMET) && !audio.HasLocalSound(SoundEffect::HEADSHOT),
           "A headshot kill uses the distinct helmet impact sound");
-    Check(view.GetAnnouncement() == "回合胜利",
+    Check(view.GetAnnouncement() == "Counter-Terrorists Win",
           "CS2DClientView shows the victory announcement for CT viewer");
     SimEvent result;
     result.type = SimEventType::RoundEvent;
@@ -330,12 +399,36 @@ void TestHeadlessSimulationAndEvents() {
     audio.sounds.clear();
     result.team = Team::CT;
     view.ConsumeEvents({result}, sim, &audio);
-    Check(view.GetAnnouncement() == "回合胜利" && audio.sounds.empty(),
-          "Round victory keeps the announcement and stays silent");
+    Check(view.GetAnnouncement() == "Counter-Terrorists Win" && audio.HasLocalSound(SoundEffect::ROUND_WIN),
+          "Round victory routes the optional local win cue");
+    audio.sounds.clear();
     result.team = Team::T;
     view.ConsumeEvents({result}, sim, &audio);
-    Check(view.GetAnnouncement() == "回合失败" && audio.sounds.empty(),
-          "Round defeat keeps the announcement and stays silent");
+    Check(view.GetAnnouncement() == "Terrorists Win" && audio.HasLocalSound(SoundEffect::ROUND_LOSS),
+          "Round defeat routes the optional local loss cue");
+    sim.SetLocalActorId(p1.id);
+    audio.sounds.clear();
+    view.ConsumeEvents({result}, sim, &audio);
+    Check(view.GetAnnouncement() == "Terrorists Win" && audio.HasLocalSound(SoundEffect::ROUND_WIN),
+          "Both sides see the same winner while the T viewer hears the win cue");
+    sim.SetLocalActorId(p0.id);
+    audio.sounds.clear();
+    SimEvent defused{};
+    defused.type = SimEventType::BombEvent;
+    defused.bombKind = BombEventKind::Defused;
+    result.team = Team::CT;
+    view.ConsumeEvents({defused, result}, sim, &audio);
+    Check(audio.HasLocalSound(SoundEffect::BOMB_DEFUSE) && !audio.HasLocalSound(SoundEffect::ROUND_WIN),
+          "Defuse announcement has priority");
+    audio.voiceActive = true;
+    view.BeginTick(1.9f, sim, nullptr);
+    Check(!audio.HasLocalSound(SoundEffect::ROUND_WIN), "Wait for actual mixer completion on a slow device");
+    audio.voiceActive = false;
+    view.BeginTick(0.1f, sim, nullptr);
+    Check(audio.HasLocalSound(SoundEffect::ROUND_WIN), "Win cue follows defuse");
+    audio.sounds.clear();
+    view.BeginTick(0.1f, sim, nullptr);
+    Check(audio.sounds.empty(), "Win cue only emitted once");
 }
 
 void TestClientViewEventRoutingAndIsolation() {
@@ -414,6 +507,17 @@ void TestClientViewEventRoutingAndIsolation() {
           "CS2DClientView routes local gunfire to PlayWeaponFire");
     Check(audio.fireSoundsAt.size() == 1 && audio.fireSoundsAt[0] == WeaponId::AK47,
           "CS2DClientView routes remote gunfire to spatial PlayWeaponFireAt");
+
+    SimEvent friendly{};
+    friendly.type = SimEventType::ShotFired;
+    friendly.actorId = 1;
+    friendly.weapon = WeaponId::AK47;
+    actors[1].team = actors[0].team;
+    view.ConsumeEvents({friendly}, sim, &audio);
+    friendly.flagD = true;
+    view.ConsumeEvents({friendly}, sim, &audio);
+    Check(audio.friendlyShots == 1 && audio.fireSoundsAt.size() == 2,
+          "Only real teammate shots use the quieter mix, decoys retain their normal level");
 
     // 2. 拆包保留通道：本地与队友同时拆包，本地死亡只停止本端通道
     {
@@ -580,15 +684,65 @@ void TestBoltActionSound() {
     Check(!audio.HasSound(SoundEffect::SNIPER_BOLT), "Semi-automatic sniper skips bolt audio");
 }
 
+void TestShotPresentation() {
+    CS2DSimulation sim;
+    if (!sim.LoadMapHeadless(MapPath(), true)) {
+        Check(false, "Shot presentation test map loads");
+        return;
+    }
+    (void)sim.DrainEvents();
+    auto& actor = sim.LocalActor();
+    actor.alive = true;
+    actor.SetSlotWeapon(0, WeaponId::AK47);
+    actor.weaponSlot = 0;
+    CS2DClientView view;
+    MockAudioSink audio;
+    SimEvent shot{};
+    shot.type = SimEventType::ShotFired;
+    shot.actorId = sim.GetLocalActorId();
+    shot.weapon = actor.CurrentWeapon().id;
+    Check(view.GetShotFeedback(actor).flash == 0.f, "Idle actor has no presentation flash");
+    SimEvent dry = shot; dry.flagB = true;
+    SimEvent decoy = shot; decoy.flagD = true;
+    view.ConsumeEvents({dry, decoy}, sim, &audio);
+    Check(view.GetShotFeedback(actor).flash == 0.f, "Dry fire and decoy events have no actor flash");
+    view.ConsumeEvents({shot}, sim, &audio);
+    const auto first = view.GetShotFeedback(actor);
+    Check(first.flash > 0.f && first.kick > 0.f, "Shot immediately produces a visual pulse");
+    view.BeginTick(.06f, sim, nullptr);
+    Check(view.GetShotFeedback(actor).flash == 0.f, "Visual flash fades before the next pulse");
+    view.ConsumeEvents({shot}, sim, &audio);
+    Check(view.GetShotFeedback(actor).flash == first.flash, "New shot starts a fresh presentation pulse");
+    SimEvent spawn{}; spawn.type = SimEventType::ActorSpawned; spawn.actorId = shot.actorId;
+    view.ConsumeEvents({spawn}, sim, &audio);
+    Check(view.GetShotFeedback(actor).flash == 0.f, "Respawn clears stale presentation pulse");
+    view.ConsumeEvents({shot}, sim, &audio);
+    view.BeginTick(.13f, sim, nullptr);
+    Check(view.GetShotFeedback(actor).kick == 0.f && view.GetShotFeedback(actor).flash == 0.f,
+          "Presentation pulse expires completely");
+    SimEvent hit{}; hit.type = SimEventType::HitConfirm; hit.actorId = shot.actorId;
+    hit.targetId = 1; hit.flagA = true;
+    audio.sounds.clear();
+    view.ConsumeEvents({hit, hit, hit}, sim, &audio);
+    const auto impacts = std::count_if(audio.sounds.begin(), audio.sounds.end(), [](const auto& s) {
+        return s.effect == SoundEffect::ARMOR_HIT && !s.spatial;
+    });
+    Check(impacts == 1, "Multiple impact events in one tick produce one local feedback sound");
+    Check(view.GetHitMarkerKind() == HitMarkerKind::Armor && view.GetHitMarkerTimer() > 0.f,
+          "Local armored impact displays its HUD cue");
+}
+
 } // namespace
 
 int main() {
+    TestShortMatchRules();
     TestInputCmdRoundTrip();
     TestHeadlessSimulationAndEvents();
     TestClientViewEventRoutingAndIsolation();
     TestInterruptedReload();
     TestScopedSniperShotDirection();
     TestBoltActionSound();
+    TestShotPresentation();
 
     std::printf("\n===== pixelsim_event_test: %d passed, %d failed =====\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

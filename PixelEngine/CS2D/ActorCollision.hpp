@@ -104,11 +104,13 @@ inline float Sweep(const Polygon& moving, const Polygon& obstacle, Vec2 motion, 
         for (std::size_t i = 0; i < hull->count; ++i) {
             const auto a = hull->points[i], b = hull->points[(i + 1) % hull->count];
             const Vec2 axis{a.y - b.y, b.x - a.x};
+            const float axisLen = std::hypot(axis.x, axis.y);
+            if (axisLen <= 1e-6f) continue;
             const auto from = Project(moving, axis), to = Project(obstacle, axis);
             const float speed = Dot(motion, axis);
-            constexpr float tolerance = .0005f;
+            const float tolerance = 0.0005f * axisLen;
             const float low = to[0] - from[1], high = to[1] - from[0];
-            if (std::abs(speed) < .000001f) {
+            if (std::abs(speed) < 1e-6f * axisLen) {
                 if (low >= -tolerance || high <= tolerance) return 1.0f;
                 continue;
             }
@@ -117,7 +119,7 @@ inline float Sweep(const Polygon& moving, const Polygon& obstacle, Vec2 motion, 
             if (entry > first) {
                 first = entry;
                 if (normal) {
-                    const float scale = (speed>0 ? -1.f : 1.f) / std::hypot(axis.x,axis.y);
+                    const float scale = (speed>0 ? -1.f : 1.f) / axisLen;
                     *normal = {axis.x*scale,axis.y*scale};
                 }
             }

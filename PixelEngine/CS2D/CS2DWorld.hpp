@@ -111,6 +111,38 @@ public:
     template <typename Visitor>
     void VisitPlayerObstacles(const ActorCollision::Bounds& area, Visitor&& visit) const {
         if (exactMovement_ && !exactRects_.empty()) {
+            if (exactGridW_ > 0 && exactGridH_ > 0 && !exactGridOffsets_.empty()) {
+                const int c0 = std::clamp(static_cast<int>(std::floor(area.left / kExactGridCell)), 0, exactGridW_ - 1);
+                const int c1 = std::clamp(static_cast<int>(std::floor(area.right / kExactGridCell)), 0, exactGridW_ - 1);
+                const int r0 = std::clamp(static_cast<int>(std::floor(area.top / kExactGridCell)), 0, exactGridH_ - 1);
+                const int r1 = std::clamp(static_cast<int>(std::floor(area.bottom / kExactGridCell)), 0, exactGridH_ - 1);
+                if (c0 == c1 && r0 == r1) {
+                    const size_t cell = static_cast<size_t>(r0 * exactGridW_ + c0);
+                    const uint32_t begin = exactGridOffsets_[cell];
+                    const uint32_t end = exactGridOffsets_[cell + 1];
+                    for (uint32_t k = begin; k < end; ++k) {
+                        const auto& rect = exactRects_[exactGridIndices_[k]];
+                        if (area.Overlaps({rect.x, rect.y, rect.x + rect.w, rect.y + rect.h}))
+                            visit(rect.x, rect.y, rect.w, rect.h, rect.cornerMask);
+                    }
+                } else {
+                    for (int row = r0; row <= r1; ++row) {
+                        for (int col = c0; col <= c1; ++col) {
+                            const size_t cell = static_cast<size_t>(row * exactGridW_ + col);
+                            const uint32_t begin = exactGridOffsets_[cell];
+                            const uint32_t end = exactGridOffsets_[cell + 1];
+                            for (uint32_t k = begin; k < end; ++k) {
+                                const auto& rect = exactRects_[exactGridIndices_[k]];
+                                // 唯一左上角格去重：保证跨多格的矩形仅被访问一次（零堆分配且 const 安全）
+                                if (col != std::max(c0, rect.minCol) || row != std::max(r0, rect.minRow)) continue;
+                                if (area.Overlaps({rect.x, rect.y, rect.x + rect.w, rect.y + rect.h}))
+                                    visit(rect.x, rect.y, rect.w, rect.h, rect.cornerMask);
+                            }
+                        }
+                    }
+                }
+                return;
+            }
             for (const auto& rect : exactRects_) {
                 if (area.Overlaps({rect.x, rect.y, rect.x + rect.w, rect.y + rect.h}))
                     visit(rect.x, rect.y, rect.w, rect.h, rect.cornerMask);
@@ -152,8 +184,17 @@ private:
 
     // center 模式：移动碰撞直接用原始矩形（像素级），不再经过 8px 网格。
     // 这样既不会"空气墙"（网格外扩），也不会"人物嵌进墙"（网格内缩）。
-    struct CollisionRect { float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f; unsigned cornerMask = 0; };
+    static constexpr float kExactGridCell = 64.0f;
+    struct CollisionRect {
+        float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+        unsigned cornerMask = 0;
+        int minCol = 0, minRow = 0;
+    };
     std::vector<CollisionRect> exactRects_;
+    int exactGridW_ = 0;
+    int exactGridH_ = 0;
+    std::vector<uint32_t> exactGridOffsets_;
+    std::vector<uint32_t> exactGridIndices_;
     bool exactMovement_ = false;
     std::vector<int>      damageGrid_;
 

@@ -895,13 +895,14 @@ void TestAuthoritativeInventoryActions() {
     server.Shutdown();
 }
 
-void TestNetworkHalftimeAndDraw() {
+void TestNetworkHalftimeAndResult(bool shortMatch) {
     ServerSession server;
     ServerConfig config;
     config.mapArg = "dust_2";
     config.botFill = false;
     config.useLlmCoach = false;
-    if (!server.Init(config)) { Check(false, "MR12 server initializes"); return; }
+    if (shortMatch) config.scoreToWin = TeamManager::kShortScoreToWin;
+    if (!server.Init(config)) { Check(false, "Round server initializes"); return; }
     std::unique_ptr<PixelNet::LoopbackTransport> listenA, connectA, listenB, connectB;
     PixelNet::LoopbackTransport::CreatePair(listenA, connectA, 300);
     PixelNet::LoopbackTransport::CreatePair(listenB, connectB, 301);
@@ -927,6 +928,7 @@ void TestNetworkHalftimeAndDraw() {
     rules.freezeTime = 0.02f;
     rules.buyTime = 0.02f;
     rules.endTime = 0.02f;
+    rules.halftimeDuration = 0.02f;
     sim.SetRoundConfig(rules);
     a->kills = 7;
 
@@ -936,35 +938,123 @@ void TestNetworkHalftimeAndDraw() {
     if (!viewA.LoadMapHeadless(map, true) || !viewB.LoadMapHeadless(map, true)) {
         Check(false, "MR12 mirrors load"); return;
     }
-    for (int round = 1; round <= 24; ++round) {
+    const int half = shortMatch ? 4 : 12;
+    const int lead = shortMatch ? 3 : 8;
+    const int total = shortMatch ? 9 : 24;
+    std::unique_ptr<PixelNet::LoopbackTransport> reServer[2], reClient[2];
+    Check(clientA.ScoreToWin() == config.scoreToWin && clientB.ScoreToWin() == config.scoreToWin,
+          "Welcome reports the configured victory target");
+    for (int round = 1; round <= total; ++round) {
         for (int tick = 0; tick < 100 &&
              (sim.GetRoundNumber() < round || sim.IsFrozen()); ++tick) pump(1);
         if (sim.GetRoundNumber() != round || sim.IsRoundDecided()) {
             Check(false, "MR12 live round advances in order");
             return;
         }
-        if (round == 13) {
+        if (round == half + 1) {
             clientA.ApplyToGame(viewA, nullptr, now, 0.0f);
             clientB.ApplyToGame(viewB, nullptr, now, 0.0f);
             const int leadingScore = viewA.GetPlayer().team == Team::CT ? viewA.GetScoreCT() : viewA.GetScoreT();
             Check(viewA.GetPlayer().team == TeamManager::Opponent(initialSide) &&
-                  viewB.GetPlayer().team == initialSide && leadingScore == 8 && a->kills == 7,
-                  "Both clients see the round-13 side swap and the leading roster keeps its eight points");
+                  viewB.GetPlayer().team == initialSide && leadingScore == lead && a->kills == 7 &&
+                  a->money == (shortMatch ? 1000 : 800) && b->money == a->money,
+                  "Both clients see the side swap, scores follow the roster and budgets reset");
         }
-        const bool aWins = round <= 8 || (round >= 13 && round <= 16);
+        if (shortMatch && round == 9) {
+            Check(!sim.IsMatchOver() && sim.GetScoreCT() == 4 && sim.GetScoreT() == 4 &&
+                  a->money == 5000 && b->money == 5000 && b->weapons[0] == WeaponId::None,
+                  "Short match at 4-4 starts one equally funded decider");
+        }
+        const bool aWins = round <= lead || (round > half && round <= 2 * half - lead) ||
+                           (shortMatch && round == 9);
+        if (shortMatch && round == 8) b->SetSlotWeapon(0, WeaponId::AK47);
         (aWins ? b : a)->alive = false;
         pump(1);
+        if (shortMatch && (round == 4 || round == 8)) {
+            const auto id = clientB.AssignedActorId();
+            const auto ticket = clientB.ReconnectTicket();
+            b->money = 13250;
+            clientB.Disconnect();
+            pump(2);
+            const int i = (round == 4 ? 0 : 1);
+            PixelNet::LoopbackTransport::CreatePair(reServer[i], reClient[i], 310+i);
+            reServer[i]->StartServer(0, 1);
+            server.AttachTransport(reServer[i].get());
+            clientB.Connect(reClient[i].get(), "127.0.0.1", 0, "dust_2", map,
+                            "Bravo2", Team::T, true, ticket);
+            pump(2);
+            Check(clientB.IsConnected() && clientB.AssignedActorId() == id && b->alive &&
+                  b->team == initialSide && b->money == (i == 0 ? 1000 : 5000),
+                  i == 0 ? "Reconnect across sides uses second-half budget" :
+                           "Reconnect across 4-4 uses decider budget");
+        }
+        if (shortMatch && round == 1)
+            Check(a->money == 5000 && b->money == 3900, "Short server pays each team once");
     }
     pump(12);
     clientA.ApplyToGame(viewA, nullptr, now, 0.0f);
     clientB.ApplyToGame(viewB, nullptr, now, 0.0f);
-    Check(sim.IsMatchOver() && viewA.IsMatchOver() && viewB.IsMatchOver() &&
+    if (shortMatch) {
+        Check(sim.IsMatchOver() && viewA.IsMatchOver() && viewB.IsMatchOver() &&
+              viewA.GetMatchWinner() == a->team && viewB.GetMatchWinner() == a->team &&
+              viewA.GetRoundNumber() == 9 && viewB.GetScoreToWin() == 5,
+              "Short match ends 5-4 on the server and both clients");
+    } else Check(sim.IsMatchOver() && viewA.IsMatchOver() && viewB.IsMatchOver() &&
           viewA.GetMatchWinner() == Team::None && viewB.GetMatchWinner() == Team::None &&
           viewA.GetScoreCT() == 12 && viewB.GetScoreT() == 12 && viewA.GetRoundNumber() == 24,
           "Two clients and the server agree on the 12-12 round-24 draw");
+    if (shortMatch) {
+        sim.ReplaceNetworkDynamicObjects({{}}, {{}}, {{}}, {{}}, {{}});
+        clientB.SendReturnToLobby();
+        pump(5);
+        Check(clientA.InLobby() && clientB.InLobby() && server.InLobby() && !sim.IsMatchOver() &&
+              sim.GetGrenades().empty() && sim.GetDrops().empty() && sim.GetSmokes().empty() &&
+              sim.GetFires().empty() && sim.GetDecoys().empty(), "Return keeps both peers and clears old objects");
+        clientB.SendReadyToggle(true);
+        pump(3);
+        clientA.SendLobbyConfig("Rematch", "mirage", false, 0, 1, false, 0, 0, 13);
+        pump(5);
+        clientA.SendStartMatch();
+        pump(3);
+        Check(server.InLobby() && clientB.MapId() == "mirage" && clientA.ScoreToWin() == 13 &&
+              clientB.ScoreToWin() == 13, "New map and format replicate and invalidate old ready states");
+        clientB.SendReadyToggle(true);
+        pump(3);
+        clientA.SendStartMatch();
+        pump(6);
+        const auto nextMap = PathUtils::ResolveAppPath("assets/cs2d/maps/mirage.tmj");
+        viewA.SetMatchMode(MatchMode::BombDefusal, clientA.ScoreToWin());
+        viewB.SetMatchMode(MatchMode::BombDefusal, clientB.ScoreToWin());
+        viewA.LoadMapHeadless(nextMap, true);
+        viewB.LoadMapHeadless(nextMap, true);
+        clientA.ApplyToGame(viewA, nullptr, now, 0);
+        clientB.ApplyToGame(viewB, nullptr, now, 0);
+        Check(!clientA.InLobby() && !clientB.InLobby() && sim.GetRoundNumber() == 1 &&
+              !viewA.IsMatchOver() && !viewB.IsMatchOver() && viewA.GetScoreT() == 0 &&
+              viewB.GetScoreCT() == 0 && viewA.GetPlayerMoney() == 800 && viewB.GetPlayerMoney() == 800 &&
+              viewA.GetPlayer().kills == 0 && viewB.GetPlayer().grenadeCount == 0,
+              "Rematch starts both clients with fresh scores, equipment and standard budgets");
+        sim.SetRoundConfig(rules);
+        for (int i = 0; i < 13 && !sim.IsMatchOver(); ++i) {
+            for (int j = 0; j < 40 && (sim.IsFrozen() || sim.IsRoundDecided()); ++j) pump(1);
+            sim.FindActor(clientB.AssignedActorId())->alive = false;
+            pump(1);
+        }
+        pump(10);
+        clientA.ApplyToGame(viewA, nullptr, now, 0);
+        clientB.ApplyToGame(viewB, nullptr, now, 0);
+        Check(viewA.IsMatchOver() && viewB.IsMatchOver() && sim.IsMatchOver() &&
+              sim.GetRoundNumber() == 13, "Both clients finish the second match without reconnecting");
+    }
     clientA.Disconnect();
     clientB.Disconnect();
     server.Shutdown();
+    if (shortMatch) {
+        config.startInLobby = true;
+        Check(server.Init(config) && server.InLobby() && server.HumanCount() == 0 &&
+              server.ReservedReconnectCount() == 0, "Closing and recreating the room forgets all seats");
+        server.Shutdown();
+    }
 }
 
 void TestPix51DelayedPredictionAndReconciliation() {
@@ -2042,10 +2132,22 @@ void TestPix56ChatPingReconnectAndDropIn() {
     srvActors[static_cast<size_t>(ct2OrigId)].kills = 3;
     srvActors[static_cast<size_t>(ct2OrigId)].deaths = 1;
 
+    const auto ticket = ct2.ReconnectTicket();
     ct2.Disconnect();
     PumpServerAndClients(server, {&ct1, &t1}, nowSec, 15);
     Check(server.ReservedReconnectCount() == 1,
           "PIX-56 server reserves disconnected player slot for 2 minutes");
+
+    std::unique_ptr<PixelNet::LoopbackTransport> sSame, cSame;
+    PixelNet::LoopbackTransport::CreatePair(sSame, cSame, 77);
+    sSame->StartServer(0, 1);
+    server.AttachTransport(sSame.get());
+    PixelNet::ClientSession same;
+    same.Connect(cSame.get(), "127.0.0.1", 0, "dust_2", mapPath, "CT_Bravo", Team::CT);
+    PumpServerAndClients(server, {&ct1, &same, &t1}, nowSec, 5);
+    Check(same.IsConnected() && same.AssignedActorId() != ct2OrigId &&
+          same.ReconnectTicket() != ticket && server.ReservedReconnectCount() == 1,
+          "An identical display name does not claim another player's reserved slot");
 
     std::unique_ptr<PixelNet::LoopbackTransport> sCt2Re, cCt2Re;
     PixelNet::LoopbackTransport::CreatePair(sCt2Re, cCt2Re, 64);
@@ -2053,12 +2155,13 @@ void TestPix56ChatPingReconnectAndDropIn() {
     server.AttachTransport(sCt2Re.get());
 
     PixelNet::ClientSession ct2Re;
-    Check(ct2Re.Connect(cCt2Re.get(), "127.0.0.1", 0, "dust_2", mapPath, "CT_Bravo", Team::CT, true),
+    Check(ct2Re.Connect(cCt2Re.get(), "127.0.0.1", 0, "dust_2", mapPath, "Renamed", Team::T, true, ticket),
           "PIX-56 CT2 reconnects within 2-minute window");
     PumpServerAndClients(server, {&ct1, &ct2Re, &t1}, nowSec, 20);
     const auto& restoredActor = server.Simulation().GetActors()[static_cast<size_t>(ct2OrigId)];
     Check(ct2Re.IsConnected() && ct2Re.AssignedActorId() == ct2OrigId &&
-              restoredActor.money == 4750 && restoredActor.kills == 3 && restoredActor.deaths == 1 &&
+              restoredActor.team == Team::CT && restoredActor.name == "Renamed" &&
+              ticket.size() == 32 && ticket != ct2Re.ReconnectTicket() && restoredActor.money == 4750 && restoredActor.kills == 3 && restoredActor.deaths == 1 &&
               server.ReservedReconnectCount() == 0,
           "PIX-56 reconnect restores original ActorId, economy and K/D stats");
 
@@ -2112,7 +2215,8 @@ int main() {
     TestHandshakeRejections();
     TestListenServerHybridAndDualClients();
     TestAuthoritativeInventoryActions();
-    TestNetworkHalftimeAndDraw();
+    TestNetworkHalftimeAndResult(false);
+    TestNetworkHalftimeAndResult(true);
     TestPix51DelayedPredictionAndReconciliation();
     TestPix52FogCullingAndTeamIsolation();
     TestPix53LagCompensationAndFairness();

@@ -1,5 +1,6 @@
 #pragma once
 #include "CS2DWorld.hpp"
+#include "../Core/MatchReport.hpp"
 #include "Visibility/VisibilityQuery.hpp"
 #include "Weapons/Ballistics.hpp"
 #include "Teams/TeamManager.hpp"
@@ -111,6 +112,7 @@ public:
         float lagCompTargetTick = 0.0f;
         float defuseProgress = 0.0f;
         float plantProgress = 0.0f;
+        float respawnTimer = 0.0f;
         bool holdingC4 = false;
         float flashTimer = 0.0f;
         float fireExposure = 0.0f;
@@ -397,6 +399,8 @@ public:
         float     reloadTimer = 0.0f;
         bool      stealth   = false;
 
+        MatchReport report, settledReport;
+        RoundTracking tracking;
         int       money  = 800;
         int       kills  = 0;
         int       teamKills = 0;
@@ -492,6 +496,7 @@ public:
         float defuseCooldown = 0.0f;
 
         bool  defusing       = false;
+        bool  wantPlant      = false;
         float heardLogCooldown = 0.0f;
         float reactionLogCooldown = 0.0f;
 
@@ -618,9 +623,38 @@ public:
         WeaponId imitate = WeaponId::None;
         bool     landingWarned = false;
         int      wallBounces = 0;
+        bool practiceReplay = false;
+        Vec2 launch{};
         float    spin = 0.0f;
         float    bounceHearCooldown = 0.0f;
     };
+
+    struct Training {
+        struct Spot { Vec2 position{}, aim{}; bool valid = false; };
+        struct Target { Vec2 pos{}, base{}; int hits = 0; };
+        struct Mark { int target; float offset; };
+        struct Group {
+            WeaponId gun = WeaponId::None;
+            int shots = 0, hits = 0, damage = 0;
+            float worst = 0;
+            bool armored = false, moving = false;
+            std::vector<Mark> marks;
+        };
+        Spot saved, beforeRange;
+        Grenade lastThrow;
+        bool hasThrow = false, range = false, armor = true, moving = false, marks = true;
+        bool hasLanding = false, qualified = false, bounced = false;
+        WeaponId landingType = WeaponId::None;
+        Vec2 landing{}, forward{1,0};
+        std::array<Target,3> targets{};
+        Group group, previous;
+        std::vector<Vec2> path;
+        std::string hint;
+        float hintLeft = 0, elapsed = 0;
+    };
+    const Training& PracticeData() const { return training_; }
+    enum class Drill { Save, Restore, Repeat, Clear, Range, Armor, Move, Marks };
+    bool PracticeCommand(Drill cmd);
 
     struct Decoy {
         float x = 0, y = 0, life = 15, nextShot = 0;
@@ -743,7 +777,7 @@ public:
     using LagSampleFn = std::function<bool(float targetTick, std::vector<LagActorPose>& outPoses)>;
 
     CS2DSimulation();
-    ~CS2DSimulation() = default;
+    ~CS2DSimulation();
 
     bool LoadMapHeadless(const std::string& resolvedTMJPath, bool resetMatch = true,
                          float visionRadius = Tuning::VisionRadius);
@@ -853,7 +887,12 @@ public:
     const std::vector<KillFeedEntry>& GetKillFeed() const { return killFeed_; }
 
     // ---- 网络镜像同步辅助（仅联机客户端与服务端封装使用，单机不调用）----
-    void SetScoreToWin(int n) { teams_.SetScoreToWin(n); }
+    void SetScoreToWin(int n) {
+        teams_.SetScoreToWin(n, mode_ == MatchMode::BombDefusal && n == TeamManager::kShortScoreToWin);
+    }
+    bool IsShortMatch() const { return teams_.IsShortMatch(); }
+    int GetHalfRounds() const { return teams_.HalfRounds(); }
+    int GetStartMoney() const { return economy_.StartMoney(); }
     void SetActorTeam(ActorId id, Team team);
     void ApplyNetworkMatchState(int scoreT, int scoreCT, RoundPhase phase, int roundNumber,
                                 Team lastWinner, float phaseRemaining, float elapsed,
@@ -934,6 +973,7 @@ public:
     int PredictedBombHealth(const Player& actor) const;
     void PushBombBlastFx(float x, float y) { blasts_.push_back({x,y,1.15f,1.15f,true}); }
     bool  IsBombPlanted()    const { return bombPlanted_; }
+    bool  IsBombWaveActive() const { return bombWaveAge_ >= 0.0f; }
     float GetBombTimer()     const { return bombTimer_; }
     float GetBombX()         const { return bombX_; }
     float GetBombY()         const { return bombY_; }
@@ -982,7 +1022,10 @@ public:
         humanizerRng_.seed(seed ^ 0x9E3779B9u);
         coachStyleSeed_ = seed;
     }
-    void       SetMatchMode(MatchMode m) { mode_ = m; }
+    void SetMatchMode(MatchMode m, int scoreToWin = TeamManager::kScoreToWin) {
+        mode_ = m;
+        SetScoreToWin(m == MatchMode::Practice ? 1 : scoreToWin);
+    }
     BotDebugOverrides& MutableBotDebug() { return botDebug_; }
     const BotDebugOverrides& BotDebug() const { return botDebug_; }
     void       SetBotAimMode(BotAimMode mode) { botDebug_.aimMode = mode; }
@@ -1121,11 +1164,15 @@ public:
     bool IsBuyPhaseFor(ActorId actorId) const {
         const Player* p = FindActor(actorId);
         if (!p || !p->alive) return false;
-        if (round_.IsHalftime()) return false;
-        if (mode_ == MatchMode::Practice) return !teams_.MatchOver();
-        if (mode_ == MatchMode::DeathMatch) return IsActorInBuyZone(actorId);
-        if (teams_.MatchOver()) return false;
-        return round_.Elapsed() <= Tuning::BuyWindowSeconds;
+        return IsBuyWindowOpen() && (!IsDeathMatch() || IsActorInBuyZone(actorId));
+    }
+    float DepartureRemaining() const {
+        if (round_.Phase() == RoundPhase::Freeze) return round_.PhaseRemaining() + round_.Config().buyTime;
+        return round_.Phase() == RoundPhase::Buy ? round_.PhaseRemaining() : 0.f;
+    }
+    float BuyRemaining() const {
+        if (!IsBuyWindowOpen()) return 0.f;
+        return IsDeathMatch() || IsPractice() ? -1.f : Tuning::BuyWindowSeconds - round_.Elapsed();
     }
     bool  IsBuyPhase() const { return IsBuyPhaseFor(localActorId_); }
     float GetRoundElapsed() const { return round_.Elapsed(); }
@@ -1220,6 +1267,12 @@ protected:
 
     void EmitSimEvent(SimEvent ev) { simEvents_.Push(std::move(ev)); }
 
+    Training training_;
+    void StepGrenade(Grenade& g, float dt, bool preview);
+    void UpdatePractice(float dt);
+    bool HitPracticeTarget(Bullet& bullet, float x, float y, float wall);
+    void ArchiveGroup();
+    bool OpenRange();
     SimEventQueue simEvents_;
 
     std::unique_ptr<CS2DWorld> world_;
@@ -1419,6 +1472,7 @@ protected:
     std::uint64_t c4EquipmentId_ = 0;
     ActorId bombCarrier_ = kInvalidActorId;
     bool  bombDropped_ = false;
+    bool  roundBombWasPlanted_ = false;
     float bombDropDelay_ = 0.0f;
     float bombDropX_ = 0.0f, bombDropY_ = 0.0f;
 
@@ -1559,7 +1613,8 @@ protected:
     void ExplodeGrenade(const Grenade& g);
     bool SegmentBlockedBySmoke(float x1, float y1, float x2, float y2,
                                float blockDensity = 1.0f) const;
-    void RecordSmokeBulletHoles(float x1, float y1, float x2, float y2, WeaponId weapon);
+    bool RecordSmokeBulletHoles(float x1, float y1, float x2, float y2, WeaponId weapon,
+                                float previousTravel = 0.f);
     void RecordObservedEnemyWeapon(Team observerTeam, ActorId enemyId, WeaponId w);
     void InitBotPersonality(size_t i);
     void RespawnBOT(Player& bot);
@@ -1574,13 +1629,13 @@ protected:
     void StartReload(Player& p);
     void UpdateReload(Player& p, float dt);
 
-    bool IsEnemyNearby(float x, float y, float safeRadius, Team myTeam) const;
+    bool IsEnemyNearby(float x, float y, float safeRadius, Team myTeam, ActorId excludeId = kInvalidActorId) const;
 
     void UpdateRoundFlow(float dt);
     void BeginNewRound();
     void PrepareRound();
     bool IsPistolRound() const {
-        return round_.RoundNumber() == 1 || round_.RoundNumber() == TeamManager::kHalfRounds + 1;
+        return round_.RoundNumber() == 1 || round_.RoundNumber() == teams_.HalfRounds() + 1;
     }
     void RespawnAllForRound(bool carryWeapons = true);
     void BotBuyLoadout(Player& bot);
@@ -1591,7 +1646,9 @@ protected:
     bool  botBuyDoneCT_  = false;
     float botBuyTimer_   = 0.0f;
     void CheckWinConditions();
-    void ApplyRoundResult(Team winner);
+    void ApplyRoundResult(Team winner, Verdict reason = Verdict::Elimination);
+    void Credit(Player& actor, int amount, int Earnings::*category);
+    void RecordDamage(Player& victim, ActorId attacker, int before);
     bool ApplyDamage(Player& victim, int amount, float armorPen = 1.0f, bool requiresHelmet = false);
     void GrantRoundMoney(Team winner);
 

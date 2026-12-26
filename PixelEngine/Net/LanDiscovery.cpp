@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 
 namespace PixelNet {
 
@@ -30,15 +31,21 @@ constexpr std::uint32_t kLanMagic = 0x50584C4Eu; // "PXLN"
 constexpr std::uint8_t  kKindProbe  = 1;
 constexpr std::uint8_t  kKindBeacon = 2;
 
+#ifdef _WIN32
+using NativeSocket = SOCKET;
+inline NativeSocket ToNativeSocket(std::intptr_t s) { return static_cast<SOCKET>(s); }
+#else
+using NativeSocket = int;
+inline NativeSocket ToNativeSocket(std::intptr_t s) { return static_cast<int>(s); }
+#endif
+
 void EnsureSocketRuntime() {
 #ifdef _WIN32
-    static bool wsaReady = false;
-    if (!wsaReady) {
+    static std::once_flag wsaOnce;
+    std::call_once(wsaOnce, []() {
         WSADATA wsa{};
-        if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
-            wsaReady = true;
-        }
-    }
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+    });
 #endif
 }
 
@@ -139,19 +146,19 @@ bool LanBeaconAdvertiser::Start(std::uint16_t discoveryPort) {
     if (s < 0) return false;
 
     int yes = 1;
-    setsockopt(static_cast<int>(s), SOL_SOCKET, SO_REUSEADDR,
+    setsockopt(ToNativeSocket(s), SOL_SOCKET, SO_REUSEADDR,
                reinterpret_cast<const char*>(&yes), sizeof(yes));
-    setsockopt(static_cast<int>(s), SOL_SOCKET, SO_BROADCAST,
+    setsockopt(ToNativeSocket(s), SOL_SOCKET, SO_BROADCAST,
                reinterpret_cast<const char*>(&yes), sizeof(yes));
 
     sockaddr_in bindAddr{};
     bindAddr.sin_family = AF_INET;
     bindAddr.sin_addr.s_addr = htonl(INADDR_ANY);
     bindAddr.sin_port = htons(discoveryPort);
-    if (bind(static_cast<int>(s), reinterpret_cast<const sockaddr*>(&bindAddr), sizeof(bindAddr)) != 0) {
+    if (bind(ToNativeSocket(s), reinterpret_cast<const sockaddr*>(&bindAddr), sizeof(bindAddr)) != 0) {
         // 端口被本机另一实例占用时，退回临时端口仅做主动广播
         bindAddr.sin_port = 0;
-        if (bind(static_cast<int>(s), reinterpret_cast<const sockaddr*>(&bindAddr), sizeof(bindAddr)) != 0) {
+        if (bind(ToNativeSocket(s), reinterpret_cast<const sockaddr*>(&bindAddr), sizeof(bindAddr)) != 0) {
             std::intptr_t tmp = s;
             CloseSocketHandle(tmp);
             return false;
@@ -193,7 +200,7 @@ void LanBeaconAdvertiser::PollAndBroadcast(double nowSec, const LanRoomInfo& roo
             const std::uint32_t echoTs = r.ReadU32();
             if (r.Ok()) {
                 const auto reply = EncodeBeacon(room, echoTs);
-                sendto(static_cast<int>(sock_), reinterpret_cast<const char*>(reply.data()),
+                sendto(ToNativeSocket(sock_), reinterpret_cast<const char*>(reply.data()),
                        static_cast<int>(reply.size()), 0,
                        reinterpret_cast<const sockaddr*>(&from), sizeof(from));
             }
@@ -207,12 +214,12 @@ void LanBeaconAdvertiser::PollAndBroadcast(double nowSec, const LanRoomInfo& roo
         bcast.sin_family = AF_INET;
         bcast.sin_addr.s_addr = htonl(INADDR_BROADCAST);
         bcast.sin_port = htons(discoveryPort_);
-        sendto(static_cast<int>(sock_), reinterpret_cast<const char*>(pkt.data()),
+        sendto(ToNativeSocket(sock_), reinterpret_cast<const char*>(pkt.data()),
                static_cast<int>(pkt.size()), 0,
                reinterpret_cast<const sockaddr*>(&bcast), sizeof(bcast));
         // 同机回环兜底，确保本机双开时也能立即在房间列表中发现房主
         bcast.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        sendto(static_cast<int>(sock_), reinterpret_cast<const char*>(pkt.data()),
+        sendto(ToNativeSocket(sock_), reinterpret_cast<const char*>(pkt.data()),
                static_cast<int>(pkt.size()), 0,
                reinterpret_cast<const sockaddr*>(&bcast), sizeof(bcast));
         lastBroadcastSec_ = nowSec;
@@ -231,16 +238,16 @@ bool LanRoomBrowser::Start(std::uint16_t discoveryPort) {
     if (s < 0) return false;
 
     int yes = 1;
-    setsockopt(static_cast<int>(s), SOL_SOCKET, SO_REUSEADDR,
+    setsockopt(ToNativeSocket(s), SOL_SOCKET, SO_REUSEADDR,
                reinterpret_cast<const char*>(&yes), sizeof(yes));
-    setsockopt(static_cast<int>(s), SOL_SOCKET, SO_BROADCAST,
+    setsockopt(ToNativeSocket(s), SOL_SOCKET, SO_BROADCAST,
                reinterpret_cast<const char*>(&yes), sizeof(yes));
 
     sockaddr_in bindAddr{};
     bindAddr.sin_family = AF_INET;
     bindAddr.sin_addr.s_addr = htonl(INADDR_ANY);
     bindAddr.sin_port = 0; // 浏览器使用临时端口避免和同机房主冲突
-    if (bind(static_cast<int>(s), reinterpret_cast<const sockaddr*>(&bindAddr), sizeof(bindAddr)) != 0) {
+    if (bind(ToNativeSocket(s), reinterpret_cast<const sockaddr*>(&bindAddr), sizeof(bindAddr)) != 0) {
         std::intptr_t tmp = s;
         CloseSocketHandle(tmp);
         return false;
@@ -270,12 +277,12 @@ void LanRoomBrowser::SendProbe(double nowSec) {
     dst.sin_port = htons(discoveryPort_);
 
     dst.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-    sendto(static_cast<int>(sock_), reinterpret_cast<const char*>(probe.data()),
+    sendto(ToNativeSocket(sock_), reinterpret_cast<const char*>(probe.data()),
            static_cast<int>(probe.size()), 0,
            reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
 
     dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    sendto(static_cast<int>(sock_), reinterpret_cast<const char*>(probe.data()),
+    sendto(ToNativeSocket(sock_), reinterpret_cast<const char*>(probe.data()),
            static_cast<int>(probe.size()), 0,
            reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
 
@@ -320,7 +327,7 @@ void LanRoomBrowser::Poll(double nowSec) {
         });
         if (it != rooms_.end()) {
             *it = std::move(info);
-        } else {
+        } else if (rooms_.size() < 64u) {
             rooms_.push_back(std::move(info));
         }
     }

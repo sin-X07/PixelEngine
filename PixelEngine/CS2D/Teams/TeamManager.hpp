@@ -11,6 +11,9 @@ public:
     static constexpr int kHalfRounds = 12;
     static constexpr int kMaxRounds = 24;
     static constexpr int kScoreToWin = 13;
+    static constexpr int kShortHalfRounds = 4;
+    static constexpr int kShortScoreToWin = kShortHalfRounds + 1;
+    static constexpr int kDeciderRound = kShortHalfRounds * 2 + 1;
 
     void Reset() {
         scoreT_  = 0;
@@ -45,7 +48,13 @@ public:
     int ScoreT()  const { return scoreT_; }
     int ScoreCT() const { return scoreCT_; }
 
-    void SetScoreToWin(int n) { scoreToWin_ = (n > 0) ? n : 1; }
+    void SetScoreToWin(int n, bool shortMatch = false) {
+        scoreToWin_ = (n > 0) ? n : 1;
+        shortMatch_ = shortMatch;
+    }
+    bool IsShortMatch() const { return shortMatch_; }
+    int HalfRounds() const { return shortMatch_ ? kShortHalfRounds : kHalfRounds; }
+    int MaxRounds() const { return shortMatch_ ? kDeciderRound : kMaxRounds; }
     int  ScoreToWin() const { return scoreToWin_; }
     void SetScores(int t, int ct) {
         scoreT_ = (t >= 0) ? t : 0;
@@ -54,7 +63,7 @@ public:
 
     bool MatchOver() const {
         return scoreT_ >= scoreToWin_ || scoreCT_ >= scoreToWin_ ||
-               completedRounds_ >= kMaxRounds || networkFinished_;
+               completedRounds_ >= MaxRounds() || networkFinished_;
     }
 
     Team MatchWinner() const {
@@ -75,4 +84,5 @@ private:
     int scoreToWin_ = kScoreToWin;
     int completedRounds_ = 0;
     bool networkFinished_ = false;
+    bool shortMatch_ = false;
 };

@@ -63,10 +63,12 @@ void CS2DGame::PrepareCamera(int viewW, int viewH, float interpolation) {
         renderer_->UpdateCamera(x,y,viewW,viewH,edgeFactor);
     } else {
         const float lensRadius = Presentation::kScopeCircleRadiusFrac * std::min(viewW,viewH) * scope.transition;
+        // A short kick along the firing axis leaves lateral counter-steering readable.
+        const float kick = view_.GetShotFeedback(local).kick * (.66f + .45f * view_.recoilShake_) *
+                           (reducedShake ? .15f : 1.f) * (1.f - .6f * scope.transition);
         renderer_->UpdatePlayerCamera(playerView.x,playerView.y,local.size,
             GetRenderAimX(),GetRenderAimY(),viewW,viewH,edgeFactor,std::max(8.0f,lensRadius),
-            {view_.recoilShake_ * std::cos(view_.recoilShakeAge_ * 2.0f * Tuning::Pi * 18.0f),
-             view_.recoilShake_ * std::sin(view_.recoilShakeAge_ * 2.0f * Tuning::Pi * 13.0f)});
+            {-view_.shotDirection_.x * kick, -view_.shotDirection_.y * kick});
     }
     visibility_.SetVisionRadius(renderer_->GetVisionRadius());
 
@@ -128,7 +130,7 @@ void CS2DGame::Render(int viewW, int viewH) {
     if (local.flashTimer > 0.0f && !IsDeathFreeze()) {
         const float fade = std::clamp(local.flashTimer / 0.4f, 0.0f, 1.0f);
         const float peak = std::clamp(local.flashPeak > 0.0f ? local.flashPeak : 1.0f, 0.0f, 1.0f);
-        renderer_->DrawFlashOverlay(static_cast<Uint8>(255.0f * fade * peak));
+        renderer_->DrawFlashOverlay(static_cast<Uint8>(255.0f * fade * peak), dimFlash);
     }
 }
 
@@ -144,6 +146,7 @@ SpriteDrawParams CS2DGame::MakeActorDrawParams(const Player& actor) const {
     sp.weaponSlot = ActorPoseSlot(actor);
     sp.weaponId = static_cast<int>(sp.weaponSlot == 4 ? WeaponId::C4 : actor.CurrentWeapon().id);
     sp.meleeSwing = actor.shootAnimTimer / .12f;
+    if (sp.weaponSlot != 4) sp.shot = view_.GetShotFeedback(actor);
     sp.animState = static_cast<int>(actor.alive ? actor.animState : AnimState::Dead);
     sp.animTimer = view.animTimer;
     sp.hostile = IsHostile(LocalActor(), actor);
@@ -175,7 +178,8 @@ void CS2DGame::DrawWorldPass(bool lens) {
     const VisibilityQuery::Observer singleObserver{observerX, observerY, observerAngle};
     const auto* observers = freeObserverCount ? freeObservers : &singleObserver;
     const std::size_t observerCount = freeObserverCount ? freeObserverCount : 1;
-    std::vector<SmokeField::Volume> smokeVolumes;
+    static thread_local std::vector<SmokeField::Volume> smokeVolumes;
+    smokeVolumes.clear();
     smokeVolumes.reserve(smokes_.size());
     for (const auto& smoke : smokes_) {
         const auto volume = smoke.Optics(&smokeBlasts_, &smokeBulletHoles_);

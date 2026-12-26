@@ -2287,9 +2287,10 @@ struct CS2DGameTestAccess {
         SDL_DestroyWindow(window);
     }
 
-    static void TestPix35Match() {
+    static void TestPix35Match(bool shortMatch) {
         CS2DGame game;
-        game.SetMatchMode(MatchMode::BombDefusal);
+        const int target = shortMatch ? 5 : 13;
+        game.SetMatchMode(MatchMode::BombDefusal, target);
         game.SetCoachLlmEnabled(false);
         game.SetRngSeed(35);
         if (!game.LoadMap(MapPath(), nullptr, true)) {
@@ -2297,19 +2298,21 @@ struct CS2DGameTestAccess {
             return;
         }
         int previousRound = game.GetRoundNumber();
-        for (int frame = 0; frame < 30 * 1800 && !game.IsMatchOver(); ++frame) {
+        for (int frame = 0; frame < 30 * 3600 && !game.IsMatchOver(); ++frame) {
             const auto& player = game.GetPlayer();
             game.Update(1.0f/30, false, player.x + 100, player.y,
                         false, false, false, false, false, false, false, nullptr);
             if (game.GetRoundNumber() != previousRound) {
                 previousRound = game.GetRoundNumber();
-                check(game.GetRoundPhase() == RoundPhase::Freeze && !game.IsRoundDecided(),
-                      "PIX35 full match starts each new round in fresh Freeze");
+                const auto phase = previousRound == target ? RoundPhase::Halftime : RoundPhase::Freeze;
+                check(game.GetRoundPhase() == phase && !game.IsRoundDecided(),
+                      "New round starts in freeze or the scheduled side swap");
             }
         }
         check(game.IsMatchOver() && game.IsRoundDecided() && game.GetRoundPhase() == RoundPhase::Live &&
-                  std::max(game.GetScoreT(),game.GetScoreCT()) == 8,
-              "PIX35 real bomb match reaches eight wins through normal gameplay updates");
+                  (std::max(game.GetScoreT(), game.GetScoreCT()) == target ||
+                   (!shortMatch && game.GetScoreT() == 12 && game.GetScoreCT() == 12)),
+              "Real bomb match reaches the selected victory target or regulation draw");
         const int lastRound = game.GetRoundNumber();
         for (int frame=0; frame<30*10; ++frame) {
             const auto& player = game.GetPlayer();
@@ -4740,6 +4743,136 @@ struct CS2DGameTestAccess {
         check(buy(WeaponId::GrenadeHE) == BuyCode::Ok, "A new round resets the grenade purchase counts");
     }
 
+    static void FinishPayoutRound(CS2DGame& game) {
+        game.round_.Update(game.round_.Config().freezeTime);
+        game.round_.Update(game.round_.Config().buyTime);
+        const Team winner = game.LocalActor().team;
+        game.ApplyRoundResult(winner);
+        game.round_.EndRound(winner);
+    }
+
+    static void TestPracticeAndReports() {
+        {
+            Presentation::RoundPayout payout;
+            MatchReport report;
+            payout.Update(0, 3, 4100, report, 0);
+            report.timeline.push_back({3, Verdict::Defused, true, true});
+            report.last = {3250, 600, 300, 0, 800, Earnings::Half};
+            auto sample = [&](double t) { return payout.Update(0, 3, 7650, report, t); };
+            check(sample(1).remaining == 3550 && sample(1.8).remaining == 3550,
+                  "Payout includes a same-frame defuse but excludes already credited kills");
+            check(sample(2.28).remaining == 1775 && sample(2.9).remaining == 0 &&
+                  sample(3.3).spread == 0 && sample(3.3).glow == 0,
+                  "Halftime payout merges once into the credited balance before the reset");
+            check(!payout.Update(0, 4, 800, report, 4).active, "New round clears the payout");
+            payout.Update(0, 4, 15970, report, 5);
+            report.timeline.push_back({4, Verdict::Timeout, false, false});
+            report.last = {30, 0, 0, 1370, 16000, Earnings::Finished};
+            check(payout.Update(0, 4, 16000, report, 6).remaining == 30 &&
+                  payout.Update(0, 4, 16000, report, 7.1).spread == 0,
+                  "Capped loss uses the actual credit and finishes before match results");
+            report.last.result = 0;
+            check(payout.Update(1, 4, 16000, report, 8).remaining == 0 &&
+                  payout.Update(1, 4, 16000, report, 8.5).spread == 0,
+                  "Full wallet has no phantom credit or slide");
+        }
+        using Drill=CS2DSimulation::Drill;
+        KeyBindings keys;
+        keys.keys[0]=SDL_SCANCODE_F4;
+        check(keys.PracticeKeys()[0]==InputBinding(SDL_SCANCODE_F5),"Practice respects custom controls");
+        for (auto map: {"ancient_ruins","mirage","dust_2"}) {
+            CS2DGame game;
+            game.SetMatchMode(MatchMode::Practice);
+            if (!game.LoadMap(PathUtils::ResolveAppPath(std::string("assets/cs2d/maps/")+map+".tmj"),nullptr,true)) {
+                check(false,"practice map loads"); continue;
+            }
+            auto& p=game.LocalActor();
+            auto& t=game.training_;
+            const float x=p.x, y=p.y;
+            game.SetActorAimTarget(p.id,x+400,y);
+            game.PracticeCommand(Drill::Save);
+            p.x=10; p.aimWorldX=0;
+            check(game.PracticeCommand(Drill::Restore) && p.x==x && p.aimWorldX==x+400,"Saved origin and aim restored");
+            p.grenades[0]=WeaponId::GrenadeSmoke;
+            p.grenadeCount=1; p.grenadeSlot=0; p.SyncActiveGrenade(); p.weaponSlot=3;
+            game.UpdatePractice(1.f/60);
+            const auto endpoint=t.path.back();
+            game.ThrowGrenade(p,0,nullptr,400);
+            for (int i=0;i<90;++i) game.UpdateGrenades(1.f/60,nullptr);
+            check(!game.smokes_.empty() && std::hypot(game.smokes_.front().x-endpoint.x,
+                  game.smokes_.front().y-endpoint.y)<.01f,"Smoke preview matches actual detonation");
+            game.PracticeCommand(Drill::Clear);
+            check(game.smokes_.empty() && game.PracticeCommand(Drill::Repeat),"Clearing effects preserves the last throw");
+            for (int i=0;i<90;++i) game.UpdateGrenades(1.f/60,nullptr);
+            check(!game.smokes_.empty() && std::hypot(game.smokes_.front().x-endpoint.x,
+                  game.smokes_.front().y-endpoint.y)<.01f && !t.qualified,"Replay lands at original position and cannot earn a badge");
+            game.PracticeCommand(Drill::Clear);
+            check(game.PracticeCommand(Drill::Range),map);
+            if (!t.range) continue;
+            auto shoot=[&](int index) {
+                auto at=t.targets[index].pos;
+                game.FireBullet(p.x,p.y,std::atan2(at.y-p.y,at.x-p.x),WeaponDB::Get(WeaponId::M4A4),p.id,p.team);
+                for (int i=0;i<60;++i) game.UpdateBullets(1.f/60,nullptr);
+            };
+            shoot(0); shoot(1); shoot(2);
+            check(t.group.hits==3 && t.group.shots==3 && t.group.marks.size()==3,"All three boards reachable by simulated bullets");
+            game.PracticeCommand(Drill::Armor); shoot(1);
+            check(t.group.damage*3>t.previous.damage && t.previous.hits==3,"Armor and archived comparison");
+            game.PracticeCommand(Drill::Move);
+            game.UpdatePractice(.5f);
+            game.PracticeCommand(Drill::Marks);
+            check(!t.marks && std::hypot(t.targets[0].pos.x-t.targets[0].base.x,t.targets[0].pos.y-t.targets[0].base.y)>1,
+                  "Moving targets and mark toggle");
+            check(game.PracticeCommand(Drill::Range) && !t.range && p.x==x && p.y==y,"Exit returns to map");
+        }
+        CS2DGame game;
+        game.SetMatchMode(MatchMode::BombDefusal,5);
+        if (!game.LoadMap(MapPath(),nullptr,true)) {check(false,"report fixture");return;}
+        auto& p=game.LocalActor();
+        check(!game.PracticeCommand(Drill::Range),"No range in normal matches");
+        p.money=15970;
+        game.Credit(p,300,&Earnings::kills);
+        game.CS2DSimulation::ApplyRoundResult(p.team,Verdict::Defused);
+        check(p.report.last.kills==30 && p.report.last.result==0 && p.report.last.capped>270 &&
+              p.report.last.Total()==30 && p.report.last.next==16000,"Report uses actual credited money");
+        check(p.settledReport.timeline.size()==1 && p.settledReport.timeline[0].reason==Verdict::Defused &&
+              p.settledReport.timeline[0].won,"Settled report carries the correct reason");
+        const auto path=std::filesystem::absolute("practice-best-test-"+std::to_string(SDL_GetPerformanceCounter())+".txt");
+        MatchHistory::PersonalBest best;
+        MatchRecord r; r.modeId="bomb_short"; r.kills=4; r.takeoverKills=12;
+        r.report=p.report; r.report.defuses=1; r.report.damage=250; r.report.clutches=1;
+        r.abandoned=true;
+        check(!best.Update(r),"Abandoned results excluded");
+        r.abandoned=false;
+        best.Update(r); best.lineup=true; best.Save(path.u8string());
+        MatchHistory::PersonalBest loaded; loaded.Load(path.u8string());
+        check(loaded.shortKills==4 && loaded.defuse && loaded.clutch && loaded.lineup && loaded.bestDamage==250,
+              "Best and badges persist separately from takeover");
+        std::filesystem::remove(path);
+        MatchHistory::Append(path.u8string(),r);
+        auto rows=MatchHistory::Load(path.u8string());
+        check(rows.size()==1 && rows[0].report.timeline.size()==1 &&
+              rows[0].report.timeline.front().reason==Verdict::Defused && rows[0].report.damage==250,
+              "History preserves report");
+        std::filesystem::remove(path);
+
+        game.ResetToNewMatch();
+        for (int i=1;i<=9;++i) {
+            if (game.IsHalftime()) game.UpdateRoundFlow(5.f);
+            game.round_.Update(game.round_.Config().freezeTime);
+            game.round_.Update(game.round_.Config().buyTime);
+            const Team winner=i%2?Team::CT:Team::T;
+            game.CS2DSimulation::ApplyRoundResult(winner);
+            game.round_.EndRound(winner);
+            const auto cash=game.LocalActor().report.last;
+            if (i<9) game.UpdateRoundFlow(game.round_.Config().endTime+.05f);
+            if (i==4 || i==8) check(cash.reset==(i==4?Earnings::Half:Earnings::Decider) &&
+                game.LocalActor().money==cash.next,"Short match forecast agrees with reset balance");
+        }
+        check(game.IsMatchOver() && game.LocalActor().report.timeline.size()==9 &&
+            game.LocalActor().report.last.reset==Earnings::Finished,"Decider ends timeline without a next balance");
+    }
+
     static void TestExplosiveSmokeDispersal() {
         CS2DGame game;
         game.SetMatchMode(MatchMode::BombDefusal);
@@ -4790,6 +4923,10 @@ struct CS2DGameTestAccess {
         grenade.x = 450;
         grenade.y = 400;
         p.aimAngle = 0;
+        game.CS2DSimulation::ExplodeGrenade(grenade);
+        check(p.flashTimer == 0 && p.flashPeak == 0, "Refilled dense smoke blocks a flash inside the cloud");
+        // Keep the same angle and distance, outside both clouds, to isolate facing.
+        p.y = grenade.y = 200;
         game.CS2DSimulation::ExplodeGrenade(grenade);
         const float frontTimer = p.flashTimer;
         const float frontPeak = p.flashPeak;
@@ -7402,6 +7539,18 @@ struct EngineTestAccess {
                 for (int i = 0; i < 12; ++i) engine.Render();
                 saveScene("hud-grenade-icons.png");
 
+                SimEvent radio{};
+                radio.type = SimEventType::GrenadeEvent;
+                radio.grenadeKind = GrenadeEventKind::Throw;
+                radio.actorId = local.id;
+                for (auto id : {WeaponId::GrenadeFlash, WeaponId::GrenadeSmoke}) {
+                    radio.weapon = id;
+                    engine.cs2dGame->ClientView().ConsumeEvents({radio}, *engine.cs2dGame, nullptr);
+                }
+                engine.Render();
+                engine.Render();
+                saveScene("hud-radio-feed.png");
+
                 // 4) 中场换边 4.8s 极简 CS2 转场动画（1.1s 定格 / 1.9s 交叉 / 2.55s 落锁扫光 / 4.25s 拉近退场）
                 const Team teamBefore = engine.cs2dGame->GetPlayer().team;
                 engine.cs2dGame->TriggerHalftimePreview(7, 5);
@@ -7420,9 +7569,23 @@ struct EngineTestAccess {
                     saveScene(fileName);
                 };
                 advanceHalftimeTo(1.15f, "halftime-1-before.png");
+                const auto backdrop = engine.imGuiUI->HalftimeBackdrop(engine.sceneW_, engine.sceneH_);
+                engine.Render();
+                check(backdrop && engine.imGuiUI->HalftimeBackdrop(engine.sceneW_, engine.sceneH_) == backdrop,
+                      "Halftime keeps the blurred map while the cards move");
+                const float sample = engine.cs2dGame->GetHalftimeElapsed();
+                engine.PrepareGameplayCamera(1.f/144.f, .25f);
+                const float early = engine.halftimeVisualTime_;
+                engine.PrepareGameplayCamera(1.f/144.f, .75f);
+                check(early > sample && engine.halftimeVisualTime_ > early &&
+                      engine.cs2dGame->GetHalftimeElapsed() == sample,
+                      "Two render frames within one tick advance the animation only");
+                engine.halftimeVisualTime_ = -1.f;
                 advanceHalftimeTo(1.90f, "halftime-2-swap.png");
                 advanceHalftimeTo(2.55f, "halftime-3-locked.png");
                 advanceHalftimeTo(4.25f, "halftime-4-zoom.png");
+                check(!engine.imGuiUI->HalftimeBackdrop(engine.sceneW_, engine.sceneH_),
+                      "The final camera move returns to live rendering");
                 for (int i = 0; i < 60 && engine.cs2dGame->IsHalftime(); ++i) {
                     engine.Update(1.0f / 60.0f);
                 }
@@ -7432,6 +7595,81 @@ struct EngineTestAccess {
                       "4.8 秒中场换边结束后无缝切入第 13 回合冻结期");
                 engine.Render();
                 saveScene("halftime-5-round13.png");
+                auto& moneyReport=engine.cs2dGame->GetPlayer().report;
+                moneyReport.timeline={{12,Verdict::Defused,true,true}};
+                moneyReport.last={3250,600,300,100,800,Earnings::Half};
+                engine.OpenBuyMenu();
+                engine.Render();
+                saveScene("cash.png");
+                engine.CloseBuyMenu();
+
+                auto& wallet = engine.cs2dGame->GetPlayer();
+                wallet.money = 4100;
+                engine.Render();
+                CS2DGameTestAccess::FinishPayoutRound(*engine.cs2dGame);
+                engine.Render();
+                check(engine.roundPayout_.reward > 0 && engine.roundPayout_.reward == wallet.money - 4100,
+                      "The live HUD receives only the new round credit");
+                auto payoutScene = [&](double elapsed, const char* name) {
+                    engine.roundPayout_.started = ImGui::GetTime() - elapsed;
+                    engine.Render();
+                    saveScene(name);
+                };
+                payoutScene(.5, "payout-opening.png");
+                payoutScene(1.25, "payout-transfer.png");
+                payoutScene(1.93, "payout-total.png");
+                engine.StartMatchWithMap(MatchMode::Practice,"assets/cs2d/maps/ancient_ruins.tmj",Team::CT);
+                engine.transitionKind_=Engine::TransitionKind::None;
+                engine.lastRenderedState_=PLAYING;
+                auto& practice=*engine.cs2dGame;
+                check(practice.PracticeCommand(CS2DSimulation::Drill::Range),"Open practice range");
+                const auto& actor=practice.GetPlayer();
+                engine.cs2dOverlay.RestorePracticeAim(actor.aimWorldX-actor.x,actor.aimWorldY-actor.y);
+                engine.cs2dWorldMouseX=practice.GetPlayer().aimWorldX;
+                engine.cs2dWorldMouseY=practice.GetPlayer().aimWorldY;
+                for (int i=0;i<40;++i) {
+                    engine.Update(1.f/60);
+                    engine.PrepareGameplayCamera(1.f/60,0);
+                }
+                engine.Render();
+                for (int shot=0;shot<4;++shot) {
+                    const auto pos=practice.PracticeData().targets[1].pos;
+                    for (int i=0;i<20;++i)
+                        practice.Update(1.f/60,i==0,pos.x,pos.y,false,false,false,false,false,false,false,nullptr);
+                    if (shot==1) practice.PracticeCommand(CS2DSimulation::Drill::Armor);
+                }
+                engine.Render();
+                check(practice.PracticeData().group.shots==2 && practice.PracticeData().previous.shots==2,
+                      "Practice fire produces two comparable groups");
+                saveScene("practice-range.png");
+                auto& shooter = practice.GetPlayer();
+                shooter.grenadeCount=1; shooter.grenades[0]=WeaponId::GrenadeSmoke;
+                shooter.grenadeSlot=0; shooter.SyncActiveGrenade(); shooter.weaponSlot=3;
+                practice.PracticeCommand(CS2DSimulation::Drill::Range);
+                engine.cs2dOverlay.RestorePracticeAim(330,120);
+                for (int i=0;i<20;++i) {
+                    engine.Update(1.f/60);
+                    engine.PrepareGameplayCamera(1.f/60,0);
+                }
+                engine.Render();
+                saveScene("practice-throw.png");
+                MatchRecord demo;
+                demo.mapId="ancient_ruins"; demo.modeId="bomb_short"; demo.time="2026-12-27 01:00";
+                demo.rounds=9; demo.scoreT=4; demo.scoreCT=5; demo.playerTeam=2; demo.winner=2;
+                demo.kills=12; demo.deaths=6; demo.durationSec=451; demo.result="win";
+                demo.report.defuses=1; demo.report.damage=1170; demo.report.headshots=4; demo.report.assists=3;
+                const Verdict reasons[]={Verdict::Detonated,Verdict::Timeout,Verdict::Elimination,Verdict::Defused,
+                                         Verdict::Defused,Verdict::Detonated,Verdict::Timeout,Verdict::Elimination,Verdict::Elimination};
+                for (int i=1;i<=9;++i) demo.report.timeline.push_back({i,reasons[i-1],i%2!=0,i>=5});
+                demo.players.push_back({"本地玩家",2,12,6,4750,true,true});
+                engine.history_={demo};
+                engine.best_.Update(demo);
+                engine.currentState=engine.lastRenderedState_=HISTORY;
+                engine.Render();
+                saveScene("reports.png");
+                engine.gameUI->historyDetailIndex_=0;
+                engine.Render();
+                saveScene("timeline.png");
                 engine.Clean();
             }
         }
@@ -7468,8 +7706,12 @@ static void TestExperienceDisplaySettings() {
     settings.MutableSettings().bindings.keys[static_cast<int>(GameAction::GrenadeFlash)] = SDL_SCANCODE_F;
     settings.MutableSettings().bindings.keys[static_cast<int>(GameAction::GrenadeSmoke)] = SDL_SCANCODE_H;
     settings.Save();
+    settings.MutableSettings().dimFlash = true;
+    settings.MutableSettings().reducedShake = true;
+    settings.Save();
     SaveManager rebound;
     rebound.Load();
+    check(rebound.GetSettings().dimFlash && rebound.GetSettings().reducedShake,"Accessibility preferences persist");
     check(rebound.GetSettings().bindings[GameAction::GrenadeFlash] == InputBinding(SDL_SCANCODE_F) &&
           rebound.GetSettings().bindings[GameAction::GrenadeSmoke] == InputBinding(SDL_SCANCODE_H) &&
           rebound.GetSettings().bindings[GameAction::GrenadeFire] == InputBinding(SDL_SCANCODE_J),
@@ -7520,6 +7762,31 @@ static void TestExperienceCameraMotion() {
             }
             check(valid,"experience joint camera framing stays finite and bounded across FPS aspect direction distance and scope");
         }
+}
+
+static void TestVisualCameraImpulse() {
+    CS2DMapData data; data.mapWidth = data.mapHeight = 200; data.tileWidth = data.tileHeight = 16;
+    CS2DWorld world; world.Build(data);
+    for (int fps : {30, 60, 144}) {
+        CS2DRenderer reference, feedback;
+        reference.SetWorld(&world); feedback.SetWorld(&world);
+        reference.SetFrameDelta(0); feedback.SetFrameDelta(0);
+        reference.UpdatePlayerCamera(1600,1600,14,1700,1650,1280,720,1.12f,8.f);
+        feedback.UpdatePlayerCamera(1600,1600,14,1700,1650,1280,720,1.12f,8.f);
+        reference.SetFrameDelta(1.f/fps); feedback.SetFrameDelta(1.f/fps);
+        bool bounded = true;
+        for (int frame = 0; frame < fps; ++frame) {
+            reference.UpdatePlayerCamera(1600,1600,14,1700,1650,1280,720,1.12f,8.f);
+            feedback.UpdatePlayerCamera(1600,1600,14,1700,1650,1280,720,1.12f,8.f,{1.f,-1.f});
+            bounded &= std::abs(feedback.GetCameraX()-reference.GetCameraX()) <= 1.01f &&
+                       std::abs(feedback.GetCameraY()-reference.GetCameraY()) <= 1.01f;
+        }
+        feedback.UpdatePlayerCamera(1600,1600,14,1700,1650,1280,720,1.12f,8.f);
+        reference.UpdatePlayerCamera(1600,1600,14,1700,1650,1280,720,1.12f,8.f);
+        check(bounded && std::abs(feedback.GetCameraX()-reference.GetCameraX()) < .01f &&
+              std::abs(feedback.GetCameraY()-reference.GetCameraY()) < .01f,
+              "Visual camera impulse does not accumulate or leave a positional offset");
+    }
 }
 
 static void TestExperienceRendering(bool gpu) {
@@ -7642,6 +7909,13 @@ int main(int argc,char** argv) {
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
 #endif
+    if (argc>1 && std::string(argv[1])=="--training") {
+        TestExperienceDisplaySettings();
+        CS2DGameTestAccess::TestPracticeAndReports();
+        CS2DGameTestAccess::TestOfflineCombatChanges();
+        std::printf("Training: %d passed, %d failed\n", g_pass,g_fail);
+        return g_fail ? 1 : 0;
+    }
     if (argc>1 && std::string(argv[1])=="--halftime-acceptance") {
         EngineTestAccess::TestWheelAndLoadoutAcceptance();
         std::printf("\n===== 结果: %d 通过, %d 失败 =====\n", g_pass, g_fail);
@@ -7659,6 +7933,15 @@ int main(int argc,char** argv) {
     if (argc>1 && std::string(argv[1])=="--menu-pair") {
         EngineTestAccess::CaptureSceneryMenu(0, "build-evidence/menu-pair/ancient_ruins/game");
         EngineTestAccess::CaptureSceneryMenu(2, "build-evidence/menu-pair/mirage/game");
+        return g_fail ? 1 : 0;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--smoke-acceptance") {
+        CS2DGameTestAccess::TestPix37SmokeCoverageAndFade();
+        CS2DGameTestAccess::TestPix38SmokeActorAlpha();
+        CS2DGameTestAccess::TestSmokeSightRender();
+        CS2DGameTestAccess::TestExplosiveSmokeDispersal();
+        CS2DGameTestAccess::TestPix36HighSpeedHit();
+        std::printf("Smoke visibility: %d passed, %d failed\n", g_pass, g_fail);
         return g_fail ? 1 : 0;
     }
     if (argc > 1 && std::string(argv[1]) == "--gameplay-polish") {
@@ -7698,6 +7981,7 @@ int main(int argc,char** argv) {
         EngineTestAccess::TestExperienceEntryPoints();
         TestExperienceDisplaySettings();
         TestExperienceCameraMotion();
+        TestVisualCameraImpulse();
         TestExperienceRendering(false);
         TestExperienceRendering(true);
         TestRound2SettingsLayouts();
@@ -7744,10 +8028,28 @@ int main(int argc,char** argv) {
         std::printf("Round3 focused: %d passed, %d failed\n",g_pass,g_fail);
         return g_fail ? 1 : 0;
     }
+    if (argc > 1 && std::string(argv[1]) == "--buy-window") {
+        TestBuyCodes();
+        TestBuyDeadAndWindow();
+        std::printf("Buy window: %d passed, %d failed\n", g_pass, g_fail);
+        return g_fail ? 1 : 0;
+    }
     if (argc > 1 && std::string(argv[1]) == "--audio-balance") {
         SDL_setenv("SDL_AUDIODRIVER","dummy",1);
         AudioManager audio;
         check(audio.Initialize(),"balanced audio mixer initializes");
+        check(audio.HasRoundVoice(true) && audio.HasRoundVoice(false),"Both result voice files loaded");
+        for (const auto cue : {SoundEffect::RADIO_HE, SoundEffect::RADIO_FLASH, SoundEffect::RADIO_SMOKE,
+                               SoundEffect::RADIO_FIRE, SoundEffect::RADIO_DECOY,
+                               SoundEffect::ROUND_WIN, SoundEffect::ROUND_LOSS}) {
+            Mix_HaltChannel(-1);
+            const int channel = audio.PlaySoundTracked(cue);
+            check(channel == kObjectiveVoiceChannel && Mix_Playing(channel) && Mix_GetChunk(channel),
+                  "English radio clip plays on the reserved voice channel");
+            check(audio.PlaySoundTracked(SoundEffect::RADIO_SMOKE) < 0,
+                  "A second grenade cannot interrupt a voice line");
+        }
+        Mix_HaltChannel(-1);
         for (int id=2; id<=static_cast<int>(WeaponId::Negev); ++id) {
             const auto weapon = static_cast<WeaponId>(id);
             Mix_HaltChannel(-1);
@@ -7771,8 +8073,49 @@ int main(int argc,char** argv) {
                 rms=std::max(rms,std::sqrt(energy/(end-start)));
             }
             std::printf("AUDIO %d short_rms=%.4f peak=%.4f\n",id,rms,peak);
-            check(peak <= .851 && rms <= .161 && rms > .045,"weapon loudness calibrated with peak headroom");
+            const bool ak = weapon == WeaponId::AK47;
+            check(peak <= .851 && rms <= (ak ? .261 : .201) && rms >= (ak ? .25 : .12),
+                  "Weapon reaches its intended loudness band with peak headroom");
         }
+        Mix_HaltChannel(-1);
+        audio.SetMasterVolume(100);
+        audio.SetEffectsVolume(100);
+        audio.PlayWeaponFire(WeaponId::AK47);
+        const int local = Mix_Volume(CHANNEL_AUTO_FIRE, -1);
+        audio.PlayTeammateShotAt(WeaponId::AK47, 0, 0, 0, 0);
+        const int friendly = Mix_Volume(kReservedChannels, -1);
+        audio.PlayWeaponFireAt(WeaponId::AK47, 0, 0, 0, 0);
+        check(local == MIX_MAX_VOLUME && Mix_Volume(kReservedChannels + 1, -1) == local &&
+              friendly == static_cast<int>(std::lround(.65 * local)),
+              "Attenuate teammate fire without changing local or enemy gunfire");
+        Mix_HaltChannel(-1);
+        for (auto sound : {SoundEffect::FOOTSTEP, SoundEffect::HIT, SoundEffect::ARMOR_HIT,
+                           SoundEffect::BOMB_DEFUSING, SoundEffect::BOMB_DEFUSING_KIT}) {
+            const int ch = audio.PlaySoundTracked(sound);
+            const auto* clip = ch < 0 ? nullptr : Mix_GetChunk(ch);
+            double peak = 0, rms = 0;
+            if (clip) {
+                const size_t n = clip->alen / 2;
+                for (size_t i = 0; i < n; i += 4410) {
+                    const size_t end = std::min(i + 4410, n);
+                    double energy = 0;
+                    for (size_t j = i; j < end; ++j) {
+                        Sint16 sample;
+                        std::memcpy(&sample, clip->abuf + j * 2, 2);
+                        const double v = sample / 32768.0;
+                        peak = std::max(peak, std::abs(v));
+                        energy += v * v;
+                    }
+                    rms = std::max(rms, std::sqrt(energy / (end - i)));
+                }
+            }
+            std::printf("CUE %d short_rms=%.4f peak=%.4f\n", int(sound), rms, peak);
+            check(peak <= .851 && rms > .135 && rms <= .161, "Close cues retain definition and headroom");
+        }
+        audio.PlaySound(SoundEffect::BOMB_DEFUSE);
+        check(audio.ObjectiveVoicePlaying(), "Defuse voice uses its own reserved channel");
+        audio.StopEffects();
+        check(!audio.ObjectiveVoicePlaying(), "Stopping effects releases voice priority");
         std::printf("Audio balance: %d passed, %d failed\n",g_pass,g_fail);
         return g_fail ? 1 : 0;
     }
@@ -7781,7 +8124,8 @@ int main(int argc,char** argv) {
         return g_fail ? 1 : 0;
     }
     if (argc > 1 && std::string(argv[1]) == "--pix35-match") {
-        CS2DGameTestAccess::TestPix35Match();
+        CS2DGameTestAccess::TestPix35Match(true);
+        CS2DGameTestAccess::TestPix35Match(false);
         std::printf("PIX35 match: %d passed, %d failed\n",g_pass,g_fail);
         return g_fail ? 1 : 0;
     }

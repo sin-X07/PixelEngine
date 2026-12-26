@@ -31,7 +31,6 @@ MANIFEST = os.path.join(ROOT, "tools", "placeholders.json")
 
 # 武器/道具世界贴图: (相对路径, 标签, RGB)
 WORLD_SPRITES = [
-    ("assets/cs2d/sprites/c4.png",            "C4",      (140, 60,  60)),
     ("assets/cs2d/sprites/defuse_kit.png",    "KIT",     (60, 110, 120)),
 ]
 

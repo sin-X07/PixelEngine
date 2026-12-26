@@ -31,6 +31,15 @@ CS2DSimulation::CS2DSimulation()
     EnsureBotAi();
 }
 
+CS2DSimulation::~CS2DSimulation() {
+    CloseDecisionLog();
+    CloseDecisionTrace();
+    ClosePlanTrace();
+    CloseWiringLog();
+    CloseCoachRoundsLog();
+    CloseCoachAuditLog();
+}
+
 CS2DSimulation::Player* CS2DSimulation::FindActor(ActorId id) {
     if (id < 0 || id >= static_cast<ActorId>(actors_.size())) return nullptr;
     return &actors_[static_cast<size_t>(id)];
@@ -196,7 +205,8 @@ bool CS2DSimulation::LoadMapHeadless(const std::string& resolvedTMJPath, bool re
     if (resetMatch) {
         ResetToNewMatch();
     } else {
-        actors_.assign(1, Player{});
+        training_ = {};
+    actors_.assign(1, Player{});
         actors_[0].id = 0;
         actors_[0].controller = ControllerKind::Human;
         actors_[0].team = desiredPlayerTeam_;
@@ -238,6 +248,7 @@ void CS2DSimulation::ResetToNewMatch() {
     bullets_.clear();
     bulletVisuals_.clear();
     nextBulletVisualId_ = 1;
+    drops_.clear();
     grenades_.clear();
     smokes_.clear();
     smokeBlasts_.clear();
@@ -270,7 +281,6 @@ void CS2DSimulation::ResetToNewMatch() {
     coachCT_ = {};
     coachT_.gen = coachGenT;
     coachCT_.gen = coachGenCT;
-    teams_.SetScoreToWin(mode_ == MatchMode::Practice ? 1 : TeamManager::kScoreToWin);
     if (mode_ == MatchMode::Practice) {
         RoundConfig prc{};
         prc.freezeTime = 0.0f;
@@ -281,11 +291,19 @@ void CS2DSimulation::ResetToNewMatch() {
         round_.Update(0.01f); // Freeze -> Buy
         round_.Update(0.01f); // Buy -> Live（立即开始 30:00 倒计时）
     } else {
-        round_.Reset(RoundConfig{});
+        RoundConfig cfg;
+        if (IsShortMatch()) {
+            cfg.freezeTime = 1.0f;
+            cfg.buyTime = 5.0f;
+            cfg.roundTime = 65.0f;
+            cfg.endTime = 3.0f;
+        }
+        round_.Reset(cfg);
     }
-    economy_.Reset();
+    economy_.Reset(IsShortMatch() ? EconomyConfig::ShortMatch() : EconomyConfig{});
     prevPhase_ = round_.Phase();
 
+    training_ = {};
     actors_.assign(1, Player{});
     takeoverHome_ = kInvalidActorId;
     takeoverKills_ = takeoverDeaths_ = 0;
@@ -312,6 +330,7 @@ void CS2DSimulation::ResetToNewMatch() {
             Player bot;
             bot.id = static_cast<ActorId>(actors_.size());
             bot.controller = ControllerKind::Bot;
+            bot.money = economy_.StartMoney();
             SpawnBOT(bot, t);
             actors_.push_back(std::move(bot));
         }
@@ -384,8 +403,8 @@ bool CS2DSimulation::IsActorInBuyZone(ActorId actorId) const {
 bool CS2DSimulation::IsBuyWindowOpen() const {
     if (mode_ == MatchMode::Practice) return !teams_.MatchOver();
     if (mode_ == MatchMode::DeathMatch) return true;
-    if (teams_.MatchOver()) return false;
-    return round_.Elapsed() <= Tuning::BuyWindowSeconds;
+    if (teams_.MatchOver() || round_.IsHalftime() || round_.IsDecided()) return false;
+    return round_.Elapsed() < Tuning::BuyWindowSeconds;
 }
 
 int CS2DSimulation::PurchasePriceOf(const Presentation::BuyRequest& request) const {
@@ -686,7 +705,7 @@ bool CS2DSimulation::TryPlaceAtSpawn(Player& actor, Team team, bool preferSafe) 
     };
     const auto tryPoint = [&](Vec2 p) {
         if (!CanPlaceActorAt(actor, p.x, p.y)) return false;
-        if (preferSafe && IsEnemyNearby(p.x, p.y, 120.0f, team)) {
+        if (preferSafe && IsEnemyNearby(p.x, p.y, 120.0f, team, actor.id)) {
             if (!contested) contested = p;
             return false;
         }
@@ -751,6 +770,7 @@ void CS2DSimulation::SpawnPlayer(Player& actor) {
     actor.holdingC4 = false;
     actor.plantProgress = 0.0f;
     actor.defuseProgress = 0.0f;
+    actor.respawnTimer = 0.0f;
     actor.flashTimer = 0.0f;
     actor.flashPeak = 0.0f;
     actor.scopeLevel = 0;
@@ -860,6 +880,7 @@ void CS2DSimulation::SpawnBOT(Player& bot, Team team) {
     bot.hasDefuseKit = false;
     bot.recoilRecoveryTimer = 0.0f;
     bot.alive = true;
+    bot.respawnTimer = 0.0f;
     bot.health = 100;
     bot.maxHealth = 100;
     bot.vx = bot.vy = 0.0f;
@@ -944,7 +965,7 @@ void CS2DSimulation::RespawnBOT(Player& bot) {
 
 void CS2DSimulation::QuickSwitchWeaponFor(ActorId actorId) {
     const Player* actorPtr = FindActor(actorId);
-    if (!actorPtr) return;
+    if (!actorPtr || !actorPtr->alive) return;
     const Player& actor = *actorPtr;
     int slot = actor.previousEquipSlot;
     const WeaponId weapon = actor.previousEquipWeapon;
@@ -1011,7 +1032,7 @@ void CS2DSimulation::CycleWeaponFor(ActorId actorId, int steps) {
 void CS2DSimulation::SwitchWeaponSlotFor(ActorId actorId, int slot, int grenadeIndex) {
     if (slot < 0 || slot > 4) return;
     Player* actorPtr = FindActor(actorId);
-    if (!actorPtr) return;
+    if (!actorPtr || !actorPtr->alive) return;
     Player& actor = *actorPtr;
 
     if (slot == 4) {
@@ -1195,12 +1216,9 @@ void CS2DSimulation::UpdateHumanActor(Player& actor, float dt, const ActorInput&
             actor.stealth = false;
         }
         if (mode_ == MatchMode::DeathMatch && !actor.alive) {
-            if (isLocal) {
-                botRespawnTimer_ -= dt;
-                if (botRespawnTimer_ <= 0.0f) SpawnPlayer(actor);
-            } else {
-                SpawnPlayer(actor);
-            }
+            actor.respawnTimer = std::max(0.0f, actor.respawnTimer - dt);
+            if (isLocal) botRespawnTimer_ = actor.respawnTimer;
+            if (actor.respawnTimer <= 0.0f) SpawnPlayer(actor);
         }
     }
 
@@ -1302,6 +1320,7 @@ void CS2DSimulation::StepActors(float dt, const std::vector<std::pair<ActorId, A
     CoachUpdate(dt);
     UpdateBotBuy(dt);
 
+    if (IsPractice()) UpdatePractice(dt);
     UpdateBullets(dt);
     UpdateGrenades(dt);
     UpdateObjective(dt);
@@ -1345,10 +1364,9 @@ void CS2DSimulation::StepActors(float dt, const std::vector<std::pair<ActorId, A
         d.fireState.Recover(dt);
         if (d.pickupDelay > 0.0f) d.pickupDelay -= dt;
     }
-    for (const auto& actor : actors_) {
-        if (actor.IsHuman() && actor.alive) {
-            TryPickupDropsFor(actor.id, false);
-        }
+    if (!drops_.empty()) {
+        // 每帧统一执行一次自动拾取（先存活真人、再存活 BOT），避免无存活真人时全图 BOT 丧失拾取
+        TryPickupDropsFor(kInvalidActorId, false);
     }
 
     for (auto& fx : blasts_) fx.life -= dt;
@@ -1666,7 +1684,7 @@ void CS2DSimulation::ReplaceNetworkDynamicObjects(std::vector<Grenade> grenades,
 }
 
 void CS2DSimulation::PushNetworkBulletVisual(const Presentation::BulletVisualSegment& seg) {
-    RecordSmokeBulletHoles(seg.fromX, seg.fromY, seg.toX, seg.toY, seg.weapon);
+    RecordSmokeBulletHoles(seg.fromX, seg.fromY, seg.toX, seg.toY, seg.weapon, seg.smokeTravel * Tuning::SmokeTravelUnit);
     bulletVisuals_.push_back(seg);
     if (bulletVisuals_.size() > Presentation::kBulletVisualMaxSegments) {
         const std::size_t drop = bulletVisuals_.size() - Presentation::kBulletVisualMaxSegments;
@@ -1903,7 +1921,10 @@ void CS2DSimulation::UpdateAreaControl(float dt) {
                 if (dx * dx + dy * dy > 420.0f * 420.0f) continue;
                 if (visibility_.IsVisibleToPlayer(actor.x, actor.y, actor.aimAngle,
                                                   areas[static_cast<size_t>(i)].cx,
-                                                  areas[static_cast<size_t>(i)].cy)) {
+                                                  areas[static_cast<size_t>(i)].cy) &&
+                    !SegmentBlockedBySmoke(actor.x, actor.y,
+                                           areas[static_cast<size_t>(i)].cx,
+                                           areas[static_cast<size_t>(i)].cy)) {
                     observedClear[static_cast<size_t>(i)] = 1;
                 }
             }

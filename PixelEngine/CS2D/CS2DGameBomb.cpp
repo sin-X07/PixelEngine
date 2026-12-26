@@ -9,7 +9,7 @@
 
 void CS2DSimulation::ToggleHoldC4For(ActorId actorId) {
     Player* actor = FindActor(actorId);
-    if (!actor) return;
+    if (!actor || !actor->alive) return;
     // 按 5 等价于切到 C4 槽；已经在 C4 槽则切回副武器
     if (!ActorCarriesC4(*actor)) {
         actor->holdingC4 = false;

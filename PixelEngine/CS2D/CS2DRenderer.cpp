@@ -80,8 +80,8 @@ void CS2DRenderer::CreateVisionTexture() {
 
     if (!renderer_ || viewW_ <= 0 || viewH_ <= 0) return;
 
-    maskW_ = viewW_ / VISION_MASK_SCALE;
-    maskH_ = viewH_ / VISION_MASK_SCALE;
+    maskW_ = std::max(1, viewW_ / VISION_MASK_SCALE);
+    maskH_ = std::max(1, viewH_ / VISION_MASK_SCALE);
     visionTex_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32,
                                    SDL_TEXTUREACCESS_STREAMING, maskW_, maskH_);
     if (visionTex_) {
@@ -98,12 +98,18 @@ void CS2DRenderer::SetViewportSize(int w, int h) {
     viewW_ = w;
     viewH_ = h;
     CreateVisionTexture();
-    if (visibilityFilter_)
-        visibilityRows_[static_cast<size_t>(visibilityLayer_)].Reset(w, h);
+    for (auto& rows : visibilityRows_) {
+        if (!rows.pixels.empty() || visibilityFilter_) {
+            rows.Reset(w, h);
+        }
+    }
 }
 
 void CS2DRenderer::DrawDroppedKit(float x, float y) {
-    if (!kitTexture_) kitTexture_ = IMG_LoadTexture(renderer_,PathUtils::ResolveProjectFile("assets/cs2d/sprites/defuse_kit_d.png").c_str());
+    if (!kitTexture_ && !kitLoadAttempted_) {
+        kitLoadAttempted_ = true;
+        kitTexture_ = IMG_LoadTexture(renderer_, PathUtils::ResolveProjectFile("assets/cs2d/sprites/defuse_kit_d.png").c_str());
+    }
     if (!kitTexture_) return;
     const float size=8*zoom_;
     SDL_FRect target{(x-cameraX_)*zoom_-size/2,(y-cameraY_)*zoom_-size/2,size,size};
@@ -115,7 +121,11 @@ void CS2DRenderer::Clean() {
     scopeSceneTex_ = nullptr;
     scopeReturnTarget_ = nullptr;
     if (kitTexture_) { SDL_DestroyTexture(kitTexture_); kitTexture_=nullptr; }
-    if (fireTex_) { SDL_DestroyTexture(fireTex_); fireTex_ = nullptr; }
+    kitLoadAttempted_ = false;
+    for (auto& slot : firePool_) {
+        if (slot.tex) { SDL_DestroyTexture(slot.tex); slot.tex = nullptr; }
+        slot.valid = false;
+    }
     if (radarMapTex_) { SDL_DestroyTexture(radarMapTex_); radarMapTex_ = nullptr; }
     for (auto*& texture : radarFrameTex_) {
         if (texture) SDL_DestroyTexture(texture);
@@ -158,7 +168,7 @@ void CS2DRenderer::Clean() {
 // ============================================================================
 
 void CS2DRenderer::SetWorld(const CS2DWorld* world, bool radarOnly) {
-    cameraInitialized_ = false;
+    ResetCamera();
     Clean();
     world_ = world;
     vis_.SetWorld(world);
@@ -349,6 +359,9 @@ void CS2DRenderer::UpdateCamera(float playerCenterX, float playerCenterY,
     const float targetY = std::clamp(playerCenterY - viewH * 0.5f, loY, hiY);
     const float blend = cameraInitialized_ && frameDelta_ > 0.0f
         ? 1.0f - std::exp(-Tuning::CameraSmoothRate * frameDelta_) : 1.0f;
+    cameraX_ -= appliedShake_.x;
+    cameraY_ -= appliedShake_.y;
+    appliedShake_ = {};
     cameraX_ += (targetX - cameraX_) * blend;
     cameraY_ += (targetY - cameraY_) * blend;
     cameraSettled_ = std::hypot(targetX - cameraX_, targetY - cameraY_) * zoom_ <= Tuning::CameraSettlePixels;
@@ -369,12 +382,13 @@ void CS2DRenderer::UpdatePlayerCamera(float playerX, float playerY, float actorR
     const float targetZoom = std::max(.001f, std::min(baseZoom * zoomMultiplier, fitZoom));
     const float blend = cameraInitialized_ && frameDelta_ > 0
         ? 1.0f - std::exp(-Tuning::CameraSmoothRate * frameDelta_) : 1.0f;
-    const float screenAimX = (aimX-cameraX_) * zoom_;
-    const float screenAimY = (aimY-cameraY_) * zoom_;
+    // Keep the previous frame's visual kick out of the camera smoothing history.
+    const float screenAimX = (aimX - cameraX_ + appliedShake_.x) * zoom_;
+    const float screenAimY = (aimY - cameraY_ + appliedShake_.y) * zoom_;
     const float nextZoom = std::min(fitZoom, zoom_ + (targetZoom-zoom_) * blend);
     const float viewWidth = viewportW / nextZoom, viewHeight = viewportH / nextZoom;
     bool positionSettled = true;
-    auto axis = [&](float actor, float aim, float extent, float worldExtent, float previousScreen, float recoil) {
+    auto axis = [&](float actor, float aim, float extent, float worldExtent, float previousScreen, float recoil, float& applied) {
         const float actorLo = actor + actorRadius - extent + safe / nextZoom;
         const float actorHi = actor - actorRadius - safe / nextZoom;
         const float aimLo = aim - extent + (lensRadius+safe) / nextZoom;
@@ -387,13 +401,14 @@ void CS2DRenderer::UpdatePlayerCamera(float playerX, float playerY, float actorR
         const float target = std::clamp(desired,std::min(lo,hi),std::max(lo,hi));
         const float targetScreen = (aim-target)*nextZoom;
         const float screen = previousScreen + (targetScreen-previousScreen)*blend;
-        const float position = aim-screen/nextZoom + recoil;
-        const float finalPosition = std::clamp(position,std::min(lo,hi),std::max(lo,hi));
+        const float base = std::clamp(aim - screen / nextZoom, std::min(lo,hi), std::max(lo,hi));
+        const float finalPosition = std::clamp(base + recoil, std::min(lo,hi), std::max(lo,hi));
+        applied = finalPosition - base;
         positionSettled = positionSettled && std::abs(finalPosition-target)*nextZoom <= Tuning::CameraSettlePixels;
         return finalPosition;
     };
-    cameraX_ = axis(playerX,aimX,viewWidth,std::max(world_->GetMapPixelW(),world_->GetImageW()),screenAimX,shake.x);
-    cameraY_ = axis(playerY,aimY,viewHeight,std::max(world_->GetMapPixelH(),world_->GetImageH()),screenAimY,shake.y);
+    cameraX_ = axis(playerX,aimX,viewWidth,std::max(world_->GetMapPixelW(),world_->GetImageW()),screenAimX,shake.x,appliedShake_.x);
+    cameraY_ = axis(playerY,aimY,viewHeight,std::max(world_->GetMapPixelH(),world_->GetImageH()),screenAimY,shake.y,appliedShake_.y);
     zoom_ = nextZoom;
     visionRadius_ = VisibilityQuery::RadiusForViewport(viewportW,viewportH,baseZoom) / zoomMultiplier;
     vis_.SetVisionRadius(visionRadius_);
@@ -420,6 +435,7 @@ bool CS2DRenderer::BeginScopeScene(float aimX, float aimY, float centerX, float 
     scopeReturnClipped_ = SDL_RenderIsClipEnabled(renderer_);
     SDL_RenderGetScale(renderer_,&scopeReturnScale_.x,&scopeReturnScale_.y);
     if (SDL_SetRenderTarget(renderer_,scopeSceneTex_) != 0) return false;
+    SDL_RenderSetScale(renderer_,1.0f,1.0f);
     SDL_RenderSetViewport(renderer_,nullptr);
     SDL_RenderSetClipRect(renderer_,nullptr);
     scopeMainCamera_ = {cameraX_,cameraY_,zoom_};
@@ -470,6 +486,7 @@ void CS2DRenderer::DrawScopeScene(float centerX, float centerY, float radius, fl
 void CS2DRenderer::SetPreviewCamera(float centerX, float centerY, float zoom,
                                     bool clampToMap) {
     if (!world_) return;
+    appliedShake_ = {};
     zoom_ = std::clamp(zoom, 0.05f, 10.0f);
     const float viewW = static_cast<float>(viewW_) / zoom_;
     const float viewH = static_cast<float>(viewH_) / zoom_;
@@ -669,11 +686,16 @@ void CS2DRenderer::DrawWorld() {
     DrawPerimeterDust();
     const auto& names = world_->GetVisibleLayerNames();
     const auto& datas = world_->GetVisibleLayerData();
+    auto isOverlayName = [](const std::string& name) {
+        if (name.size() != 7) return false;
+        static constexpr char kRef[8] = "overlay";
+        for (size_t k = 0; k < 7; ++k) {
+            if (std::tolower(static_cast<unsigned char>(name[k])) != kRef[k]) return false;
+        }
+        return true;
+    };
     for (size_t i = 0; i < names.size(); ++i) {
-        std::string lower;
-        lower.reserve(names[i].size());
-        for (char c : names[i]) lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (lower == "overlay") continue;
+        if (isOverlayName(names[i])) continue;
         DrawTileLayer(datas[i], world_->GetMapWidth(), world_->GetMapHeight());
     }
 }
@@ -683,10 +705,13 @@ void CS2DRenderer::DrawOverlay() {
     const auto& names = world_->GetVisibleLayerNames();
     const auto& datas = world_->GetVisibleLayerData();
     for (size_t i = 0; i < names.size(); ++i) {
-        std::string lower;
-        lower.reserve(names[i].size());
-        for (char c : names[i]) lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (lower != "overlay") continue;
+        if (names[i].size() != 7) continue;
+        static constexpr char kRef[8] = "overlay";
+        bool match = true;
+        for (size_t k = 0; k < 7; ++k) {
+            if (std::tolower(static_cast<unsigned char>(names[i][k])) != kRef[k]) { match = false; break; }
+        }
+        if (!match) continue;
         DrawTileLayer(datas[i], world_->GetMapWidth(), world_->GetMapHeight());
         break;
     }
@@ -697,7 +722,9 @@ void CS2DRenderer::DrawOverlay() {
 //   主武器 → 第1行第1列；副武器 → 第2行第2列；近战 → 第2行第1列
 // ============================================================================
 
-void CS2DRenderer::VisibilityRows::Reset(int width, int height) {
+void CS2DRenderer::VisibilityRows::Reset(int w, int h) {
+    width = std::max(0, w);
+    height = std::max(0, h);
     pixels.resize(static_cast<size_t>(width) * height);
     rowVersions.resize(height);
     if (++version == 0) {
@@ -706,10 +733,10 @@ void CS2DRenderer::VisibilityRows::Reset(int width, int height) {
     }
 }
 
-std::int8_t* CS2DRenderer::VisibilityRows::Row(int y, int width) {
-    auto* row = pixels.data() + static_cast<size_t>(y) * width;
+std::int8_t* CS2DRenderer::VisibilityRows::Row(int y, int w) {
+    auto* row = pixels.data() + static_cast<size_t>(y) * w;
     if (rowVersions[y] != version) {
-        std::fill_n(row, width, static_cast<std::int8_t>(-1));
+        std::fill_n(row, w, static_cast<std::int8_t>(-1));
         rowVersions[y] = version;
     }
     return row;
@@ -719,8 +746,12 @@ void CS2DRenderer::SetVisibilityFilter(std::function<bool(float,float)> filter,
                                        VisibilityLayer layer, bool reuse) {
     visibilityFilter_ = std::move(filter);
     visibilityLayer_ = layer;
-    if (visibilityFilter_ && !reuse)
-        visibilityRows_[static_cast<size_t>(layer)].Reset(viewW_, viewH_);
+    if (visibilityFilter_) {
+        auto& rows = visibilityRows_[static_cast<size_t>(layer)];
+        if (!reuse || rows.width != viewW_ || rows.height != viewH_) {
+            rows.Reset(viewW_, viewH_);
+        }
+    }
 }
 
 void CS2DRenderer::MaskedCopy(SDL_Texture *texture, const SDL_Rect *source, const SDL_FRect &dst,
@@ -854,21 +885,27 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
             // 轮廓素材本身就是外扩一圈，绘制框与本体相同即可贴合
             const auto characterVisibility = visibilityFilter_;
             const auto characterLayer = visibilityLayer_;
-            if (characterVisibility)
-                SetVisibilityFilter([this, p, characterVisibility](float x, float y) {
+            if (characterVisibility) {
+                const auto bodySampler = BodyGeometry::FastSampler::Make(
+                    p.spriteKey, p.weaponSlot, p.x, p.y, p.size, p.aimAngle, p.animState, p.animTimer);
+                const float step = 1.0f / std::max(.01f, zoom_);
+                SetVisibilityFilter([bodySampler, step, characterVisibility](float x, float y) {
                     if (!characterVisibility(x, y))
                         return false;
-                    const float step = 1 / std::max(.01f, zoom_);
-                    for (int oy = -1; oy <= 1; ++oy)
+                    // 中心点已通过 characterVisibility，若命中本体直接返回（免掉 8 次邻域采样与射线）
+                    if (bodySampler.Contains(x, y))
+                        return true;
+                    for (int oy = -1; oy <= 1; ++oy) {
                         for (int ox = -1; ox <= 1; ++ox) {
+                            if (ox == 0 && oy == 0) continue;
                             const float px = x + ox * step, py = y + oy * step;
-                            if (BodyGeometry::Contains(p.spriteKey, p.weaponSlot, p.x, p.y, p.size,
-                                                       p.aimAngle, p.animState, p.animTimer, px, py) &&
-                                characterVisibility(px, py))
+                            if (bodySampler.Contains(px, py) && characterVisibility(px, py))
                                 return true;
                         }
+                    }
                     return false;
                 }, VisibilityLayer::Outline);
+            }
             MaskedCopy(outline->tex, &src, dst, charAngle);
             if (characterVisibility)
                 SetVisibilityFilter(characterVisibility, characterLayer, true);
@@ -889,10 +926,9 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
             right = row == 1 ? .10f : 0.0f;
         }
         DrawWeaponForCharacter(cx + xOff, cy + yOff, p.size, p.aimAngle, p.weaponSlot, p.weaponId,
-                               p.animState == 2, p.meleeSwing, alpha, forward, right);
+                               p.shot, p.meleeSwing, alpha, forward, right);
     }
 }
-// 枪口火焰：cx/cy 为武器中心的屏幕坐标
 namespace {
 // Cached Gaussian profile shared by the scope and world-space auxiliary line.
 void DrawSoftSegment(SDL_Renderer* renderer, SDL_FPoint a, SDL_FPoint b,
@@ -968,42 +1004,34 @@ void CS2DRenderer::DrawAimLine(float playerX, float playerY, float angle,
     }
 }
 
-void CS2DRenderer::DrawMuzzleFlash(float cx, float cy, float size, float aimAngle,
-                                   int weaponSlot) {
-    const float weaponSz = (weaponSlot == 1) ? Tuning::PistolDrawSize
-                         : (weaponSlot == 2) ? 9.0f
-                         : Tuning::PrimaryDrawSize;
-    // 枪口位置 = 角色中心 + 瞄准方向 * (武器偏移 + 武器长度*/
-    const float tip = size * Tuning::WeaponOffsetMul + weaponSz * Tuning::MuzzleLengthMul;
-    const float mx = cx + std::cos(aimAngle) * tip * zoom_;
-    const float my = cy + std::sin(aimAngle) * tip * zoom_;
-
-    if (visibilityFilter_ && !visibilityFilter_(cameraX_+mx/zoom_,cameraY_+my/zoom_)) return;
-    const float r = 5.2f * zoom_;
-
-    // 外层：橙色柔光
-    SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(renderer_, 255, 170, 60, 130);
-    for (int i = 3; i >= 1; --i) {
-        const float rr = r * static_cast<float>(i) / 3.0f;
-        const int span = static_cast<int>(rr);
-        for (int dy = -span; dy <= span; ++dy) {
-            const float half = std::sqrt(std::max(0.0f, rr * rr - static_cast<float>(dy * dy)));
-            SDL_RenderDrawLineF(renderer_, mx - half, my + dy, mx + half, my + dy);
+void CS2DRenderer::DrawMuzzleFlash(float mx, float my, float aimAngle, float flash, Uint8 alpha) {
+    if (visibilityFilter_ && !visibilityFilter_(cameraX_ + mx / zoom_, cameraY_ + my / zoom_)) return;
+    // Two tapered fans in barrel space, fading from a white core to transparent tips.
+    const float scale = zoom_ * std::sqrt(flash);
+    const float dx = std::cos(aimAngle) * scale, dy = std::sin(aimAngle) * scale;
+    const Uint8 brightness = Uint8(alpha * std::min(1.f, 1.5f * flash));
+    constexpr SDL_FPoint rim[] = {{-1,0}, {0,-2}, {3,-4}, {2,-1.6f}, {9,0},
+                                  {2,1.6f}, {3,4}, {0,2}, {-1,0}};
+    SDL_Vertex vertices[48];
+    int n = 0;
+    auto fan = [&](float radius, SDL_Color center, SDL_Color edge) {
+        auto tip = [&](SDL_FPoint p) -> SDL_Vertex {
+            return {{mx + radius * (p.x * dx - p.y * dy), my + radius * (p.x * dy + p.y * dx)}, edge, {}};
+        };
+        for (int i = 0; i < 8; ++i) {
+            vertices[n++] = {{mx + radius * dx, my + radius * dy}, center, {}};
+            vertices[n++] = tip(rim[i]);
+            vertices[n++] = tip(rim[i + 1]);
         }
-    }
-
-    // 内层：白热点
-    SDL_SetRenderDrawColor(renderer_, 255, 245, 210, 235);
-    const int span = static_cast<int>(r * 0.5f);
-    for (int dy = -span; dy <= span; ++dy) {
-        const float half = std::sqrt(std::max(0.0f, (r * 0.5f) * (r * 0.5f) - static_cast<float>(dy * dy)));
-        SDL_RenderDrawLineF(renderer_, mx - half, my + dy, mx + half, my + dy);
-    }
+    };
+    fan(1.f, {255, 161, 43, brightness}, {255, 97, 16, 0});
+    fan(.63f, {255, 255, 239, brightness}, {255, 222, 100, Uint8(brightness / 3)});
+    SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+    SDL_RenderGeometry(renderer_, nullptr, vertices, n, nullptr, 0);
 }
 
 void CS2DRenderer::DrawWeaponForCharacter(float cx, float cy, float size, float aimAngle,
-                                          int weaponSlot, int weaponId, bool muzzleFlash, float meleeSwing, Uint8 alpha,
+                                          int weaponSlot, int weaponId, Presentation::ShotFeedback shot, float meleeSwing, Uint8 alpha,
                                           float forwardGrip, float rightGrip) {
     if (weaponId <= 0 || weaponId >= static_cast<int>(weaponSprites_.size())) return;
     SDL_Texture* tex = weaponSprites_[weaponId];
@@ -1017,7 +1045,7 @@ void CS2DRenderer::DrawWeaponForCharacter(float cx, float cy, float size, float 
                           : Tuning::PrimaryDrawSize;
 
     const bool melee = def.cls == WeaponClass::Melee;
-    const float forwardOffset = size * forwardGrip * zoom_;
+    const float forwardOffset = (size * forwardGrip - 1.55f * shot.kick) * zoom_;
     const float rightOffset = size * rightGrip * zoom_;
     const float weaponAngle = aimAngle + (melee ? std::sin(std::clamp(meleeSwing,0.0f,1.0f)*3.14159265f)*.6f : 0);
     const float extension = melee ? weaponSz*Tuning::MeleeGripToCenterMul*zoom_ : 0;
@@ -1035,12 +1063,10 @@ void CS2DRenderer::DrawWeaponForCharacter(float cx, float cy, float size, float 
     MaskedCopy(tex,nullptr,wdst,weaponAngle * 180.0f / 3.14159265f + degOffset);
     SDL_SetTextureAlphaMod(tex, 255);
 
-    // 开枪瞬间的枪口火焰（近战/投掷物不画）
-    if (muzzleFlash && def.cls != WeaponClass::Melee && def.cls != WeaponClass::Grenade) {
-        const float muzzleOffset = (forwardGrip - .35f) * size * zoom_;
-        DrawMuzzleFlash(cx + std::cos(aimAngle) * muzzleOffset - std::sin(aimAngle) * rightOffset,
-                        cy + std::sin(aimAngle) * muzzleOffset + std::cos(aimAngle) * rightOffset,
-                        size, aimAngle, weaponSlot);
+    if (shot.flash > 0.f) {
+        const float tip = drawSz * Tuning::MuzzleLengthMul;
+        DrawMuzzleFlash(wx + std::cos(aimAngle) * tip, wy + std::sin(aimAngle) * tip,
+                        aimAngle, shot.flash, alpha);
     }
 }
 
@@ -1059,7 +1085,22 @@ void CS2DRenderer::BuildRadarTexture() {
                                             SDL_TEXTUREACCESS_TARGET, tex, tex);
     if (!target) return;
 
+    SDL_Texture* prevTarget = SDL_GetRenderTarget(renderer_);
+    SDL_Rect prevViewport{}, prevClip{};
+    SDL_RenderGetViewport(renderer_, &prevViewport);
+    SDL_RenderGetClipRect(renderer_, &prevClip);
+    const bool prevClipped = SDL_RenderIsClipEnabled(renderer_) == SDL_TRUE;
+    float prevSx = 1.0f, prevSy = 1.0f;
+    SDL_RenderGetScale(renderer_, &prevSx, &prevSy);
+    SDL_BlendMode prevBlend = SDL_BLENDMODE_BLEND;
+    SDL_GetRenderDrawBlendMode(renderer_, &prevBlend);
+    Uint8 prevR = 0, prevG = 0, prevB = 0, prevA = 255;
+    SDL_GetRenderDrawColor(renderer_, &prevR, &prevG, &prevB, &prevA);
+
     SDL_SetRenderTarget(renderer_, target);
+    SDL_RenderSetScale(renderer_, 1.0f, 1.0f);
+    SDL_RenderSetViewport(renderer_, nullptr);
+    SDL_RenderSetClipRect(renderer_, nullptr);
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(renderer_, 14, 18, 22, 255);
     SDL_RenderClear(renderer_);
@@ -1129,7 +1170,12 @@ void CS2DRenderer::BuildRadarTexture() {
     SDL_Rect all = { 0, 0, tex, tex };
     SDL_RenderFillRect(renderer_, &all);
 
-    SDL_SetRenderTarget(renderer_, nullptr);
+    SDL_SetRenderTarget(renderer_, prevTarget);
+    SDL_RenderSetScale(renderer_, prevSx, prevSy);
+    SDL_RenderSetViewport(renderer_, &prevViewport);
+    SDL_RenderSetClipRect(renderer_, prevClipped ? &prevClip : nullptr);
+    SDL_SetRenderDrawBlendMode(renderer_, prevBlend);
+    SDL_SetRenderDrawColor(renderer_, prevR, prevG, prevB, prevA);
     radarMapTex_ = target;
 
     std::cout << "[CS2DRenderer] 雷达底图已烘焙 " << tex << "x" << tex
@@ -1170,51 +1216,150 @@ void CS2DRenderer::DrawCircleFilled(float worldX, float worldY, float radius, Ui
     const float cx = (worldX - cameraX_) * zoom_;
     const float cy = (worldY - cameraY_) * zoom_;
     const float rr = radius * zoom_;
+    if (rr <= 0.1f) return;
 
-    if (visibilityFilter_) {
-        std::vector<SDL_Vertex> pixels;
-        std::vector<int> indices;
-        for (int y = std::max(0, static_cast<int>(cy - rr));
-             y < std::min(viewH_, static_cast<int>(std::ceil(cy + rr))); ++y)
-            for (int x = std::max(0, static_cast<int>(cx - rr));
-                 x < std::min(viewW_, static_cast<int>(std::ceil(cx + rr))); ++x) {
-                if (std::hypot(x + .5f - cx, y + .5f - cy) > rr ||
-                    !visibilityFilter_(cameraX_ + (x + .5f) / zoom_, cameraY_ + (y + .5f) / zoom_))
-                    continue;
-                const int base = static_cast<int>(pixels.size());
-                const SDL_Color color{r, g, b, a};
-                pixels.push_back({{static_cast<float>(x), static_cast<float>(y)}, color, {0, 0}});
-                pixels.push_back({{x + 1.f, static_cast<float>(y)}, color, {0, 0}});
-                pixels.push_back({{x + 1.f, y + 1.f}, color, {0, 0}});
-                pixels.push_back({{static_cast<float>(x), y + 1.f}, color, {0, 0}});
-                const int quad[] = {base, base + 1, base + 2, base, base + 2, base + 3};
-                indices.insert(indices.end(), std::begin(quad), std::end(quad));
-            }
-        if (!pixels.empty())
-            SDL_RenderGeometry(renderer_, nullptr, pixels.data(), static_cast<int>(pixels.size()),
-                               indices.data(), static_cast<int>(indices.size()));
+    // 视口裁剪：完全在屏幕外直接跳过
+    if (cx + rr < 0.0f || cx - rr > static_cast<float>(viewW_) ||
+        cy + rr < 0.0f || cy - rr > static_cast<float>(viewH_)) {
         return;
     }
-    // 三角形扇
-    float px = cx + rr, py = cy;
-    for (int i = 1; i <= segments; ++i) {
-        const float ang = 6.28318531f * static_cast<float>(i) / static_cast<float>(segments);
-        const float nx = cx + std::cos(ang) * rr;
-        const float ny = cy + std::sin(ang) * rr;
-        SDL_Vertex v[3];
-        v[0].position = {cx, cy};
-        v[0].color = {r, g, b, a};
-        v[0].tex_coord = {0, 0};
-        v[1].position = {px, py};
-        v[1].color = {r, g, b, a};
-        v[1].tex_coord = {0, 0};
-        v[2].position = {nx, ny};
-        v[2].color = {r, g, b, a};
-        v[2].tex_coord = {0, 0};
-        SDL_RenderGeometry(renderer_, nullptr, v, 3, nullptr, 0);
-        px = nx;
-        py = ny;
+
+    const SDL_Color color{r, g, b, a};
+    auto& vertices = maskedVertices_;
+    auto& indices  = maskedIndices_;
+    vertices.clear();
+    indices.clear();
+
+    if (visibilityFilter_) {
+        // 小圆直接判圆心可见性；大圆用极坐标射线扇形裁剪（~360 次检测 vs 原逐像素 28 万次检测）
+        const int segs = std::clamp(segments, 24, 48);
+        const bool centerVis = visibilityFilter_(worldX, worldY);
+        if (rr <= 6.0f) {
+            if (!centerVis) return;
+            vertices.reserve(static_cast<size_t>(segs) + 2);
+            indices.reserve(static_cast<size_t>(segs) * 3);
+            vertices.push_back({{cx, cy}, color, {0, 0}});
+            for (int i = 0; i <= segs; ++i) {
+                const float ang = 6.28318531f * static_cast<float>(i) / static_cast<float>(segs);
+                vertices.push_back({{cx + std::cos(ang) * rr, cy + std::sin(ang) * rr}, color, {0, 0}});
+            }
+            for (int i = 0; i < segs; ++i) {
+                indices.push_back(0);
+                indices.push_back(i + 1);
+                indices.push_back(i + 2);
+            }
+            SDL_RenderGeometry(renderer_, nullptr, vertices.data(), static_cast<int>(vertices.size()),
+                               indices.data(), static_cast<int>(indices.size()));
+            return;
+        }
+
+        auto rayRange = [&](float ang, float& outR0, float& outR1) -> bool {
+            const float ca = std::cos(ang), sa = std::sin(ang);
+            if (centerVis) {
+                outR0 = 0.0f;
+                if (visibilityFilter_(worldX + ca * radius, worldY + sa * radius)) {
+                    outR1 = radius;
+                    return true;
+                }
+                constexpr int kCoarse = 5;
+                float lo = 0.0f, hi = radius;
+                for (int s = 1; s <= kCoarse; ++s) {
+                    const float probe = radius * static_cast<float>(s) / static_cast<float>(kCoarse);
+                    if (visibilityFilter_(worldX + ca * probe, worldY + sa * probe)) {
+                        lo = probe;
+                    } else {
+                        hi = probe;
+                        break;
+                    }
+                }
+                for (int b = 0; b < 3; ++b) {
+                    const float mid = 0.5f * (lo + hi);
+                    if (visibilityFilter_(worldX + ca * mid, worldY + sa * mid)) lo = mid;
+                    else hi = mid;
+                }
+                outR1 = lo;
+                return outR1 > 0.01f;
+            } else {
+                // 圆心不可见时沿射线粗扫查找外缘可见段
+                constexpr int kSteps = 6;
+                bool found = false;
+                float firstVis = radius, lastVis = 0.0f;
+                for (int s = 1; s <= kSteps; ++s) {
+                    const float probe = radius * static_cast<float>(s) / static_cast<float>(kSteps);
+                    if (visibilityFilter_(worldX + ca * probe, worldY + sa * probe)) {
+                        if (!found) firstVis = probe;
+                        lastVis = probe;
+                        found = true;
+                    }
+                }
+                if (!found) return false;
+                outR0 = std::max(0.0f, firstVis - radius / static_cast<float>(kSteps) * 0.5f);
+                outR1 = lastVis;
+                return outR1 > outR0 + 0.01f;
+            }
+        };
+
+        std::array<float, 49> r0{}, r1{};
+        std::array<bool, 49> vis{};
+        for (int i = 0; i < segs; ++i) {
+            const float ang = 6.28318531f * static_cast<float>(i) / static_cast<float>(segs);
+            vis[i] = rayRange(ang, r0[i], r1[i]);
+        }
+        r0[segs] = r0[0];
+        r1[segs] = r1[0];
+        vis[segs] = vis[0];
+
+        for (int i = 0; i < segs; ++i) {
+            if (!vis[i] && !vis[i + 1]) continue;
+            const float a0 = 6.28318531f * static_cast<float>(i) / static_cast<float>(segs);
+            const float a1 = 6.28318531f * static_cast<float>(i + 1) / static_cast<float>(segs);
+            const float inner0 = (vis[i] ? r0[i] : r0[i + 1]) * zoom_;
+            const float outer0 = (vis[i] ? r1[i] : 0.0f) * zoom_;
+            const float inner1 = (vis[i + 1] ? r0[i + 1] : r0[i]) * zoom_;
+            const float outer1 = (vis[i + 1] ? r1[i + 1] : 0.0f) * zoom_;
+            if (outer0 <= 0.01f && outer1 <= 0.01f) continue;
+
+            const int base = static_cast<int>(vertices.size());
+            const float c0 = std::cos(a0), s0 = std::sin(a0);
+            const float c1 = std::cos(a1), s1 = std::sin(a1);
+            if (centerVis) {
+                vertices.push_back({{cx, cy}, color, {0, 0}});
+                vertices.push_back({{cx + c0 * outer0, cy + s0 * outer0}, color, {0, 0}});
+                vertices.push_back({{cx + c1 * outer1, cy + s1 * outer1}, color, {0, 0}});
+                indices.push_back(base);
+                indices.push_back(base + 1);
+                indices.push_back(base + 2);
+            } else {
+                vertices.push_back({{cx + c0 * inner0, cy + s0 * inner0}, color, {0, 0}});
+                vertices.push_back({{cx + c0 * outer0, cy + s0 * outer0}, color, {0, 0}});
+                vertices.push_back({{cx + c1 * outer1, cy + s1 * outer1}, color, {0, 0}});
+                vertices.push_back({{cx + c1 * inner1, cy + s1 * inner1}, color, {0, 0}});
+                indices.push_back(base);     indices.push_back(base + 1); indices.push_back(base + 2);
+                indices.push_back(base);     indices.push_back(base + 2); indices.push_back(base + 3);
+            }
+        }
+        if (!vertices.empty()) {
+            SDL_RenderGeometry(renderer_, nullptr, vertices.data(), static_cast<int>(vertices.size()),
+                               indices.data(), static_cast<int>(indices.size()));
+        }
+        return;
     }
+
+    // 单次批量三角形扇提交（1 次 draw call 替代循环 segments 次）
+    vertices.reserve(static_cast<size_t>(segments) + 2);
+    indices.reserve(static_cast<size_t>(segments) * 3);
+    vertices.push_back({{cx, cy}, color, {0, 0}});
+    for (int i = 0; i <= segments; ++i) {
+        const float ang = 6.28318531f * static_cast<float>(i) / static_cast<float>(segments);
+        vertices.push_back({{cx + std::cos(ang) * rr, cy + std::sin(ang) * rr}, color, {0, 0}});
+    }
+    for (int i = 0; i < segments; ++i) {
+        indices.push_back(0);
+        indices.push_back(i + 1);
+        indices.push_back(i + 2);
+    }
+    SDL_RenderGeometry(renderer_, nullptr, vertices.data(), static_cast<int>(vertices.size()),
+                       indices.data(), static_cast<int>(indices.size()));
 }
 
 // ============================================================================
@@ -1430,19 +1575,31 @@ void CS2DRenderer::DrawScopeOverlay(const Presentation::ScopeOverlayParams& p) {
     const float cy = p.centerY;
     const float r  = radiusPx * t;   // 开镜瞬间由小放大到镜筒尺寸
 
-    // Cover every pixel outside the lens, including the viewport corners.
-    SDL_SetRenderDrawColor(renderer_, 6, 8, 10, static_cast<Uint8>(VISION_FOG_ALPHA * t));
-    for (int y = 0; y < viewH_; ++y) {
-        const float dy = y + 0.5f - cy;
-        if (std::abs(dy) >= r) {
-            SDL_RenderDrawLine(renderer_, 0, y, viewW_ - 1, y);
-        } else {
-            const float half = std::sqrt(r * r - dy * dy);
-            const int left = static_cast<int>(std::floor(cx - half));
-            const int right = static_cast<int>(std::ceil(cx + half));
-            if (left > 0) SDL_RenderDrawLine(renderer_, 0, y, left - 1, y);
-            if (right < viewW_) SDL_RenderDrawLine(renderer_, right, y, viewW_ - 1, y);
+    // Cover every pixel outside the lens with a single annulus geometry call (replaces ~2160 SDL_RenderDrawLine calls).
+    {
+        constexpr int kOuterSegs = 96;
+        const float outerR = std::hypot(std::max(cx, static_cast<float>(viewW_) - cx),
+                                        std::max(cy, static_cast<float>(viewH_) - cy)) + 8.0f;
+        const SDL_Color maskCol{6, 8, 10, static_cast<Uint8>(VISION_FOG_ALPHA * t)};
+        std::array<SDL_Vertex, (kOuterSegs + 1) * 2> verts{};
+        std::array<int, kOuterSegs * 6> idx{};
+        for (int i = 0; i <= kOuterSegs; ++i) {
+            const float ang = 6.28318531f * static_cast<float>(i) / static_cast<float>(kOuterSegs);
+            const float ca = std::cos(ang), sa = std::sin(ang);
+            verts[static_cast<size_t>(i * 2)]     = {{cx + ca * r,      cy + sa * r},      maskCol, {0, 0}};
+            verts[static_cast<size_t>(i * 2 + 1)] = {{cx + ca * outerR, cy + sa * outerR}, maskCol, {0, 0}};
+            if (i < kOuterSegs) {
+                const int b = i * 2;
+                idx[static_cast<size_t>(i * 6 + 0)] = b;
+                idx[static_cast<size_t>(i * 6 + 1)] = b + 1;
+                idx[static_cast<size_t>(i * 6 + 2)] = b + 3;
+                idx[static_cast<size_t>(i * 6 + 3)] = b;
+                idx[static_cast<size_t>(i * 6 + 4)] = b + 3;
+                idx[static_cast<size_t>(i * 6 + 5)] = b + 2;
+            }
         }
+        SDL_RenderGeometry(renderer_, nullptr, verts.data(), static_cast<int>(verts.size()),
+                           idx.data(), static_cast<int>(idx.size()));
     }
 
     // 屏幕空间圆：SDL 没有线宽，用多段折线近似
@@ -1548,19 +1705,31 @@ void CS2DRenderer::DrawCrosshair(float cx, float cy,
     DrawSoftSegment(renderer_,{cx,cy-gap-length},{cx,cy-gap},thickness,0,color);
     DrawSoftSegment(renderer_,{cx,cy+gap},{cx,cy+gap+length},thickness,0,color);
     if (centerDot) {
-        constexpr int segments=32;
-        const float radius=1.5f*g_uiScale;
-        for (int i=0;i<segments;++i) {
-            const float a0=6.283185307f*i/segments, a1=6.283185307f*(i+1)/segments;
-            const SDL_Color clear{r,g,b,0};
-            const SDL_Vertex vertices[]={{{cx,cy},color,{0,0}},
-                {{cx+std::cos(a0)*radius,cy+std::sin(a0)*radius},color,{0,0}},
-                {{cx+std::cos(a1)*radius,cy+std::sin(a1)*radius},color,{0,0}},
-                {{cx+std::cos(a0)*(radius+.75f),cy+std::sin(a0)*(radius+.75f)},clear,{0,0}},
-                {{cx+std::cos(a1)*(radius+.75f),cy+std::sin(a1)*(radius+.75f)},clear,{0,0}}};
-            const int indices[]={0,1,2,1,3,4,1,4,2};
-            SDL_RenderGeometry(renderer_,nullptr,vertices,5,indices,9);
+        constexpr int segments = 32;
+        const float radius = 1.5f * g_uiScale;
+        const float outerR = radius + 0.75f;
+        const SDL_Color clear{r, g, b, 0};
+        std::array<SDL_Vertex, 1 + (segments + 1) * 2> vertices{};
+        std::array<int, segments * 9> indices{};
+        vertices[0] = {{cx, cy}, color, {0, 0}};
+        for (int i = 0; i <= segments; ++i) {
+            const float a0 = 6.283185307f * static_cast<float>(i) / static_cast<float>(segments);
+            const float ca = std::cos(a0), sa = std::sin(a0);
+            vertices[static_cast<size_t>(1 + i * 2)]     = {{cx + ca * radius, cy + sa * radius}, color, {0, 0}};
+            vertices[static_cast<size_t>(1 + i * 2 + 1)] = {{cx + ca * outerR, cy + sa * outerR}, clear, {0, 0}};
+            if (i < segments) {
+                const int in0 = 1 + i * 2;
+                const int out0 = in0 + 1;
+                const int in1 = in0 + 2;
+                const int out1 = in0 + 3;
+                const size_t base = static_cast<size_t>(i * 9);
+                indices[base + 0] = 0;    indices[base + 1] = in0;  indices[base + 2] = in1;
+                indices[base + 3] = in0;  indices[base + 4] = out0; indices[base + 5] = out1;
+                indices[base + 6] = in0;  indices[base + 7] = out1; indices[base + 8] = in1;
+            }
         }
+        SDL_RenderGeometry(renderer_, nullptr, vertices.data(), static_cast<int>(vertices.size()),
+                           indices.data(), static_cast<int>(indices.size()));
     }
 }
 
@@ -1675,29 +1844,74 @@ void CS2DRenderer::DrawFireCells(const std::vector<Vec2>& cells, float x, float 
 
     const int extent = static_cast<int>(bound / gridStep);
     const int side = extent * 2 + 1;
-    std::vector<uint8_t> covered(side * side, 0);
+    fireCovered_.assign(static_cast<size_t>(side) * side, 0);
+    auto& covered = fireCovered_;
     bool visible = false;
+    std::uint64_t maskHash = 14695981039346656037ull;
     for (const Vec2 cell : cells) {
         const float dx = cell.x - x, dy = cell.y - y;
         if (dx * dx + dy * dy > active * active ||
             (visibilityFilter_ && !visibilityFilter_(cell.x, cell.y))) continue;
         const int col = static_cast<int>(std::round(dx / gridStep)) + extent;
         const int row = static_cast<int>(std::round(dy / gridStep)) + extent;
-        covered[row * side + col] = 1;
+        if (col < 0 || col >= side || row < 0 || row >= side) continue;
+        const int cellIdx = row * side + col;
+        if (!covered[cellIdx]) {
+            covered[cellIdx] = 1;
+            maskHash ^= static_cast<std::uint64_t>(cellIdx + 1) * 1099511628211ull;
+        }
         visible = true;
     }
     if (!visible) return;
-    if (!fireTex_) {
-        fireTex_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32,
-                                     SDL_TEXTUREACCESS_STREAMING, textureSide, textureSide);
-        if (!fireTex_) return;
-        SDL_SetTextureBlendMode(fireTex_, SDL_BLENDMODE_BLEND);
-        SDL_SetTextureScaleMode(fireTex_, SDL_ScaleModeLinear);
+    maskHash ^= static_cast<std::uint64_t>(side) << 32;
+    maskHash ^= static_cast<std::uint64_t>(weapon) << 48;
+
+    ++fireFrameCounter_;
+    FireTexSlot* chosen = nullptr;
+    for (auto& slot : firePool_) {
+        if (slot.valid && std::abs(slot.seed - seed) < 1e-4f &&
+            std::abs(slot.x - x) < 1.0f && std::abs(slot.y - y) < 1.0f) {
+            chosen = &slot;
+            break;
+        }
+    }
+    if (!chosen) {
+        // 选择空槽或最久未使用的槽位
+        chosen = &firePool_[0];
+        for (auto& slot : firePool_) {
+            if (!slot.valid) { chosen = &slot; break; }
+            if (slot.lastUsedFrame < chosen->lastUsedFrame) chosen = &slot;
+        }
+        chosen->valid = true;
+        chosen->seed = seed;
+        chosen->x = x;
+        chosen->y = y;
+        chosen->lastAge = -10.0f;
+        chosen->maskHash = 0;
+    }
+    chosen->lastUsedFrame = fireFrameCounter_;
+
+    if (!chosen->tex) {
+        chosen->tex = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32,
+                                        SDL_TEXTUREACCESS_STREAMING, textureSide, textureSide);
+        if (!chosen->tex) return;
+        SDL_SetTextureBlendMode(chosen->tex, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(chosen->tex, SDL_ScaleModeLinear);
+        chosen->lastAge = -10.0f;
+    }
+
+    // 30Hz 动画节流 + 可见掩码变化即刻重烘，避免 60~240Hz 下每帧重复 LockTexture 与 41k 次噪声采样
+    const bool needRebuild = (chosen->maskHash != maskHash) ||
+                             (std::abs(age - chosen->lastAge) >= (1.0f / 30.0f)) ||
+                             (life < 0.7f && std::abs(age - chosen->lastAge) >= (1.0f / 45.0f));
+    if (!needRebuild) {
+        SDL_RenderCopyF(renderer_, chosen->tex, nullptr, &dst);
+        return;
     }
 
     void* locked = nullptr;
     int pitch = 0;
-    if (SDL_LockTexture(fireTex_, nullptr, &locked, &pitch) != 0) return;
+    if (SDL_LockTexture(chosen->tex, nullptr, &locked, &pitch) != 0) return;
     const auto maskAt = [&](int col, int row) -> float {
         if (col < 0 || row < 0 || col >= side || row >= side) return 0;
         return covered[row * side + col];
@@ -1741,13 +1955,17 @@ void CS2DRenderer::DrawFireCells(const std::vector<Vec2>& cells, float x, float 
                                            (.73f + .27f * heat));
         }
     }
-    SDL_UnlockTexture(fireTex_);
-    SDL_RenderCopyF(renderer_, fireTex_, nullptr, &dst);
+    SDL_UnlockTexture(chosen->tex);
+    chosen->lastAge = age;
+    chosen->maskHash = maskHash;
+    SDL_RenderCopyF(renderer_, chosen->tex, nullptr, &dst);
 }
 
-void CS2DRenderer::DrawFlashOverlay(Uint8 alpha) {
+void CS2DRenderer::DrawFlashOverlay(Uint8 alpha, bool dim) {
     if (!renderer_ || alpha == 0) return;
-    SDL_SetRenderDrawColor(renderer_, 255, 255, 255, alpha);
+    SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+    const Uint8 level = dim ? 96 : 255;
+    SDL_SetRenderDrawColor(renderer_, level, level, level, alpha);
     SDL_Rect full = { 0, 0, viewW_, viewH_ };
     SDL_RenderFillRect(renderer_, &full);
 }
@@ -1793,22 +2011,15 @@ void CS2DRenderer::DrawBackpackC4(float worldX, float worldY, float size, float 
 void CS2DRenderer::DrawHitMarker(float screenX, float screenY, float scale, Uint8 alpha, SDL_Color color) {
     if (!renderer_ || alpha == 0) return;
 
-    const float inner = 4.0f * scale;
-    const float outer = 9.0f * scale;
-
-    SDL_SetRenderDrawColor(renderer_, color.r, color.g, color.b, alpha);
-    for (float t = 0.0f; t < 2.0f; t += 1.0f) {
-        const float off = t * 0.5f;
-        // 左上 → 右下
-        SDL_RenderDrawLineF(renderer_, screenX - outer + off, screenY - outer + off,
-                            screenX - inner + off, screenY - inner + off);
-        SDL_RenderDrawLineF(renderer_, screenX + inner + off, screenY + inner + off,
-                            screenX + outer + off, screenY + outer + off);
-        // 右上 → 左下
-        SDL_RenderDrawLineF(renderer_, screenX + outer + off, screenY - outer + off,
-                            screenX + inner + off, screenY - inner + off);
-        SDL_RenderDrawLineF(renderer_, screenX - inner + off, screenY + inner + off,
-                            screenX - outer + off, screenY + outer + off);
+    const float inner = 4.f * scale, outer = 9.f * scale;
+    const float stroke = std::max(1.f, 1.55f * scale);
+    SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+    color.a = alpha;
+    for (int x : {-1, 1}) for (int y : {-1, 1}) {
+        const SDL_FPoint a{screenX + x * inner, screenY + y * inner};
+        const SDL_FPoint b{screenX + x * outer, screenY + y * outer};
+        DrawSoftSegment(renderer_, a, b, stroke + 1.8f, 0, {10, 13, 19, Uint8(alpha * .72f)});
+        DrawSoftSegment(renderer_, a, b, stroke, 0, color);
     }
 }
 
@@ -1816,6 +2027,7 @@ void CS2DRenderer::DrawHitMarker(float screenX, float screenY, float scale, Uint
 void CS2DRenderer::DrawDamageVignette(Uint8 alpha) {
     if (!renderer_ || alpha == 0) return;
 
+    SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
     const int bands = 6;
     const int maxThick = 56;
     for (int i = 0; i < bands; ++i) {
@@ -1852,9 +2064,43 @@ void CS2DRenderer::DrawVisionFogUnion(const VisibilityQuery::Observer* observers
     const std::array<float, 6> fogView = {
         cameraX_, cameraY_, zoom_, vis_.VisionRadius(), vis_.ConeAngleDeg(), fogOpacity
     };
+    // 将烟雾状态（位置/半径/不透明度/爆破缺口/弹孔，弹孔按 60Hz 量化）纳入缓存签名，
+    // 使高刷屏与静态帧在有烟雾时也能复用视野雾纹理，避免每帧重复 129,600 次 CPU 射线投射。
+    std::uint64_t smokeSig = 0;
+    if (!clearAir) {
+        auto mix = [](std::uint64_t& h, std::uint64_t v) {
+            h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+        };
+        smokeSig = static_cast<std::uint64_t>(smoke.size()) + 1ull;
+        for (const auto& c : smoke) {
+            mix(smokeSig, static_cast<std::uint64_t>(std::lround(c.x * 2.0f)));
+            mix(smokeSig, static_cast<std::uint64_t>(std::lround(c.y * 2.0f)));
+            mix(smokeSig, static_cast<std::uint64_t>(std::lround(c.inverseRadiusSq * 1e6f)));
+            mix(smokeSig, static_cast<std::uint64_t>(std::lround(c.opacity * 64.0f)));
+            if (c.blasts) {
+                mix(smokeSig, static_cast<std::uint64_t>(c.blasts->size()) | 0xB1A50000ull);
+                for (const auto& b : *c.blasts) {
+                    mix(smokeSig, static_cast<std::uint64_t>(std::lround(b.x)) ^
+                                  (static_cast<std::uint64_t>(std::lround(b.y)) << 16) ^
+                                  (static_cast<std::uint64_t>(std::lround(b.remaining * 30.0f)) << 32));
+                }
+            }
+            if (c.bulletHoles) {
+                mix(smokeSig, static_cast<std::uint64_t>(c.bulletHoles->size()) | 0x401E0000ull);
+                for (const auto& h : *c.bulletHoles) {
+                    mix(smokeSig, static_cast<std::uint64_t>(std::lround(h.x1)) ^
+                                  (static_cast<std::uint64_t>(std::lround(h.y1)) << 16) ^
+                                  (static_cast<std::uint64_t>(std::lround(h.age * 60.0f)) << 32));
+                    mix(smokeSig, static_cast<std::uint64_t>(std::lround(h.x2)) ^
+                                  (static_cast<std::uint64_t>(std::lround(h.y2)) << 16) ^
+                                  (static_cast<std::uint64_t>(std::lround(h.radius * 64.0f)) << 32));
+                }
+            }
+        }
+    }
     const SDL_Rect viewport = {0, 0, viewW_, viewH_};
-    // In clear air only the camera, observer and fog settings affect the mask.
-    if (clearAir && cachedFogView_ == fogView && cachedFogObservers_.size() == count &&
+    const bool sameSmoke = (cachedFogHadSmoke_ == !clearAir) && (clearAir || cachedFogSmokeSig_ == smokeSig);
+    if (sameSmoke && cachedFogView_ == fogView && cachedFogObservers_.size() == count &&
         std::equal(cachedFogObservers_.begin(), cachedFogObservers_.end(), observers,
             [](const auto& a, const auto& b) { return a.x == b.x && a.y == b.y && a.angle == b.angle; })) {
         SDL_RenderCopy(renderer_, visionTex_, nullptr, &viewport);
@@ -1876,9 +2122,9 @@ void CS2DRenderer::DrawVisionFogUnion(const VisibilityQuery::Observer* observers
                 continue;
             }
             const auto sight = vis_.ComputeSmokeSight(observers, count, smoke, worldX, worldY);
-            float cloudClear = 1.0f;
+            float cloudClear = 1.0f, wake = 0.f;
             for (const auto& cloud : smoke)
-                cloudClear *= 1.0f - cloud.DensityAt(worldX, worldY);
+                cloudClear *= 1.0f - cloud.DensityAt(worldX, worldY, &wake);
 
             // The ray already includes the density at its destination. Allocate
             // that part to cloud color and use the remaining occlusion as shadow.
@@ -1888,7 +2134,7 @@ void CS2DRenderer::DrawVisionFogUnion(const VisibilityQuery::Observer* observers
             const float cloudWeight = 1.0f - cloudClear;
             const float opacity = fogWeight + obscuredWeight + cloudWeight;
             const float cloudGray = cloudWeight > 0.0f
-                ? 184.0f + 20.0f * SmokeNoise(worldX * .065f, worldY * .065f) : 0.0f;
+                ? 184.0f + 20.0f * SmokeNoise(worldX * .065f, worldY * .065f) + 38.f * wake : 0.0f;
             const auto channel = [&](float fog, float cloud) -> Uint8 {
                 if (opacity <= 0.0f) return 0;
                 return static_cast<Uint8>(std::lround((fog * (fogWeight + obscuredWeight) +
@@ -1901,9 +2147,11 @@ void CS2DRenderer::DrawVisionFogUnion(const VisibilityQuery::Observer* observers
         }
     }
 
-    if (SDL_UpdateTexture(visionTex_, nullptr, visionPixels_.data(), maskW_ * 4) == 0 && clearAir) {
+    if (SDL_UpdateTexture(visionTex_, nullptr, visionPixels_.data(), maskW_ * 4) == 0) {
         cachedFogView_ = fogView;
         cachedFogObservers_.assign(observers, observers + count);
+        cachedFogHadSmoke_ = !clearAir;
+        cachedFogSmokeSig_ = smokeSig;
     }
     SDL_RenderCopy(renderer_, visionTex_, nullptr, &viewport);
     lastFogMs_ = static_cast<float>((SDL_GetPerformanceCounter() - fogStart) * 1000.0 / SDL_GetPerformanceFrequency());
@@ -2020,6 +2268,17 @@ void CS2DRenderer::DrawRadarHUD(float playerX, float playerY, float playerAngle,
             dot(p,dotRadius,{d.r,d.g,d.b,d.alpha});
             continue;
         }
+        if (d.shape == RadarDot::Shape::Enemy) {
+            const int radius = std::max(3, int(dotRadius) + 1);
+            for (int edge : {1, 0}) {
+                SDL_SetRenderDrawColor(renderer_, edge ? 12 : d.r, edge ? 16 : d.g, edge ? 22 : d.b, d.alpha);
+                for (int y = -radius-edge; y <= radius+edge; ++y) {
+                    const float span = (y + radius + edge) * .55f + edge;
+                    SDL_RenderDrawLineF(renderer_, p.x-span, p.y+y, p.x+span, p.y+y);
+                }
+            }
+            continue;
+        }
         if (d.shape == RadarDot::Shape::TacticalPing) {
             const float cross = std::max(3.5f, 4.5f * hudScale);
             SDL_SetRenderDrawColor(renderer_, d.r, d.g, d.b, d.alpha);
@@ -2037,17 +2296,19 @@ void CS2DRenderer::DrawRadarHUD(float playerX, float playerY, float playerAngle,
         }
         const float radius = std::max(3.5f, 5.0f*hudScale);
         // 携带者与掉落的 C4 都用真实 C4 素材的小图标表示（取代旧的菱形/方块标记）。
-        // 携带者图标叠在本方小圆点之上，掉落物则单独一枚略大的图标。
+        // 方框标记 C4，掉落时叠加脉冲环。
         if (d.shape == RadarDot::Shape::Carrier || d.shape == RadarDot::Shape::DroppedBomb) {
             const int c4Id = static_cast<int>(WeaponId::C4);
             SDL_Texture* icon = nullptr;
             if (c4Id < static_cast<int>(weaponIcons_.size())) icon = weaponIcons_[c4Id];
             if (!icon && c4Id < static_cast<int>(weaponSprites_.size())) icon = weaponSprites_[c4Id];
             const bool dropped = d.shape == RadarDot::Shape::DroppedBomb;
-            if (dropped) {
-                dot(p, dotRadius + 1, {8, 12, 16, d.alpha});
-                dot(p, dotRadius, {255, 170, 60, d.alpha});
-            }
+            const float half = std::max(5.f,(dropped?7.f:6.f)*hudScale);
+            const SDL_FRect frame{p.x-half,p.y-half,2*half,2*half};
+            SDL_SetRenderDrawColor(renderer_,13,18,23,d.alpha);
+            SDL_RenderFillRectF(renderer_,&frame);
+            SDL_SetRenderDrawColor(renderer_,255,191,74,d.alpha);
+            SDL_RenderDrawRectF(renderer_,&frame);
             if (icon) {
                 int tw = 0, th = 0;
                 if (SDL_QueryTexture(icon, nullptr, nullptr, &tw, &th) == 0 && tw > 0 && th > 0) {

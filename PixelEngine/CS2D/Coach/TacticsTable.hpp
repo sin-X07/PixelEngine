@@ -52,6 +52,8 @@ struct TacticsTable {
         {Tuning::BotFovRadiusMul[3], Tuning::BotFovAngleMul[3], Tuning::BotReactionSecs[3], Tuning::AimSettleSecs[3]}
     }};
     int botProfile = 4;
+    bool closerHoldShort = false;
+    bool closerHoldStandard = false;
     bool loaded = false;
     std::string mapId;
     std::map<std::string,std::string> saveAreas;
@@ -77,6 +79,7 @@ struct TacticsTable {
     void Load(const std::string& path, const std::string& id) {
         loaded = false;
         botProfile = 4;
+        closerHoldShort = closerHoldStandard = false;
         mapId  = id;
         areas.clear();
         slots.clear();
@@ -91,6 +94,8 @@ struct TacticsTable {
         IniFile ini = IniFile::Load(path);
         if (!ini.IsLoaded()) return;   // 没表 = 用代码默认，正常情况
 
+        closerHoldShort = ini.GetBool("postplant", "CloserHoldShort", false);
+        closerHoldStandard = ini.GetBool("postplant", "CloserHoldStandard", false);
         botProfile = std::clamp(ini.GetInt("perception", "Profile", botProfile), 0, 7);
         for (int d = 0; d < 4; ++d) {
             const std::string section = "perception." + std::to_string(d);

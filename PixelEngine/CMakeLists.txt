@@ -130,6 +130,7 @@ set(PIXEL_SIM_SOURCES
     CS2D/CS2DGame.cpp
     CS2D/CS2DGameRound.cpp
     CS2D/CS2DGameCombat.cpp
+    CS2D/Practice.cpp
     CS2D/CS2DGameBots.cpp
     CS2D/CS2DGameSound.cpp
     CS2D/CS2DGameBomb.cpp
@@ -185,7 +186,7 @@ add_library(PixelServerCore STATIC ${PIXEL_SERVER_CORE_SOURCES})
 target_include_directories(PixelServerCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(PixelServerCore PUBLIC PixelSim PixelNet)
 if(WIN32)
-    target_link_libraries(PixelServerCore PUBLIC winhttp)
+    target_link_libraries(PixelServerCore PUBLIC winhttp bcrypt)
 endif()
 
 # ---- 独立无头专用服务器 PixelServer ----
@@ -423,6 +424,9 @@ option(BUILD_DEV_REPLAY_TOOLS "Build dev-only determinism/replay runner" OFF)
 if(BUILD_DEV_REPLAY_TOOLS)
     # 让 EngineApp 编译 --record 输入录制代码（生产构建不定义，代码完全不存在）
     target_compile_definitions(EngineApp PRIVATE PIXEL_DEV_REPLAY)
+    add_executable(side_balance "../tools/dev_replay/side_balance.cpp")
+    target_link_libraries(side_balance PRIVATE PixelSim)
+    add_dependencies(side_balance SyncEngineAssets)
     add_executable(dev_replay_runner
         ${LLM_SOURCES}
         "${CMAKE_CURRENT_SOURCE_DIR}/../tools/dev_replay/dev_replay_runner.cpp"

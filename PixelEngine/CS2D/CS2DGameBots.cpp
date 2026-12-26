@@ -205,7 +205,7 @@ void CS2DSimulation::SetBotGoal(size_t i, float x, float y,
     if (ai.lookAngle < -90.0f) {
         float ex = 0.0f, ey = 0.0f;
         if (EnemySpawnCentroid(actors_[i].team, ex, ey)) {
-            ai.lookAngle = std::atan2(ey - actors_[i].y, ex - actors_[i].x);
+            ai.lookAngle = std::atan2(ey - y, ex - x);
         }
     }
 
@@ -745,6 +745,10 @@ void CS2DSimulation::UpdateBOTs(float dt) {
         for (int r = 0; r < n; ++r) recoverers.push_back(cands[r].second);
     }
 
+    // 下包后每帧仅计算一次拆包手与掩护手，避免在每个 BOT 循环中重复全队遍历与视野查询
+    const ActorId frameDefuserId = (mode_ == MatchMode::BombDefusal && bombPlanted_) ? PickDefuseBot() : kInvalidActorId;
+    const ActorId frameCoverId   = (frameDefuserId != kInvalidActorId) ? PickCoverBot(frameDefuserId) : kInvalidActorId;
+
     for (size_t i = 0; i < actors_.size(); ++i) {
         auto& bot = actors_[i];
         if (!bot.IsBot() || !bot.alive) continue;
@@ -753,6 +757,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
         auto& ai = AiAt(i);
         const bool prevScoped = ai.scoped;
         ai.scoped = false;
+        ai.wantPlant = false;
         const auto& perception = tactics_.perception[std::clamp(ai.difficulty, 0, 3)];
         bot.RecoverBallistics(dt);
         if (bot.shootCooldown > 0.0f) bot.shootCooldown = std::max(0.0f, bot.shootCooldown - dt);
@@ -863,9 +868,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
             // 2) #13 CT 拆包烟掩护
             if (!utilityActedThisFrame && mode_ == MatchMode::BombDefusal && bombPlanted_ &&
                 !defuseSmokeUsed_ && bot.team == Team::CT && bot.CountGrenade(WeaponId::GrenadeSmoke) > 0) {
-                const ActorId defId = PickDefuseBot();
-                const ActorId covId = PickCoverBot(defId);
-                if (bot.id == defId || bot.id == covId) {
+                if (bot.id == frameDefuserId || bot.id == frameCoverId) {
                     const float bd = std::hypot(bombX_ - bot.x, bombY_ - bot.y);
                     if (bd >= 150.0f && bd <= 520.0f && SmokeOpacityAt(bombX_, bombY_) < 0.20f) {
                         float ang = 0.0f;
@@ -982,9 +985,12 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                                       << static_cast<int>(ai.utilY) << ")" << std::endl;
                         }
                     }
-                    else if (!ai.utilThrowFailed) {
-                        ai.utilThrowFailed = true;
-                        ++counters_.nadePlanFails;
+                    else {
+                        ai.nadeThrowLockTimer = 1.5f;
+                        if (!ai.utilThrowFailed) {
+                            ai.utilThrowFailed = true;
+                            ++counters_.nadePlanFails;
+                        }
                     }
                 }
             }
@@ -1026,23 +1032,28 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                 continue;
             }
         }
-        // 假拆后的蹲点诱敌窗口：原地架枪观察，不急着乱走
+        // 假拆后的蹲点诱敌窗口：原地架枪观察，不急着乱走；但若挨打或踩火则立刻中止假拆
         if (ai.fakeDefuseHoldTimer > 0.0f) {
+            bool inFireHazard = false;
+            for (const auto& f : fires_) {
+                if (FireContains(f, bot.x, bot.y)) { inFireHazard = true; break; }
+            }
             float d = 0.0f;
-            if (!FindVisibleEnemy(bot, d)) {
+            if (!inFireHazard && ai.lastHitTimer <= 0.0f && !FindVisibleEnemy(bot, d)) {
                 UpdateBotWatch(bot, ai, dt);
                 bot.vx = bot.vy = 0.0f;
                 continue;
             }
-            // 一旦假拆钓出了敌人，立刻结束等候窗口投入交火！
+            // 一旦假拆钓出了敌人、受击或踩火，立刻结束等候窗口投入交火/避险！
             ai.fakeDefuseHoldTimer = 0.0f;
         }
 
-        // 最近挨打：先把朝向转回威胁来源
+        // 最近挨打：先把朝向转回威胁来源（仅在看不到目标时由下方逻辑接管，避免对枪时锁死瞄准 2s）
         if (ai.lastHitTimer <= 0.0f && ai.alertTimer <= 0.0f) {
             for (auto& alert : ai.alerts) if (alert.enemyId == kAlertSoundSentinel) alert = {};
         }
-        if (Tuning::BotTurnOnHit > 0.0f && !ai.defusing && ai.lastHitTimer > 0.0f && ai.flashDodgeTimer <= 0.0f) {
+        if (Tuning::BotTurnOnHit > 0.0f && !ai.defusing && ai.lastHitTimer > 0.0f &&
+            ai.flashDodgeTimer <= 0.0f && !ai.hadTarget) {
             const float tdx = ai.threatX - bot.x;
             const float tdy = ai.threatY - bot.y;
             if (tdx * tdx + tdy * tdy > 1.0f) {
@@ -1111,6 +1122,9 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                                   targetDist > 220.0f;
         if (wantScopeNow && !prevScoped) ai.sniperScopeTimer = 0.15f;
         ai.scoped = wantScopeNow;
+        bot.scoped = ai.scoped;
+        bot.scopeLevel = ai.scoped ? 1 : 0;
+        bot.scopeEngagement = ai.scoped ? 1.0f : 0.0f;
         bot.aimDistance = std::max(targetDist, 0.001f);
         const Player* target = visibleTarget;
         if (visibleTarget) {
@@ -1141,9 +1155,12 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                     const ActorId id = ActorIdOf(*sm.who);
                     ai.Perceive(id, clockSec_, perception.reaction);
 
-                    heardSound = true;
-                    target      = sm.who;
-                    targetDist  = sdist;
+                    // 已有眼前可见敌人时保留当前交火目标，防止被隔墙下包/拆包声覆盖导致原地失明停火
+                    if (!visibleTarget || visibleTarget == sm.who) {
+                        heardSound = true;
+                        target      = sm.who;
+                        targetDist  = sdist;
+                    }
                     if (ai.heardLogCooldown <= 0.0f) {
                         ai.heardLogCooldown = 2.0f;
                         std::cout << "[Bot] #" << i
@@ -1253,6 +1270,8 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                                : 0.f);
                 if (!finishFirst && currentRisk > 3) {
                     float best = currentRisk, escapeX = bot.x, escapeY = bot.y;
+                    static thread_local std::vector<PathFinder::Point> route;
+                    int astarBudget = 3; // 优先测试直线直达方向，非直视最多跑 3 次 A*，防止躲雷尖峰卡顿
                     for (int direction = 0; direction < 16; ++direction) {
                         const float angle = direction * 6.2831853f / 16;
                         Player probe = bot;
@@ -1268,11 +1287,17 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                                                fireRadius
                                        ? 80.f
                                        : 0.f);
-                        std::vector<PathFinder::Point> route;
-                        if (pathFinder_.HasLineOfSight(bot.x, bot.y, probe.x, probe.y))
+                        // 终点风险已经不优于当前最优解：直接剪枝跳过寻路
+                        if (risk >= best) continue;
+                        route.clear();
+                        if (pathFinder_.HasLineOfSight(bot.x, bot.y, probe.x, probe.y)) {
                             route.push_back({probe.x, probe.y});
-                        else if (!pathFinder_.FindPath(bot.x, bot.y, probe.x, probe.y, route))
-                            continue;
+                        } else {
+                            if (astarBudget <= 0) continue;
+                            --astarBudget;
+                            if (!pathFinder_.FindPath(bot.x, bot.y, probe.x, probe.y, route))
+                                continue;
+                        }
                         Player atExplosion = bot;
                         float remainingTravel = std::max(0.0f, hazard->fuse) * Tuning::BotMoveSpeed;
                         float routeLength = 0, pathX = bot.x, pathY = bot.y;
@@ -1474,6 +1499,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                 const bool mustForcePlant = (round_.IsLive() && GetRoundRemaining() < 16.0f) ||
                                             (AliveCount(Team::T) <= 1);
                 if (safePlant || mustForcePlant) {
+                    ai.wantPlant = true;
                     bot.vx = bot.vy = 0.0f;
                     continue;
                 }
@@ -1713,12 +1739,22 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                 bot.alive && !ai.saveGun && bot.defuseProgress <= 0.0f) {
                 const int aliveCT = AliveCount(Team::CT);
                 const int aliveT = AliveCount(Team::T);
-                // #16 用 A* 真实路径长度评估跑回拆包耗时，而非穿墙直线距离
-                const float pathDist = PathLengthBetween(bot.x, bot.y, bombX_, bombY_);
-                const float travel = (pathDist < 1e8f ? pathDist : std::hypot(bot.x - bombX_, bot.y - bombY_)) / Tuning::BotMoveSpeed;
-                const bool tooLate = bombTimer_ < travel + (bot.hasDefuseKit ? 4.f : 10.f);
                 const bool outnumbered = aliveCT <= Tuning::SaveGunMaxAliveCT && aliveT >= Tuning::SaveGunMinAliveT;
-                if (outnumbered || (tooLate && WeaponDB::Get(bot.weapons[0]).price >= 1200)) {
+                bool tooLate = false;
+                if (!outnumbered && WeaponDB::Get(bot.weapons[0]).price >= 1200) {
+                    const float defuseNeed = bot.hasDefuseKit ? 4.f : 10.f;
+                    const float straightDist = std::hypot(bot.x - bombX_, bot.y - bombY_);
+                    const float minTravel = straightDist / Tuning::BotMoveSpeed;
+                    // 仅当存在来不及回防的风险窗口（直距下界不足，或残余时间 < 直距2.5倍+拆包时间）时才运行全图 A*
+                    if (bombTimer_ < minTravel + defuseNeed) {
+                        tooLate = true;
+                    } else if (bombTimer_ < minTravel * 2.5f + defuseNeed + 2.0f) {
+                        const float pathDist = PathLengthBetween(bot.x, bot.y, bombX_, bombY_);
+                        const float travel = (pathDist < 1e8f ? pathDist : straightDist) / Tuning::BotMoveSpeed;
+                        tooLate = bombTimer_ < travel + defuseNeed;
+                    }
+                }
+                if (outnumbered || tooLate) {
                     ai.saveGun = true;
                     float x = 0, y = 0;
                     Vec2 anchor;
@@ -1811,6 +1847,23 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                                 }
                             }
                         }
+                        // 外圈被遮挡时先收近找可见角度，进入撤离时段仍走原有外圈。
+                        const bool closerHold = IsShortMatch() ? tactics_.closerHoldShort : tactics_.closerHoldStandard;
+                        if (closerHold && bombTimer_ > Tuning::BombEvacSeconds &&
+                            !visibility_.HasLineOfSight(destX, destY, bombX_, bombY_)) {
+                            for (int j = 0; j < 16; ++j) {
+                                const float a = kRing[(i + j) % 8];
+                                const float radius = Tuning::BombHoldRing * (j < 8 ? .67f : .45f);
+                                const float x = bombX_ + std::cos(a) * radius;
+                                const float y = bombY_ + std::sin(a) * radius;
+                                if (pathFinder_.IsWalkableWorld(x, y) &&
+                                    visibility_.HasLineOfSight(x, y, bombX_, bombY_)) {
+                                    destX = x;
+                                    destY = y;
+                                    break;
+                                }
+                            }
+                        }
                         if (!visibleTarget && ai.lookAngle < -90.0f) {
                             ai.lookAngle = std::atan2(bombY_ - destY, bombX_ - destX);
                         }
@@ -1834,8 +1887,8 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                     // P0-3：拆包手 + 架枪手双人组——掩护手站在炸弹与最近敌情方向
                     // 之间（DefuseCoverDist 处），既架住入口，又能在拆包手被打断
                     // 时一步上前接替（220px 拆包近点统计内）。
-                    const ActorId defuser = PickDefuseBot();
-                    const ActorId cover = PickCoverBot(defuser);
+                    const ActorId defuser = frameDefuserId;
+                    const ActorId cover = frameCoverId;
                     if (defuser == bot.id) {
                         destX = bombX_;
                         destY = bombY_;
@@ -2051,8 +2104,9 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                     for (int t = 0; t < 12; ++t) {
                         float rx = 0.0f, ry = 0.0f;
                         if (holdPost) {
-                            rx = ai.planHoldX + static_cast<float>(rng_() % 181) - Tuning::PatrolHoldSpread;
-                            ry = ai.planHoldY + static_cast<float>(rng_() % 181) - Tuning::PatrolHoldSpread;
+                            const int span = static_cast<int>(Tuning::PatrolHoldSpread) * 2 + 1;
+                            rx = ai.planHoldX + static_cast<float>(rng_() % span) - Tuning::PatrolHoldSpread;
+                            ry = ai.planHoldY + static_cast<float>(rng_() % span) - Tuning::PatrolHoldSpread;
                         } else if (hasEnemyCentroid) {
                             rx = ecx + static_cast<float>(rng_() % 521) * 2.0f - 520.0f;
                             ry = ecy + static_cast<float>(rng_() % 521) * 2.0f - 520.0f;
@@ -2338,9 +2392,9 @@ void CS2DSimulation::UpdateBOTs(float dt) {
         }
 
         // 提前决策理想瞄准点（Head vs Body + AimSettle 收敛）与交战朝向
+        // 实时可见敌人始终由追踪瞄准主导，不再被 lastHitTimer 锁死到 2s 前的中弹点
         float aimRatioTolRad = Tuning::BotAimToleranceByDiffDeg[botDiff] * (Tuning::Pi / 180.0f);
-        if (canSee && target && (ai.lastHitTimer <= 0.0f || Tuning::BotTurnOnHit <= 0.0f) &&
-            ai.flashDodgeTimer <= 0.0f) {
+        if (canSee && target && ai.flashDodgeTimer <= 0.0f) {
             const auto exposed = QueryBodyVisibility(bot, *target);
             Vec2 finalAim{aimX, aimY};
             const bool canHeadshotWeapon = (WeaponDB::GetHeadshotStats(def.id) != nullptr) &&
@@ -2434,10 +2488,10 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                                                      : (1.35f + 0.35f * tapBias);
         }
 
-        // 枪口未大致对准目标前不盲目开火
+        // 枪口未大致对准目标前不盲目开火（使用含后坐力偏移的 EffectiveAim，避免压枪越准越误触发停火）
         if (shouldShoot && target && def.cls != WeaponClass::Melee) {
             const float targetAng = std::atan2(aimY - bot.y, aimX - bot.x);
-            const float aimErr = std::abs(std::remainder(targetAng - bot.aimAngle, 6.28318531f));
+            const float aimErr = std::abs(std::remainder(targetAng - bot.EffectiveAim(), 6.28318531f));
             const float tol = (def.cls == WeaponClass::Sniper) ? std::max(aimRatioTolRad, 0.08f) : aimRatioTolRad;
             if (aimErr > tol) shouldShoot = false;
         }
@@ -2510,8 +2564,26 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                  visibility_.HasLineOfSight(bot.x, bot.y, target->x, target->y)) {
             if (bot.shootCooldown <= 0.0f) {
                 Player* struck = DamageOwner(targetId);
-                if (struck && ApplyDamage(*struck, static_cast<int>(def.damage * .33f), WeaponDB::ArmorPen(def.id)))
-                    OnCombatantKilled(*struck, &bot, def.id);
+                if (struck) {
+                    const int prevHp = struck->health;
+                    const bool armored = struck->armor > 0;
+                    const bool killed = ApplyDamage(*struck, static_cast<int>(def.damage * .33f), WeaponDB::ArmorPen(def.id));
+                    RecordDamage(*struck, bot.id, prevHp);
+                    if (struck->IsHuman() && struck->health < prevHp) {
+                        SimEvent dmg{};
+                        dmg.type = SimEventType::DamageTaken;
+                        dmg.targetId = struck->id;
+                        dmg.actorId = bot.id;
+                        dmg.dirX = bot.x - struck->x;
+                        dmg.dirY = bot.y - struck->y;
+                        dmg.amount = static_cast<float>(prevHp - struck->health);
+                        dmg.flagA = armored;
+                        dmg.flagB = false;
+                        EmitSimEvent(std::move(dmg));
+                    }
+                    if (killed)
+                        OnCombatantKilled(*struck, &bot, def.id);
+                }
                 bot.shootCooldown = def.cooldown * 1.5f * shootCooldownMul;
                 bot.shootAnimTimer = 0.12f;
                 EmitSound(SoundEventType::KnifeSwing, bot.x, bot.y, bot.team,
@@ -2523,13 +2595,16 @@ void CS2DSimulation::UpdateBOTs(float dt) {
         TraceBotDecision(i, target);
     }
 
-    // 死斗模式：BOT 阵亡后自动重生；团队模式由回合开始统一重生
+    // 死斗模式：BOT 阵亡后按独立重生计时器自动重生；团队模式由回合开始统一重生
     if (mode_ == MatchMode::DeathMatch) {
         for (size_t i = 0; i < actors_.size(); ++i) {
             auto& bot = actors_[i];
             if (bot.IsBot() && !bot.alive) {
-                ResetBotAi(i);
-                RespawnBOT(bot);
+                bot.respawnTimer = std::max(0.0f, bot.respawnTimer - dt);
+                if (bot.respawnTimer <= 0.0f) {
+                    ResetBotAi(i);
+                    RespawnBOT(bot);
+                }
             }
         }
     }

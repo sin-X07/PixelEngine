@@ -43,6 +43,7 @@ public:
     bool gameplayContext = false;
     bool uiConsumesMouse = true;
     bool helpRequested = false;
+    int practiceKey = -1;
     bool netDiagRequested = false;
     bool chatAllRequested = false;
     bool chatTeamRequested = false;

@@ -415,16 +415,31 @@ CS2DSimulation::BodyVisibility CS2DSimulation::QueryBodyVisibility(const Player 
     int count = 0;
     float closestBodyAim = target.size;
     const bool aimZones = observerIsBot && distance > .001f;
+
+    // 将观察者视野参数提到 600~1200 次像素采样循环之外（避免每像素重复拷贝 VisibilityQuery 与查找 AI）
+    VisibilityQuery sampleQuery = visibility_;
+    if (observerIsBot) {
+        sampleQuery.SetDistanceLimited(true);
+        sampleQuery.SetVisionRadius(maxVisionRadius);
+        sampleQuery.SetConeAngleDeg(cone);
+    }
+    const bool hasWorldQuery = sampleQuery.World() != nullptr;
+    auto canSeeSample = [&](float px, float py) -> bool {
+        if (SegmentBlockedBySmoke(observer.x, observer.y, px, py, blockDensity)) return false;
+        if (!hasWorldQuery) return true;
+        return sampleQuery.ComputeVisibility(observer.x, observer.y, observerAim, px, py) > 0.0f;
+    };
+
     const auto headCenter = BodyGeometry::Transform(pose.headCenter, target.x, target.y,
         target.size, targetAim, static_cast<int>(target.animState), target.animTimer);
-    if (aimZones && pose.HeadAt(pose.headCenter) && CanSeePoint(observer, headCenter.x, headCenter.y))
+    if (aimZones && pose.HeadAt(pose.headCenter) && canSeeSample(headCenter.x, headCenter.y))
         result.headAim = headCenter;
     float closestHeadAim = result.headAim ? 0.0f : target.size;
     const float cosine=std::cos(targetAim+Tuning::Pi*.5f), sine=std::sin(targetAim+Tuning::Pi*.5f);
     for (const auto local : pose.samples) {
         const Vec2 point{center.x+target.size*(local.x*cosine-local.y*sine),
                          center.y+target.size*(local.x*sine+local.y*cosine)};
-        if (!CanSeePoint(observer, point.x, point.y))
+        if (!canSeeSample(point.x, point.y))
             continue;
         const int x = static_cast<int>((local.x + .5f) * BodyGeometry::Resolution);
         const int y = static_cast<int>((local.y + .5f) * BodyGeometry::Resolution);
@@ -450,7 +465,8 @@ CS2DSimulation::BodyVisibility CS2DSimulation::QueryBodyVisibility(const Player 
     result.fraction = pose.samples.empty() ? 0 : static_cast<float>(count) / pose.samples.size();
     // Select an actual pixel in the largest connected exposed body region.
     int largest = 0;
-    std::vector<int> queue;
+    static thread_local std::vector<int> queue;
+    queue.reserve(512);
     for (int start = 0; start < static_cast<int>(visible.size()); ++start) {
         if (!visible[start])
             continue;
@@ -515,7 +531,7 @@ bool CS2DSimulation::CanSeePoint(const Player& observer, float x, float y) const
         query.SetDistanceLimited(true);
         query.SetVisionRadius(Tuning::BotVisionLongRangeBase * perception.radius * scopeMul);
         query.SetConeAngleDeg(Tuning::VisionConeDeg * perception.angle);
-        blockDensity = Tuning::SmokeBlockDensityByDiff[diff];
+        blockDensity = std::clamp(Tuning::SmokeBlockDensityByDiff[diff] + ai.personality.smokeThresholdOffset, 0.12f, 0.35f);
     }
     if (SegmentBlockedBySmoke(observer.x, observer.y, x, y, blockDensity)) return false;
     if (!query.World()) return true;

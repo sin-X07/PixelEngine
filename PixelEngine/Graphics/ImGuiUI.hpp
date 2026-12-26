@@ -25,8 +25,10 @@ private:
     SDL_Texture* controlGrain_ = nullptr;
     SDL_Texture* frostCapture_ = nullptr;
     SDL_Texture* frostTexture_ = nullptr;
+    SDL_Texture* frostCpuTexture_ = nullptr;
     int frostWidth_ = 0, frostHeight_ = 0;
     bool frostPrepared_ = false;
+    bool halftimeBackdrop_ = false;
     std::vector<Uint8> frostPixels_, frostScratch_, frostReadback_;
 
     bool RebuildFonts();
@@ -55,7 +57,11 @@ public:
 
     SDL_Texture* ControlGrain() const { return controlGrain_; }
     void BeginFrame();   // ImGui_ImplSDL2_NewFrame + ImGui_ImplSDLRenderer2_NewFrame + ImGui::NewFrame
-    void PrepareFrostedGlass();
+    void PrepareFrostedGlass(bool cacheHalftime = false);
+    SDL_Texture* HalftimeBackdrop(int w, int h) const {
+        return halftimeBackdrop_ && frostWidth_ == w/8 && frostHeight_ == h/8 ? frostTexture_ : nullptr;
+    }
+    void InvalidateHalftimeBackdrop() { halftimeBackdrop_ = false; }
     // 设置全局 UI 缩放（按逻辑尺寸烘焙字体 + 控件尺寸）
     void SetUiScale(float scale);
     // 设置逻辑画布到物理输出纹理的倍率（用于原生像素密度烘焙与 1:1 渲染）

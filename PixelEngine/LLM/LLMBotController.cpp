@@ -164,12 +164,17 @@ bool LLMBotController::Initialize(const LLMConfig& config) {
                          config.ctxTokens, config.parallelSlots,
                          host, port, config.ngl, config.threads)) {
 
-            // 4. 等待加载完成
+            // 4. 等待加载完成（startupWaitSec <= 0 表示非阻塞异步启动，由 WorkerLoop 懒检测接管）
+            if (config.startupWaitSec <= 0) {
+                std::cout << "[LLM] llama-server 已后台拉起，加载完成前由规则教练接管" << std::endl;
+                ready_ = false;
+                return true;
+            }
             std::cout << "[LLM] 等待模型加载 (最多 " << config.startupWaitSec << " 秒)..." << std::endl;
             // 轮询，而不是"一次长超时"：服务没开始监听时连接会立刻失败，
             // 单次长超时等于没等。
             const auto deadline = std::chrono::steady_clock::now() +
-                                  std::chrono::seconds(std::max(1, config.startupWaitSec));
+                                  std::chrono::seconds(config.startupWaitSec);
             bool healthy = false;
             while (std::chrono::steady_clock::now() < deadline) {
                 if (HealthCheck(2000)) { healthy = true; break; }
@@ -205,13 +210,19 @@ bool LLMBotController::Initialize(const LLMConfig& config) {
 
 // ---- Shutdown → 线程 + 子进程 ----
 void LLMBotController::Shutdown() {
-    running_ = false;
-    ready_ = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        running_ = false;
+        ready_ = false;
+        queue_.clear();
+    }
+    cv_.notify_all();
 
-    // 等待所有工作线程退出（已设置 WinHTTP 超时，不会无限阻塞）
+    // 等待所有工作线程退出
     for (auto& w : workers_) {
         if (w.joinable()) w.join();
     }
+    workers_.clear();
     activeWorkers_ = 0;
 
     if (killOnExit_) {
@@ -443,6 +454,17 @@ void LLMBotController::KillServer() {
 // ---- Decide ----
 
 
+void LLMBotController::EnsureWorkersLocked() {
+    if (!workers_.empty()) return;
+    running_ = true;
+    const int n = std::max(1, kWorkers_);
+    workers_.reserve(static_cast<size_t>(n));
+    activeWorkers_ = n;
+    for (int i = 0; i < n; ++i) {
+        workers_.emplace_back(&LLMBotController::WorkerLoop, this, i);
+    }
+}
+
 void LLMBotController::AskRaw(const std::string& systemPrompt, const std::string& userMessage,
                               int maxTokens, RawCallback callback, const std::string& tag,
                               const std::string& jsonSchema) {
@@ -460,18 +482,9 @@ void LLMBotController::AskRaw(const std::string& systemPrompt, const std::string
         req.schema    = jsonSchema;
         req.rawCb     = std::move(callback);
         queue_.push_back(std::move(req));
+        EnsureWorkersLocked();
     }
-    if (activeWorkers_.load() == 0) {
-        running_ = true;
-        workers_.resize(static_cast<size_t>(kWorkers_));
-        for (auto& th : workers_) {
-            if (th.joinable()) th.join();
-        }
-        activeWorkers_ = kWorkers_;
-        for (auto& th : workers_) {
-            th = std::thread(&LLMBotController::WorkerLoop, this);
-        }
-    }
+    cv_.notify_one();
 }
 
 bool LLMBotController::WaitIdle(int timeoutMs) {
@@ -489,17 +502,16 @@ bool LLMBotController::WaitIdle(int timeoutMs) {
     }
 }
 
-void LLMBotController::WorkerLoop() {
-    while (running_.load()) {
+void LLMBotController::WorkerLoop(int workerIdx) {
+    const int slotId = workerIdx % std::max(1, kWorkers_);
+    for (;;) {
         std::string body, tag, system, schema;
         int maxTokens = 260;
         RawCallback rawCb;
         {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (queue_.empty()) {
-                if (--activeWorkers_ <= 0) { activeWorkers_ = 0; running_ = false; }
-                break;
-            }
+            std::unique_lock<std::mutex> lock(mutex_);
+            cv_.wait(lock, [this]() { return !running_.load() || !queue_.empty(); });
+            if (!running_.load()) break;
             PendingRequest req = std::move(queue_.front());
             queue_.pop_front();
             body      = std::move(req.body);
@@ -510,13 +522,13 @@ void LLMBotController::WorkerLoop() {
             rawCb     = std::move(req.rawCb);
         }
 
-        busy_ = true;
         ++inFlight_;
+        busy_ = true;
         std::string raw;
 
         // 服务还没就绪（冷启动 7B 常见）：先快速探一次健康检查，
         // 没起来就立刻返回空回包，让教练马上回退规则，而不是干等 7 秒超时。
-        if (!ready_.load()) {
+        if (!ready_.load() && running_.load()) {
             static std::atomic<long long> lastCheckMs{0};
             const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -530,56 +542,54 @@ void LLMBotController::WorkerLoop() {
             }
         }
 
-        if (!ready_.load()) {
-            std::cout << "[LLM] 服务尚未就绪，本轮跳过（规则教练接管）" << std::endl;
+        if (!ready_.load() || !running_.load()) {
+            if (running_.load()) {
+                std::cout << "[LLM] 服务尚未就绪，本轮跳过（规则教练接管）" << std::endl;
+            }
         } else {
-        const bool useSchema = !schema.empty() && schemaSupported_.load();
-        std::string req = PromptBuilder::BuildRequestBodyEx(
-            system, body, maxTokens, temperature_, useSchema ? schema : std::string(), true, 0);
+            const bool useSchema = !schema.empty() && schemaSupported_.load();
+            std::string req = PromptBuilder::BuildRequestBodyEx(
+                system, body, maxTokens, temperature_, useSchema ? schema : std::string(), true, slotId);
 
-        int status = 0;
-        bool ok = DoHttpRequest(req, tag, raw, &status);
+            int status = 0;
+            bool ok = DoHttpRequest(req, tag, raw, &status);
 
-        // 只有「4xx 客户端错误」才说明真的不支持 schema；
-        // 5xx（模型还在加载）或超时不应该永久关掉结构化输出。
-        if (!ok && useSchema && status >= 400 && status < 500) {
-            if (schemaSupported_.exchange(false)) {
-                std::cout << "[LLM] 服务端拒绝 json_schema (HTTP " << status
-                          << ")，回退为普通 JSON 输出" << std::endl;
+            // 只有「4xx 客户端错误」才说明真的不支持 schema；
+            // 5xx（模型还在加载）或超时不应该永久关掉结构化输出。
+            if (!ok && running_.load() && useSchema && status >= 400 && status < 500) {
+                if (schemaSupported_.exchange(false)) {
+                    std::cout << "[LLM] 服务端拒绝 json_schema (HTTP " << status
+                              << ")，回退为普通 JSON 输出" << std::endl;
+                }
+                raw.clear();
+                const std::string req2 = PromptBuilder::BuildRequestBodyEx(
+                    system, body, maxTokens, temperature_, std::string(), true, slotId);
+                DoHttpRequest(req2, tag, raw);
+            } else if (ok && useSchema && !schemaLogged_.exchange(true)) {
+                std::cout << "[LLM] json_schema 结构化输出已生效" << std::endl;
             }
-            raw.clear();
-            const std::string req2 = PromptBuilder::BuildRequestBodyEx(
-                system, body, maxTokens, temperature_, std::string(), true, 0);
-            DoHttpRequest(req2, tag, raw);
-        } else if (ok && useSchema && !schemaLogged_.exchange(true)) {
-            std::cout << "[LLM] json_schema 结构化输出已生效" << std::endl;
+
+            // 非 4xx 的失败（超时 / 5xx / 连接问题）重试一次；退出中不再重试避免阻塞 Shutdown
+            if (!ok && running_.load() && !(useSchema && status >= 400 && status < 500)) {
+                std::cout << "[LLM] 请求失败(HTTP " << status << ")，重试一次" << std::endl;
+                raw.clear();
+                std::this_thread::sleep_for(std::chrono::milliseconds(400));
+                if (running_.load()) {
+                    const bool ok2 = DoHttpRequest(req, tag, raw, &status);
+                    if (!ok2) {
+                        std::cout << "[LLM] 重试仍失败(HTTP " << status << ")" << std::endl;
+                    }
+                }
+            }
         }
 
-        // 非 4xx 的失败（超时 / 5xx / 连接问题）重试一次：
-        // 冷启动 prefill 偶尔会超过接收超时，重试比丢掉这一回合的战术要好。
-        if (!ok && !(useSchema && status >= 400 && status < 500)) {
-            std::cout << "[LLM] 请求失败(HTTP " << status << ")，重试一次" << std::endl;
-            raw.clear();
-            std::this_thread::sleep_for(std::chrono::milliseconds(400));
-            const bool ok2 = DoHttpRequest(req, tag, raw, &status);
-            if (!ok2) {
-                std::cout << "[LLM] 重试仍失败(HTTP " << status << ")" << std::endl;
-            }
-        }
-        }  // if (ready_)
-        busy_ = false;
-
-        if (rawCb) rawCb(raw);
-        --inFlight_;
-
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (queue_.empty()) {
-                if (--activeWorkers_ <= 0) { activeWorkers_ = 0; running_ = false; }
-                break;
-            }
+        if (rawCb && running_.load()) rawCb(raw);
+        if (--inFlight_ <= 0) {
+            inFlight_ = 0;
+            busy_ = false;
         }
     }
+    --activeWorkers_;
 }
 
 // ---- DoHttpRequest (WinHTTP POST) ----
@@ -635,10 +645,17 @@ bool LLMBotController::DoHttpRequest(const std::string& requestBody,
     std::string resp;
     DWORD avail = 0;
     char buf[4096];
+    constexpr std::size_t kMaxRespBytes = 1024u * 1024u;
     while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
         DWORD toRead = (avail < sizeof(buf)) ? avail : sizeof(buf);
         DWORD rd = 0;
-        if (WinHttpReadData(hReq, buf, toRead, &rd)) resp.append(buf, rd);
+        if (!WinHttpReadData(hReq, buf, toRead, &rd) || rd == 0) break;
+        if (resp.size() + rd > kMaxRespBytes) {
+            std::cerr << "[LLM] HTTP 响应超过 1MB 上限，截断拒绝" << std::endl;
+            WinHttpCloseHandle(hReq); WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
+            return false;
+        }
+        resp.append(buf, rd);
     }
 
     if (outStatus) {

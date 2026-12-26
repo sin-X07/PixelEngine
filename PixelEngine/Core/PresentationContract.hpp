@@ -86,6 +86,7 @@ struct BulletVisualSegment {
     float remainingSeconds = 0.0f;
     float durationSeconds  = 0.08f;
     bool  impact = false;               // 实际碰撞终止；寿命/射程到期不算命中
+    std::uint8_t smokeTravel = 0;         // 穿烟段起点前的飞行距离，按 SmokeTravelUnit 分档
 };
 
 // 独立镜内放大参数，同帧镜内比例 = 主场景实际比例 × 档位倍率。

@@ -57,7 +57,10 @@ void CS2DSimulation::EmitSound(SoundEventType type, float x, float y, Team team,
             continue;
 
         const float dist = std::sqrt(d2);
-        const bool hostile = (team != Team::None) && (team != listener.team);
+        // 死斗模式全员互敌：不能只按 team 区分声源敌我，否则同色阵营的敌人发声会被忽略
+        const bool hostile = (mode_ == MatchMode::DeathMatch)
+            ? (sourceId < 0 || sourceId != listener.id)
+            : ((team != Team::None) && (team != listener.team));
 
         if (!hostile && !hazard)
             continue;

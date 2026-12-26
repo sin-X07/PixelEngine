@@ -603,7 +603,7 @@ std::string BuildStateDigest(const CS2DSimulation& game, Team team,
         o << "已下@" << (site.empty() ? "未知" : site)
           << " 倒计时" << static_cast<int>(game.GetBombTimer()) << "s"
           << " 拆包有钳4s/无钳10s";
-    } else if (game.PlayerHasC4()) {
+    } else if (team == Team::T && game.PlayerHasC4()) {
         o << "未下(玩家携带)";
     } else {
         o << "未下";
@@ -627,8 +627,8 @@ std::string BuildStateDigest(const CS2DSimulation& game, Team team,
             util += b.grenadeCount;
             const std::string a = world ? world->FindAreaAt(b.x, b.y) : std::string();
             if (!a.empty()) ++byArea[a];
-            for (WeaponId g : b.grenades) {
-                switch (g) {
+            for (int gi = 0; gi < b.grenadeCount && gi < CS2DSimulation::Player::MAX_GRENADES; ++gi) {
+                switch (b.grenades[static_cast<size_t>(gi)]) {
                     case WeaponId::GrenadeSmoke:      ++smoke;   break;
                     case WeaponId::GrenadeFlash:      ++flash;   break;
                     case WeaponId::GrenadeMolotov:
@@ -1159,6 +1159,17 @@ void CS2DSimulation::CoachDrainLlm() {
     for (const auto& r : got) {
         CoachState& st = CoachFor(r.team);
 
+        // 回包过期：必须先校验代际号，避免迟到旧回包误清除新一轮在途请求的 llmPending
+        if (r.gen < st.gen) {
+            std::cout << "[Coach] " << TeamName(r.team) << " LLM 回包过期(gen)，丢弃" << std::endl;
+            AuditCoach(r.team, "llm_drop_stale_gen", "llm_drop", "none",
+                       st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
+                       st.plan.source, st.plan.intent, st.plan.target,
+                       "resp_gen=" + std::to_string(r.gen) + ";cur_gen=" + std::to_string(st.gen));
+            TraceCoachDecision(r.team, "stale_gen");
+            continue;
+        }
+
         st.llmPending = false;
         st.llmAnswered = true;
         // 墙钟延迟（秒）：runner 里仿真时钟会被"等决策"冻住，不能用 clockSec_ 量
@@ -1170,16 +1181,6 @@ void CS2DSimulation::CoachDrainLlm() {
                                 std::chrono::steady_clock::now() - st.llmWallAt)
                                 .count() / 1000.0f;
 
-        // 回包过期：代际号 / 回合号 / 炸弹状态任一变化都丢弃
-        if (r.gen < st.gen) {
-            std::cout << "[Coach] " << TeamName(r.team) << " LLM 回包过期(gen)，丢弃" << std::endl;
-            AuditCoach(r.team, "llm_drop_stale_gen", "llm_drop", "none",
-                       st.plan.source, st.plan.intent, st.plan.target, st.stickyLlm,
-                       st.plan.source, st.plan.intent, st.plan.target,
-                       "resp_gen=" + std::to_string(r.gen) + ";cur_gen=" + std::to_string(st.gen));
-            TraceCoachDecision(r.team, "stale_gen");
-            continue;
-        }
         const std::string plantTarget = bombPlanted_ ? CoachBombSite(world_.get(), bombX_, bombY_) : "";
         if (st.llmRoundNo != round_.RoundNumber() || st.llmBombPlanted != bombPlanted_ ||
             st.llmPlantTarget != plantTarget) {
@@ -1276,7 +1277,12 @@ void CS2DSimulation::CoachDrainLlm() {
             continue;
         }
 
-        // ---- 计划自洽：target 与槽位必须匹配，否则回退到模板/规则 ----
+        // ---- 计划自洽：compact 模式若全部槽位为空也需先套用模板，避免沿用旧 intent 槽位 ----
+        const bool allSlotsEmpty = std::all_of(plan.slots.begin(), plan.slots.end(),
+                                               [](const SlotOrder& s) { return s.area.empty(); });
+        if (allSlotsEmpty) {
+            if (ApplySlotTemplate(r.team, plan)) plan.reshaped = true;
+        }
         if (!PlanTargetConsistent(r.team, plan)) {
             if (!ApplySlotTemplate(r.team, plan) || !PlanTargetConsistent(r.team, plan)) {
                 std::cout << "[Coach] " << TeamName(r.team)

@@ -51,12 +51,39 @@ inline Vec2 ToLocal(Vec2 point, Vec2 center, float size, float aim) {
 std::optional<float> HeadIntersection(const Pose& pose, Vec2 start, Vec2 end, Vec2 center,
                                       float size, float aim);
 
+struct FastSampler {
+    const Pose* pose = nullptr;
+    Vec2 center{};
+    float invSize = 1.0f;
+    float cosA = 1.0f;
+    float sinA = 0.0f;
+
+    static FastSampler Make(int sprite, int slot, float x, float y, float size, float aim,
+                            int animation, float timer) {
+        FastSampler fs;
+        fs.pose = &Get(sprite, slot);
+        fs.center = Transform({0, 0}, x, y, size, aim, animation, timer);
+        fs.invSize = (size > 1e-6f) ? (1.0f / size) : 0.0f;
+        const float angle = aim + 1.5707963268f;
+        fs.cosA = std::cos(angle);
+        fs.sinA = std::sin(angle);
+        return fs;
+    }
+
+    bool Contains(float px, float py) const {
+        const float dx = (px - center.x) * invSize;
+        const float dy = (py - center.y) * invSize;
+        const float lx = dx * cosA + dy * sinA;
+        const float ly = -dx * sinA + dy * cosA;
+        const float u = (lx + .5f) * Resolution;
+        const float v = (ly + .5f) * Resolution;
+        return u >= 0 && v >= 0 && u < Resolution && v < Resolution &&
+               pose->alpha[static_cast<int>(v) * Resolution + static_cast<int>(u)] >= 32;
+    }
+};
+
 inline bool Contains(int sprite, int slot, float x, float y, float size, float aim, int animation,
                      float timer, float px, float py) {
-    const auto center = Transform({0, 0}, x, y, size, aim, animation, timer);
-    const auto point = ToLocal({px, py}, center, size, aim);
-    const float u = (point.x + .5f) * Resolution, v = (point.y + .5f) * Resolution;
-    return u >= 0 && v >= 0 && u < Resolution && v < Resolution &&
-           Get(sprite, slot).alpha[static_cast<int>(v) * Resolution + static_cast<int>(u)] >= 32;
+    return FastSampler::Make(sprite, slot, x, y, size, aim, animation, timer).Contains(px, py);
 }
 } // namespace BodyGeometry

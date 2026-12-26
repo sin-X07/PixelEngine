@@ -152,19 +152,51 @@ Menu3DModel::Quat Menu3DModel::Slerp(const Quat& a, const Quat& b, float t) {
     };
 }
 
+Menu3DModel::SharedTextureSet::~SharedTextureSet() {
+    if (context && context == SDL_GL_GetCurrentContext()) {
+        for (const auto& tex : textures) {
+            if (tex.handle) glDeleteTextures(1, &tex.handle);
+        }
+    }
+    textures.clear();
+    context = nullptr;
+}
+
 Menu3DModel::~Menu3DModel() { ReleaseTextures(); }
 
 void Menu3DModel::ReleaseTextures() {
-    if (textureContext_ && textureContext_ == SDL_GL_GetCurrentContext()) {
-        for (const auto& tex : textures_)
-            if (tex.handle) glDeleteTextures(1, &tex.handle);
-    }
-    textures_.clear();
-    textureContext_ = nullptr;
+    textureSet_.reset();
+}
+
+bool Menu3DModel::CloneFrom(const Menu3DModel& source) {
+    if (!source.ready_) return false;
+    ReleaseTextures();
+    ready_ = true;
+    lastError_.clear();
+    textureSet_ = source.textureSet_;
+    meshes_ = source.meshes_;
+    nodes_ = source.nodes_;
+    skins_ = source.skins_;
+    animations_ = source.animations_;
+    roots_ = source.roots_;
+    animationIndex_ = source.animationIndex_;
+    animationName_ = source.animationName_;
+    animationTime_ = source.animationTime_;
+    minY_ = source.minY_;
+    horizontalRadius_ = source.horizontalRadius_;
+    horizontalRadiusDirty_ = source.horizontalRadiusDirty_;
+    tint_ = source.tint_;
+    bluePalette_ = source.bluePalette_;
+    unlit_ = source.unlit_;
+    slotColor_ = source.slotColor_;
+    solidColorSet_ = source.solidColorSet_;
+    solidColor_ = source.solidColor_;
+    return true;
 }
 
 bool Menu3DModel::Load(const std::string& path, const std::string& preferredAnimation) {
     ReleaseTextures();
+    textureSet_ = std::make_shared<SharedTextureSet>();
     horizontalRadiusDirty_ = true;
     horizontalRadius_ = 0;
     ready_ = false;
@@ -286,8 +318,9 @@ bool Menu3DModel::Load(const std::string& path, const std::string& preferredAnim
         SDL_FreeSurface(decoded);
         if (!rgba) return -1;
         const auto* sampler = source.sampler;
-        const int index = static_cast<int>(textures_.size());
-        textures_.push_back({std::move(rgba),
+        if (!textureSet_) textureSet_ = std::make_shared<SharedTextureSet>();
+        const int index = static_cast<int>(textureSet_->textures.size());
+        textureSet_->textures.push_back({std::move(rgba),
             sampler ? static_cast<int>(sampler->wrap_s) : GL_REPEAT,
             sampler ? static_cast<int>(sampler->wrap_t) : GL_REPEAT,
             sampler && sampler->min_filter ? static_cast<int>(sampler->min_filter) : GL_LINEAR_MIPMAP_LINEAR,
@@ -480,26 +513,29 @@ bool Menu3DModel::Load(const std::string& path, const std::string& preferredAnim
             const cgltf_accessor* output = cc.sampler->output;
             if (!input || !output) continue;
 
+            const size_t keyCount = std::min(input->count, output->count);
+            if (keyCount == 0) continue;
+
             Channel channel;
             channel.node = it->second;
             channel.path = path;
             channel.components = components;
-            channel.times.resize(input->count);
-            for (size_t k = 0; k < input->count; ++k) {
+            channel.times.resize(keyCount);
+            for (size_t k = 0; k < keyCount; ++k) {
                 float t = 0.0f;
                 cgltf_accessor_read_float(input, k, &t, 1);
                 channel.times[k] = t;
                 anim.duration = std::max(anim.duration, t);
             }
-            channel.values.resize(output->count * components);
-            for (size_t k = 0; k < output->count; ++k) {
+            channel.values.resize(keyCount * components);
+            for (size_t k = 0; k < keyCount; ++k) {
                 float v[4] = { 0, 0, 0, 0 };
                 cgltf_accessor_read_float(output, k, v, components);
                 for (int c = 0; c < components; ++c) {
                     channel.values[k * components + c] = v[c];
                 }
             }
-            if (!channel.times.empty()) anim.channels.push_back(std::move(channel));
+            anim.channels.push_back(std::move(channel));
         }
         if (anim.duration > 0.0f) animations_.push_back(std::move(anim));
     }
@@ -652,14 +688,16 @@ void Menu3DModel::SkinPrimitives() {
             ? &skins_[node.skin] : nullptr;
 
         // Textured environments have one large static mesh and small moving foliage.
-        const bool rigidEnvironment = !textures_.empty() && !skin;
+        const bool hasTextures = textureSet_ && !textureSet_->textures.empty();
+        const bool rigidEnvironment = hasTextures && !skin;
         if (rigidEnvironment && node.rigidCacheValid &&
             std::memcmp(node.cachedWorld.m,node.world.m,sizeof(node.world.m)) == 0) {
             if (node.visible && !node.colorExcluded) minY = std::min(minY,node.cachedMinY);
             continue;
         }
         float nodeMinY = 1e30f;
-        std::vector<Mat4> jointMatrices;
+        auto& jointMatrices = jointMatricesScratch_;
+        jointMatrices.clear();
         if (skin) {
             jointMatrices.resize(skin->joints.size());
             for (size_t j = 0; j < skin->joints.size(); ++j) {
@@ -740,7 +778,10 @@ void Menu3DModel::UpdateTangents(Primitive& prim) {
     const auto dot = [](Vec3 a, Vec3 b) { return a.x*b.x+a.y*b.y+a.z*b.z; };
     const auto add = [](Vec3& sum, Vec3 v) { sum.x+=v.x; sum.y+=v.y; sum.z+=v.z; };
     const auto& uv = prim.dataMaps[2].uv;
-    std::vector<Vec3> tangent(uv.size()), bitangent(uv.size());
+    tangentScratch_.assign(uv.size(), Vec3{0.0f, 0.0f, 0.0f});
+    bitangentScratch_.assign(uv.size(), Vec3{0.0f, 0.0f, 0.0f});
+    auto& tangent = tangentScratch_;
+    auto& bitangent = bitangentScratch_;
     for (size_t i = 0; i + 2 < prim.indices.size(); i += 3) {
         const uint32_t a = prim.indices[i], b = prim.indices[i+1], c = prim.indices[i+2];
         const Vec3 e1 = sub(prim.skinnedPos[b], prim.skinnedPos[a]);
@@ -790,24 +831,27 @@ void Menu3DModel::DrawRaw(float opacity, const SurfaceUniforms* surface) const {
     glPushAttrib(GL_LIGHTING_BIT);
     if (unlit_) glDisable(GL_LIGHTING);
 
-    if (surface || !textures_.empty()) DrawTexturedModel(alpha, surface);
-    else for (const Node& node : nodes_) {
-        if (!node.visible) continue;
-        if (node.mesh < 0 || node.mesh >= static_cast<int>(meshes_.size())) continue;
-        const Mesh& mesh = meshes_[node.mesh];
-        for (const Primitive& prim : mesh.primitives) {
-            if (prim.indices.empty()) continue;
-            ApplyPrimitiveColor(prim, alpha, !node.colorExcluded);
-            glBegin(GL_TRIANGLES);
-            for (uint32_t idx : prim.indices) {
-                if (idx >= prim.skinnedPos.size()) continue;
-                const Vec3& p = prim.skinnedPos[idx];
-                const Vec3& n = prim.skinnedNormal[idx];
-                glNormal3f(n.x, n.y, n.z);
-                glVertex3f(p.x, p.y, p.z);
+    const bool hasTextures = textureSet_ && !textureSet_->textures.empty();
+    if (surface || hasTextures) {
+        DrawTexturedModel(alpha, surface);
+    } else {
+        glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
+        glEnableClientState(GL_VERTEX_ARRAY);
+        glEnableClientState(GL_NORMAL_ARRAY);
+        for (const Node& node : nodes_) {
+            if (!node.visible) continue;
+            if (node.mesh < 0 || node.mesh >= static_cast<int>(meshes_.size())) continue;
+            const Mesh& mesh = meshes_[node.mesh];
+            for (const Primitive& prim : mesh.primitives) {
+                if (prim.indices.empty() || prim.skinnedPos.empty()) continue;
+                ApplyPrimitiveColor(prim, alpha, !node.colorExcluded);
+                glVertexPointer(3, GL_FLOAT, sizeof(Vec3), prim.skinnedPos.data());
+                glNormalPointer(GL_FLOAT, sizeof(Vec3), prim.skinnedNormal.data());
+                glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(prim.indices.size()),
+                               GL_UNSIGNED_INT, prim.indices.data());
             }
-            glEnd();
         }
+        glPopClientAttrib();
     }
 
     glPopAttrib();
@@ -815,29 +859,29 @@ void Menu3DModel::DrawRaw(float opacity, const SurfaceUniforms* surface) const {
 }
 
 void Menu3DModel::DrawTexturedModel(float alpha, const SurfaceUniforms* surface) const {
-    const auto activeTexture = reinterpret_cast<PFNGLACTIVETEXTUREPROC>(SDL_GL_GetProcAddress("glActiveTexture"));
-    const auto clientActiveTexture = reinterpret_cast<PFNGLCLIENTACTIVETEXTUREARBPROC>(SDL_GL_GetProcAddress("glClientActiveTexture"));
-    const auto uniform4f = reinterpret_cast<PFNGLUNIFORM4FPROC>(SDL_GL_GetProcAddress("glUniform4f"));
-    const auto uniform1i = reinterpret_cast<PFNGLUNIFORM1IPROC>(SDL_GL_GetProcAddress("glUniform1i"));
+    static const auto activeTexture = reinterpret_cast<PFNGLACTIVETEXTUREPROC>(SDL_GL_GetProcAddress("glActiveTexture"));
+    static const auto clientActiveTexture = reinterpret_cast<PFNGLCLIENTACTIVETEXTUREARBPROC>(SDL_GL_GetProcAddress("glClientActiveTexture"));
+    static const auto uniform4f = reinterpret_cast<PFNGLUNIFORM4FPROC>(SDL_GL_GetProcAddress("glUniform4f"));
+    static const auto uniform1i = reinterpret_cast<PFNGLUNIFORM1IPROC>(SDL_GL_GetProcAddress("glUniform1i"));
     glPushAttrib(GL_TEXTURE_BIT);
     glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT | GL_CLIENT_PIXEL_STORE_BIT);
     constexpr GLenum textureMaxAnisotropy = 0x84FE;
     constexpr GLenum maxTextureMaxAnisotropy = 0x84FF;
     constexpr GLint srgb8Alpha8 = 0x8C43;
-    if (!textureContext_ && !textures_.empty()) {
-        textureContext_ = SDL_GL_GetCurrentContext();
-        anisotropy_ = 1.0f;
+    if (textureSet_ && !textureSet_->context && !textureSet_->textures.empty()) {
+        textureSet_->context = SDL_GL_GetCurrentContext();
+        textureSet_->anisotropy = 1.0f;
         if (SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic")) {
-            glGetFloatv(maxTextureMaxAnisotropy, &anisotropy_);
-            anisotropy_ = std::min(8.0f, anisotropy_);
+            glGetFloatv(maxTextureMaxAnisotropy, &textureSet_->anisotropy);
+            textureSet_->anisotropy = std::min(8.0f, textureSet_->anisotropy);
         }
     }
     const auto bindTexture = [&](int index) {
-        if (index < 0) {
+        if (index < 0 || !textureSet_ || index >= static_cast<int>(textureSet_->textures.size())) {
             glBindTexture(GL_TEXTURE_2D, 0);
             return;
         }
-        auto& tex = textures_[index];
+        auto& tex = textureSet_->textures[index];
         if (tex.handle || !tex.pixels) {
             glBindTexture(GL_TEXTURE_2D, tex.handle);
             return;
@@ -848,7 +892,7 @@ void Menu3DModel::DrawTexturedModel(float alpha, const SurfaceUniforms* surface)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, tex.wrapT);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, tex.minFilter);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, tex.magFilter);
-        if (anisotropy_ > 1.0f) glTexParameterf(GL_TEXTURE_2D, textureMaxAnisotropy, anisotropy_);
+        if (textureSet_->anisotropy > 1.0f) glTexParameterf(GL_TEXTURE_2D, textureMaxAnisotropy, textureSet_->anisotropy);
         constexpr GLenum generateMipmap = 0x8191;
         glTexParameteri(GL_TEXTURE_2D, generateMipmap, tex.minFilter > GL_LINEAR);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -875,7 +919,7 @@ void Menu3DModel::DrawTexturedModel(float alpha, const SurfaceUniforms* surface)
                 glDisableClientState(GL_TEXTURE_COORD_ARRAY);
                 glDisable(GL_TEXTURE_2D);
             }
-            if (surface) {
+            if (surface && uniform4f && activeTexture && clientActiveTexture) {
                 uniform4f(surface->factors, prim.roughness, prim.metallic, prim.occlusionStrength, prim.normalScale);
                 uniform4f(surface->maps, base >= 0, prim.dataMaps[0].texture >= 0,
                           prim.dataMaps[1].texture >= 0, prim.dataMaps[2].texture >= 0);
@@ -1002,8 +1046,14 @@ int Menu3DModel::FindNode(const std::string& name) const {
 void Menu3DModel::SetNodeVisible(const std::string& name, bool visible) {
     const int i = FindNode(name);
     if (i >= 0) {
-        nodes_[static_cast<size_t>(i)].visible = visible;
+        Node& node = nodes_[static_cast<size_t>(i)];
+        const bool turnedOn = (!node.visible && visible);
+        node.visible = visible;
+        node.rigidCacheValid = false;
         horizontalRadiusDirty_ = true;
+        if (turnedOn && ready_) {
+            SkinPrimitives();
+        }
     }
 }
 
@@ -1075,21 +1125,20 @@ void Menu3DModel::DrawHighlight(float scale, float yOffset, float yawDegrees) co
     glCullFace(GL_FRONT);
     glColor4f(0.55f, 0.86f, 1.0f, 0.72f);
 
+    glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
+    glEnableClientState(GL_VERTEX_ARRAY);
     for (const Node& node : nodes_) {
         if (!node.visible) continue;
         if (node.mesh < 0 || node.mesh >= static_cast<int>(meshes_.size())) continue;
         const Mesh& mesh = meshes_[node.mesh];
         for (const Primitive& prim : mesh.primitives) {
-            if (prim.indices.empty()) continue;
-            glBegin(GL_TRIANGLES);
-            for (uint32_t idx : prim.indices) {
-                if (idx >= prim.skinnedPos.size()) continue;
-                const Vec3& p = prim.skinnedPos[idx];
-                glVertex3f(p.x, p.y, p.z);
-            }
-            glEnd();
+            if (prim.indices.empty() || prim.skinnedPos.empty()) continue;
+            glVertexPointer(3, GL_FLOAT, sizeof(Vec3), prim.skinnedPos.data());
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(prim.indices.size()),
+                           GL_UNSIGNED_INT, prim.indices.data());
         }
     }
+    glPopClientAttrib();
 
     glCullFace(GL_BACK);
     glDisable(GL_CULL_FACE);

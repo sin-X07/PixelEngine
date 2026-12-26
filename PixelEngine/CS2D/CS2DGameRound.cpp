@@ -20,7 +20,7 @@ void CS2DSimulation::UpdateRoundFlow(float dt) {
     round_.Update(dt);
     const RoundPhase after = round_.Phase();
 
-    // 结算结束 → 开新回合；中场换边结束 → 正式发射第 13 回合开始事件
+    // 结算结束 → 开新回合；中场换边结束 → 发出下半场首回合开始事件
     if (before == RoundPhase::Live && after == RoundPhase::Freeze) {
         BeginNewRound();
     } else if (before == RoundPhase::Halftime && after == RoundPhase::Freeze) {
@@ -33,8 +33,8 @@ void CS2DSimulation::UpdateRoundFlow(float dt) {
                   << teams_.ScoreT() << ":" << teams_.ScoreCT() << ")" << std::endl;
     }
     // 时间不足提醒（每回合只发一次）
-    if (round_.IsLive()) {
-        const float left = round_.Config().roundTime - round_.Elapsed();
+    if (round_.IsLive() && !round_.IsDecided()) {
+        const float left = round_.PhaseRemaining();
         if (left <= 30.0f) {
             for (Team t : {Team::T, Team::CT}) {
                 if (!CoachFor(t).timeLowFired) {
@@ -66,15 +66,23 @@ void CS2DSimulation::BeginNewRound() {
     }
     if (teams_.MatchOver()) return;
     FinishTakeover();
-    const bool halftime = teams_.CompletedRounds() == TeamManager::kHalfRounds;
+    const bool halftime = teams_.CompletedRounds() == teams_.HalfRounds();
+    const bool decider = IsShortMatch() && round_.RoundNumber() == TeamManager::kDeciderRound;
+    if (halftime || decider) {
+        economy_.Reset();
+        for (auto& actor : actors_) {
+            if (actor.IsActive()) actor.money = decider ? EconomyConfig::kDeciderMoney : economy_.StartMoney();
+        }
+    }
     if (halftime) {
         teams_.SwapSides();
-        economy_.Reset();
+        if (desiredPlayerTeam_ == Team::T || desiredPlayerTeam_ == Team::CT) {
+            desiredPlayerTeam_ = TeamManager::Opponent(desiredPlayerTeam_);
+        }
         for (auto& actor : actors_) {
             if (!actor.IsActive() || actor.team == Team::None) continue;
             actor.team = TeamManager::Opponent(actor.team);
             actor.spriteKey = actor.team == Team::CT ? 0 : 1;
-            actor.money = economy_.StartMoney();
         }
         for (Team t : {Team::T, Team::CT}) {
             auto& coach = CoachFor(t);
@@ -83,7 +91,7 @@ void CS2DSimulation::BeginNewRound() {
             coach.gen = generation;
         }
     }
-    RespawnAllForRound(!halftime);
+    RespawnAllForRound(!halftime && !decider);
     SetupObjective();
     PrepareRound();
 
@@ -111,13 +119,18 @@ void CS2DSimulation::BeginNewRound() {
 void CS2DSimulation::TriggerHalftimePreview(int beforeScoreT, int beforeScoreCT) {
     if (mode_ == MatchMode::DeathMatch) return;
     teams_.Reset();
+    if (IsShortMatch() && beforeScoreT + beforeScoreCT != teams_.HalfRounds()) {
+        beforeScoreT = 3;
+        beforeScoreCT = 1;
+    }
     for (int i = 0; i < beforeScoreT; ++i) teams_.FinishRound(Team::T);
     for (int i = 0; i < beforeScoreCT; ++i) teams_.FinishRound(Team::CT);
-    round_.SetRoundNumber(TeamManager::kHalfRounds + 1);
+    round_.SetRoundNumber(teams_.HalfRounds() + 1);
     BeginNewRound();
 }
 
 void CS2DSimulation::PrepareRound() {
+    for (auto& a : actors_) a.tracking = {};
     contactsT_.clear();
     contactsCT_.clear();
     for (auto& intel : teamIntel_) intel.Reset();
@@ -240,7 +253,9 @@ void CS2DSimulation::RespawnAllForRound(bool carryWeapons) {
                 actor.weapons[1] = LoadoutForTeam(actor.team).starting;
                 actor.weapons[2] = WeaponId::Knife;
                 actor.weapons[3] = WeaponId::None;
+                for (int gi = 0; gi < Player::MAX_GRENADES; ++gi) actor.grenades[gi] = WeaponId::None;
                 actor.grenadeCount = 0;
+                actor.grenadeSlot = 0;
                 actor.armor = 0;
                 actor.helmet = false;
                 actor.weaponSlot = 1;
@@ -251,7 +266,10 @@ void CS2DSimulation::RespawnAllForRound(bool carryWeapons) {
                 if (wid == WeaponId::None) actor.ClearSlotWeapon(sl);
                 else actor.SetSlotWeapon(sl, wid);
             }
-            if (actor.weapons[actor.weaponSlot] == WeaponId::None) actor.weaponSlot = 1;
+            if (actor.weapons[actor.weaponSlot] == WeaponId::None) {
+                actor.weaponSlot = (actor.weapons[0] != WeaponId::None) ? 0
+                                 : (actor.weapons[1] != WeaponId::None) ? 1 : 2;
+            }
             for (int slot = 0; slot < 5; ++slot)
                 if (actor.weapons[slot] != WeaponId::None && !actor.equipment[slot].id) {
                     actor.equipment[slot].id = nextEquipmentId_++;
@@ -420,7 +438,7 @@ void CS2DSimulation::BotBuyLoadout(Player& bot) {
         bot.SyncActiveGrenade();
     };
 
-    // 手枪局（第1/13回合）：角色分工分配 $800 预算（甲 / 道具 / 拆包钳 / 副武器）
+    // 半场首局：按角色分配手枪局预算（甲 / 道具 / 拆包钳 / 副武器）
     if (IsPistolRound()) {
         const auto actorId = ActorIdOf(bot);
         const auto role = (actorId >= 0 && actorId < static_cast<int>(actorSquad_.size()))
@@ -727,8 +745,8 @@ void CS2DSimulation::CheckWinConditions() {
     switch (mode_) {
         case MatchMode::BombDefusal:
             // 拆包/爆炸已在 UpdateObjective 中结算
-            if (aliveCT == 0 && aliveT > 0) {
-                decided = true; winner = Team::T;             // CT 全灭
+            if (aliveCT == 0 && (aliveT > 0 || bombPlanted_)) {
+                decided = true; winner = Team::T;             // CT 全灭（含已下包后同归于尽）
             } else if (aliveT == 0 && !bombPlanted_) {
                 decided = true; winner = Team::CT;            // T 全灭且未下包
             } else if (round_.IsTimeUp() && !bombPlanted_) {
@@ -758,11 +776,21 @@ void CS2DSimulation::CheckWinConditions() {
 
     if (!decided) return;
 
-    ApplyRoundResult(winner);
+    ApplyRoundResult(winner, winner == Team::None ? Verdict::Draw :
+        (aliveT && aliveCT ? Verdict::Timeout : Verdict::Elimination));
     round_.EndRound(winner);
 }
 
-void CS2DSimulation::ApplyRoundResult(Team winner) {
+void CS2DSimulation::Credit(Player& actor, int amount, int Earnings::*category) {
+    const int before = actor.money;
+    actor.money += amount;
+    economy_.Clamp(actor.money);
+    const int received = actor.money - before;
+    actor.tracking.cash.*category += received;
+    actor.tracking.cash.capped += amount - received;
+}
+
+void CS2DSimulation::ApplyRoundResult(Team winner, Verdict reason) {
     for (size_t i = 0; i < actors_.size(); ++i) {
         actors_[i].defuseProgress = 0.0f;
         actors_[i].plantProgress = 0.0f;
@@ -793,6 +821,23 @@ void CS2DSimulation::ApplyRoundResult(Team winner) {
     }
 
     GrantRoundMoney(winner);
+    if (!IsPractice()) for (auto& a : actors_) {
+        if (!a.IsActive() || a.team == Team::None) continue;
+        auto& report = a.report;
+        report.timeline.push_back({round_.RoundNumber(), reason, a.team == winner, a.team == Team::CT});
+        if (a.team == winner && a.tracking.outnumbered) ++report.clutches;
+        auto& cash = report.last = a.tracking.cash;
+        cash.next = a.money;
+        if (teams_.MatchOver()) cash.reset = Earnings::Finished;
+        else if (teams_.CompletedRounds() == teams_.HalfRounds()) {
+            cash.next = economy_.StartMoney();
+            cash.reset = Earnings::Half;
+        } else if (IsShortMatch() && round_.RoundNumber()+1 == TeamManager::kDeciderRound) {
+            cash.next = EconomyConfig::kDeciderMoney;
+            cash.reset = Earnings::Decider;
+        }
+        a.settledReport = report;
+    }
 
     if (teams_.MatchOver() && !matchOverAnnounced_) {
         matchOverAnnounced_ = true;
@@ -813,8 +858,7 @@ void CS2DSimulation::GrantRoundMoney(Team winner) {
     const int gainCT = economy_.GrantRoundResult(winner, Team::CT);
     for (auto& actor : actors_) {
         if (!actor.IsActive() || actor.team == Team::None) continue;
-        actor.money += (actor.team == Team::T) ? gainT : gainCT;
-        economy_.Clamp(actor.money);
+        Credit(actor, actor.team == Team::T ? gainT : gainCT, &Earnings::result);
     }
 
     std::cout << "[Economy] 回合结算 → 玩家 $" << LocalActor().money << std::endl;

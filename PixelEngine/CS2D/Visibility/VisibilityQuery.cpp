@@ -55,40 +55,68 @@ float VisibilityQuery::ComputeVisibility(float playerX, float playerY, float aim
 
     const float deltaX = targetX - playerX;
     const float deltaY = targetY - playerY;
-    const float dist = std::sqrt(deltaX * deltaX + deltaY * deltaY);
+    const float distSq = deltaX * deltaX + deltaY * deltaY;
 
-    // 1) 距离因子：半径内 1.0，边缘 smoothstep → 0.0
-    const float fullyLitRadius = radius_ - kSoftEdge;
-    float distFactor = 0.0f;
-    if (dist <= fullyLitRadius) {
-        distFactor = 1.0f;
-    } else if (dist < radius_) {
-        float blend = (dist - fullyLitRadius) / kSoftEdge;
-        blend = blend * blend * (3.0f - 2.0f * blend);
-        distFactor = 1.0f - blend;
+    // 1) 距离因子：优先用预计算平方距离拒斥/直通，仅在窄软边缘环内才调用 sqrt
+    float distFactor = 1.0f;
+    if (distanceLimited_) {
+        if (distSq >= radiusSq_) return 0.0f;
+        if (fullyLitRadius_ <= 0.0f || distSq > fullyLitRadiusSq_) {
+            const float dist = std::sqrt(distSq);
+            if (dist >= radius_) return 0.0f;
+            if (dist > fullyLitRadius_) {
+                float blend = (dist - fullyLitRadius_) / kSoftEdge;
+                blend = blend * blend * (3.0f - 2.0f * blend);
+                distFactor = 1.0f - blend;
+                if (distFactor <= 0.0f) return 0.0f;
+            }
+        }
     }
-    if (!distanceLimited_) distFactor = 1.0f;
-    if (distFactor <= 0.0f) return 0.0f;
 
-    // 2) 角度因子：以朝向为中心的扇形，扇形外完全不可见
-    const float halfConeRad  = (coneDeg_ * 0.5f - kAngleSoftDeg * 0.5f) * 3.14159265f / 180.0f;
-    const float angleSoftRad = kAngleSoftDeg * 3.14159265f / 180.0f;
+    // 2) 角度因子：使用预计算 cosInner_/cosOuter_ + 点积快速判定，仅在柔和边缘调用 atan2
+    float coneFactor = 1.0f;
+    if (coneDeg_ < 359.9f && distSq > 1e-8f) {
+        constexpr float kPi = 3.14159265f;
+        constexpr float kTwoPi = 6.28318531f;
 
-    const float targetAngle = std::atan2(deltaY, deltaX);
-    float diff = targetAngle - aimAngle;
-    while (diff > 3.14159265f)  diff -= 6.28318531f;
-    while (diff < -3.14159265f) diff += 6.28318531f;
+        const float cosAim = std::cos(aimAngle);
+        const float sinAim = std::sin(aimAngle);
+        const float dot = deltaX * cosAim + deltaY * sinAim;
 
-    const float absDiff = std::abs(diff);
-    float coneFactor = 0.0f;
-    if (absDiff <= halfConeRad) {
-        coneFactor = 1.0f;
-    } else if (absDiff < halfConeRad + angleSoftRad) {
-        float blend = (absDiff - halfConeRad) / angleSoftRad;
-        blend = blend * blend * (3.0f - 2.0f * blend);
-        coneFactor = 1.0f - blend;
+        bool needExactAngle = true;
+        if (outerHalfRad_ < kPi) {
+            if ((cosOuter_ >= 0.0f && (dot <= 0.0f || dot * dot <= distSq * cosOuter_ * cosOuter_)) ||
+                (cosOuter_ < 0.0f && dot < 0.0f && dot * dot >= distSq * cosOuter_ * cosOuter_)) {
+                return 0.0f;
+            }
+        }
+        if (halfConeRad_ > 0.0f) {
+            if ((cosInner_ >= 0.0f && dot > 0.0f && dot * dot >= distSq * cosInner_ * cosInner_) ||
+                (cosInner_ < 0.0f && (dot >= 0.0f || dot * dot <= distSq * cosInner_ * cosInner_))) {
+                coneFactor = 1.0f;
+                needExactAngle = false;
+            }
+        }
+
+        if (needExactAngle) {
+            const float targetAngle = std::atan2(deltaY, deltaX);
+            float diff = targetAngle - aimAngle;
+            while (diff > kPi)  diff -= kTwoPi;
+            while (diff < -kPi) diff += kTwoPi;
+
+            const float absDiff = std::abs(diff);
+            if (absDiff <= halfConeRad_) {
+                coneFactor = 1.0f;
+            } else if (absDiff < outerHalfRad_) {
+                float blend = (absDiff - halfConeRad_) / angleSoftRad_;
+                blend = blend * blend * (3.0f - 2.0f * blend);
+                coneFactor = 1.0f - blend;
+            } else {
+                return 0.0f;
+            }
+            if (coneFactor <= 0.0f) return 0.0f;
+        }
     }
-    if (coneFactor <= 0.0f) return 0.0f;
 
     // 3) 遮挡
     if (!HasLineOfSight(playerX, playerY, targetX, targetY)) return 0.0f;

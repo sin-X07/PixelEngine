@@ -125,7 +125,11 @@ private:
         }
     }
 
+    static constexpr int kMaxDepth = 64;
+    int depth_ = 0;
+
     Value parseValue() {
+        if (!error_.empty()) return Value();
         skipWS();
         char c = peek();
         if (c == '{') return parseObject();
@@ -139,55 +143,101 @@ private:
     }
 
     Value parseObject() {
+        if (++depth_ > kMaxDepth) {
+            error_ = "Max JSON nesting depth exceeded";
+            return Value();
+        }
         next(); // '{'
         Object obj;
         skipWS();
-        if (peek() == '}') { next(); return Value(obj); }
-        while (true) {
+        if (peek() == '}') { next(); --depth_; return Value(obj); }
+        while (error_.empty()) {
             skipWS();
+            if (peek() != '"') { error_ = "Expected string key"; --depth_; return Value(); }
             std::string key = parseStringRaw();
+            if (!error_.empty()) { --depth_; return Value(); }
             skipWS();
-            if (next() != ':') { error_ = "Expected ':'"; return Value(); }
+            if (next() != ':') { error_ = "Expected ':'"; --depth_; return Value(); }
             Value v = parseValue();
+            if (!error_.empty()) { --depth_; return Value(); }
             obj[key] = std::move(v);
             skipWS();
             if (peek() == '}') { next(); break; }
-            if (next() != ',') { error_ = "Expected ',' or '}'"; return Value(); }
+            if (next() != ',') { error_ = "Expected ',' or '}'"; --depth_; return Value(); }
         }
+        --depth_;
         return Value(obj);
     }
 
     Value parseArray() {
+        if (++depth_ > kMaxDepth) {
+            error_ = "Max JSON nesting depth exceeded";
+            return Value();
+        }
         next(); // '['
         Array arr;
         skipWS();
-        if (peek() == ']') { next(); return Value(arr); }
-        while (true) {
+        if (peek() == ']') { next(); --depth_; return Value(arr); }
+        while (error_.empty()) {
             arr.push_back(parseValue());
+            if (!error_.empty()) { --depth_; return Value(); }
             skipWS();
             if (peek() == ']') { next(); break; }
-            if (next() != ',') { error_ = "Expected ',' or ']'"; return Value(); }
+            if (next() != ',') { error_ = "Expected ',' or ']'"; --depth_; return Value(); }
         }
+        --depth_;
         return Value(arr);
     }
 
     std::string parseStringRaw() {
         std::string s;
-        if (next() != '"') return s;
+        if (next() != '"') { error_ = "Expected '\"'"; return s; }
         while (pos_ < src_.size()) {
             char c = next();
             if (c == '"') return s;
-            if (c == '\\' && pos_ < src_.size()) {
+            if (c == '\\') {
+                if (pos_ >= src_.size()) { error_ = "Unterminated escape"; return s; }
                 char ec = next();
                 if (ec == '"' || ec == '\\' || ec == '/') s += ec;
                 else if (ec == 'n') s += '\n';
                 else if (ec == 't') s += '\t';
                 else if (ec == 'r') s += '\r';
-                else s += ec;
+                else if (ec == 'b') s += '\b';
+                else if (ec == 'f') s += '\f';
+                else if (ec == 'u' && pos_ + 4 <= src_.size()) {
+                    unsigned cp = 0;
+                    bool ok = true;
+                    for (int k = 0; k < 4; ++k) {
+                        const char h = src_[pos_ + k];
+                        cp <<= 4;
+                        if (h >= '0' && h <= '9') cp |= static_cast<unsigned>(h - '0');
+                        else if (h >= 'a' && h <= 'f') cp |= static_cast<unsigned>(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F') cp |= static_cast<unsigned>(h - 'A' + 10);
+                        else { ok = false; break; }
+                    }
+                    if (ok) {
+                        pos_ += 4;
+                        if (cp <= 0x7Fu) {
+                            s += static_cast<char>(cp);
+                        } else if (cp <= 0x7FFu) {
+                            s += static_cast<char>(0xC0u | (cp >> 6));
+                            s += static_cast<char>(0x80u | (cp & 0x3Fu));
+                        } else {
+                            s += static_cast<char>(0xE0u | (cp >> 12));
+                            s += static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+                            s += static_cast<char>(0x80u | (cp & 0x3Fu));
+                        }
+                    } else {
+                        s += ec;
+                    }
+                } else {
+                    s += ec;
+                }
             } else {
                 s += c;
             }
         }
+        error_ = "Unterminated string";
         return s;
     }
 
@@ -214,6 +264,11 @@ private:
         while (peek() >= '0' && peek() <= '9') next();
         if (peek() == '.') {
             next();
+            while (peek() >= '0' && peek() <= '9') next();
+        }
+        if (peek() == 'e' || peek() == 'E') {
+            next();
+            if (peek() == '+' || peek() == '-') next();
             while (peek() >= '0' && peek() <= '9') next();
         }
         std::string numStr = src_.substr(start, pos_ - start);

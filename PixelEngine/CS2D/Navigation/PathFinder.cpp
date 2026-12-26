@@ -221,25 +221,22 @@ bool PathFinder::AStar(int sc, int sr, int tc, int tr, std::vector<int>& outCell
         return extra;
     };
 
-    struct Node {
-        float f;
-        int   idx;
-        bool operator>(const Node& o) const { return f > o.f; }
-    };
-    std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
+    auto cmpGreater = [](const OpenNode& a, const OpenNode& b) { return a.f > b.f; };
+    workOpen_.clear();
 
     workStamp_[startIdx] = stamp;
     workG_[startIdx] = 0.0f;
     workCame_[startIdx] = -1;
     workClosed_[startIdx] = 0;
-    open.push({ Octile(tc - sc, tr - sr), startIdx });
+    workOpen_.push_back({ Octile(tc - sc, tr - sr), startIdx });
 
     // 迭代上限：防止病态地图拖慢帧率
     int budget = total * 4;
 
-    while (!open.empty() && budget > 0) {
-        const Node cur = open.top();
-        open.pop();
+    while (!workOpen_.empty() && budget > 0) {
+        std::pop_heap(workOpen_.begin(), workOpen_.end(), cmpGreater);
+        const OpenNode cur = workOpen_.back();
+        workOpen_.pop_back();
         if (workStamp_[cur.idx] == stamp && workClosed_[cur.idx]) continue;
         workClosed_[cur.idx] = 1;
 
@@ -272,7 +269,8 @@ bool PathFinder::AStar(int sc, int sr, int tc, int tr, std::vector<int>& outCell
             workG_[nIdx] = ng;
             workCame_[nIdx] = cur.idx;
             workClosed_[nIdx] = 0;
-            open.push({ ng + Octile(tc - nx, tr - ny), nIdx });
+            workOpen_.push_back({ ng + Octile(tc - nx, tr - ny), nIdx });
+            std::push_heap(workOpen_.begin(), workOpen_.end(), cmpGreater);
         }
     }
     return false;
@@ -376,10 +374,10 @@ bool PathFinder::FindPath(float sx, float sy, float tx, float ty,
         return true;
     }
 
-    std::vector<int> cells;
-    if (!AStar(sc, sr, tc, tr, cells, hazards)) return false;
+    workCells_.clear();
+    if (!AStar(sc, sr, tc, tr, workCells_, hazards)) return false;
 
-    SmoothPath(cells, outPath, hazards);
+    SmoothPath(workCells_, outPath, hazards);
 
     // 仅当目标自身可行走且末段有视线时才替换为精确目标，防止把吸附后的点又拉回墙内
     if (!outPath.empty() && destWalkable) {

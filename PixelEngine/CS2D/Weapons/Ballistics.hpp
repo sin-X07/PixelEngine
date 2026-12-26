@@ -370,21 +370,32 @@ inline float Spread(WeaponId id, float speedFraction, float scope, float accumul
     return std::atan((mode(p.spread) + mode(p.stand) + mode(p.move) * movement + accumulated) * stage);
 }
 inline Vec2 Recoil(WeaponId id, unsigned shot, float scope) {
-    const auto &p = Get(id);
-    std::mt19937 random(p.seed);
-    std::uniform_real_distribution<float> sample(-1, 1);
-    float x = 0, y = 0;
+    const int index = std::clamp(static_cast<int>(id) - 2, 0, 33);
     const int mode = scope >= .5f ? 1 : 0;
-    for (unsigned i = 0; i <= shot % 256; ++i) {
-        const float angle =
-            (p.angle[mode] + sample(random) * p.angleVariance[mode]) * Tuning::DegreesToRadians;
-        const float magnitude =
-            std::max(0.0f, p.magnitude[mode] + sample(random) * p.magnitudeVariance[mode]);
-        x = x * .55f + std::sin(angle) * magnitude * .45f;
-        y = y * .55f - std::cos(angle) * magnitude * .45f;
-    }
-    const float gain = std::tan(.6f * Tuning::DegreesToRadians) / 30;
-    return {x * gain, y * gain};
+    using RecoilLut = std::array<std::array<std::array<Vec2, 256>, 2>, 34>;
+    static const RecoilLut& table = []() -> const RecoilLut& {
+        static RecoilLut lut{};
+        const float gain = std::tan(.6f * Tuning::DegreesToRadians) / 30;
+        for (int idx = 0; idx < 34; ++idx) {
+            const auto& p = profiles[idx];
+            for (int m = 0; m < 2; ++m) {
+                std::mt19937 random(p.seed);
+                std::uniform_real_distribution<float> sample(-1, 1);
+                float x = 0, y = 0;
+                for (unsigned i = 0; i < 256; ++i) {
+                    const float angle =
+                        (p.angle[m] + sample(random) * p.angleVariance[m]) * Tuning::DegreesToRadians;
+                    const float magnitude =
+                        std::max(0.0f, p.magnitude[m] + sample(random) * p.magnitudeVariance[m]);
+                    x = x * .55f + std::sin(angle) * magnitude * .45f;
+                    y = y * .55f - std::cos(angle) * magnitude * .45f;
+                    lut[idx][m][i] = {x * gain, y * gain};
+                }
+            }
+        }
+        return lut;
+    }();
+    return table[index][mode][shot % 256];
 }
 inline Vec2 RemoveKick(Vec2 effective, Vec2 kick) {
     const float scale = 1 - kick.x * kick.x - kick.y * kick.y;

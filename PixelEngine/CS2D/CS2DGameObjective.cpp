@@ -106,6 +106,7 @@ void CS2DSimulation::SetupObjective() {
     bombDistances_.clear();
     c4EquipmentId_ = mode_ == MatchMode::BombDefusal ? nextEquipmentId_++ : 0;
     bombPlanted_   = false;
+    roundBombWasPlanted_ = false;
     bombTimer_     = 0.0f;
     defuseProgress_ = 0.0f;
     defuseRemaining_ = 0.0f;
@@ -124,7 +125,10 @@ void CS2DSimulation::SetupObjective() {
         actors_[i].weapons[4] = WeaponId::None;
         actors_[i].equipment[4] = {};
         if (actors_[i].weaponSlot == 4) actors_[i].weaponSlot = 1;
-        if (i < actorAi_.size()) actorAi_[i].defusing = false;
+        if (i < actorAi_.size()) {
+            actorAi_[i].defusing = false;
+            actorAi_[i].wantPlant = false;
+        }
     }
     bombX_ = bombY_ = 0.0f;
     // 必须在清空所有角色 4 号槽位之后再分配 C4 携带者，否则新携带者的 weapons[4] 会被随后的循环清成 None
@@ -146,23 +150,43 @@ void CS2DSimulation::UpdateObjective(float dt) {
             if (BombPathDistance(p.x,p.y) > front) continue;
             bombWaveHit_[i] = true;
             const int damage = BombDamageAt(p);
-            if (damage > 0 && ApplyDamage(p,damage,.72f))
-                OnCombatantKilled(p,DamageOwner(bombPlanter_),WeaponId::C4,c4EquipmentId_,Vec2{bombX_,bombY_});
+            if (damage > 0) {
+                const int prevHp = p.health;
+                const bool armored = p.armor > 0;
+                const bool killed = ApplyDamage(p, damage, .72f);
+                if (p.IsHuman() && p.health < prevHp) {
+                    SimEvent dmg{};
+                    dmg.type = SimEventType::DamageTaken;
+                    dmg.targetId = p.id;
+                    dmg.actorId = bombPlanter_;
+                    dmg.dirX = bombX_ - p.x;
+                    dmg.dirY = bombY_ - p.y;
+                    dmg.amount = static_cast<float>(prevHp - p.health);
+                    dmg.flagA = armored;
+                    dmg.flagB = true;
+                    EmitSimEvent(std::move(dmg));
+                }
+                if (killed)
+                    OnCombatantKilled(p, DamageOwner(bombPlanter_), WeaponId::C4, c4EquipmentId_, Vec2{bombX_, bombY_});
+            }
         }
         if (bombWaveAge_ >= .4f) {
             bombWaveAge_ = -1.f;
-            ApplyRoundResult(Team::T);
+            ApplyRoundResult(Team::T, Verdict::Detonated);
             round_.EndRound(Team::T);
         }
         return;
     }
-    if (mode_ != MatchMode::BombDefusal || !round_.IsLive()) {
+    if (mode_ != MatchMode::BombDefusal || !round_.IsLive() || round_.IsDecided()) {
         for (size_t i = 0; i < actors_.size(); ++i) {
             const bool hadPlant = actors_[i].plantProgress > 0.0f;
             const bool hadDefuse = actors_[i].defuseProgress > 0.0f;
             actors_[i].plantProgress = 0.0f;
             actors_[i].defuseProgress = 0.0f;
-            if (i < actorAi_.size()) actorAi_[i].defusing = false;
+            if (i < actorAi_.size()) {
+                actorAi_[i].defusing = false;
+                actorAi_[i].wantPlant = false;
+            }
             if (hadPlant) {
                 SimEvent ev;
                 ev.type = SimEventType::BombEvent;
@@ -190,8 +214,13 @@ void CS2DSimulation::UpdateObjective(float dt) {
         const bool canCarrierPlant = carrier && carrier->IsActive() && carrier->alive &&
                                      carrier->team == Team::T &&
                                      world_->FindBombSiteAt(carrier->x, carrier->y) != nullptr;
+        bool botWantsPlant = false;
+        if (canCarrierPlant && !carrier->IsHuman()) {
+            const size_t carrierIdx = static_cast<size_t>(carrier - actors_.data());
+            botWantsPlant = (carrierIdx < actorAi_.size()) && actorAi_[carrierIdx].wantPlant;
+        }
         const bool wantPlant = canCarrierPlant &&
-                               (carrier->IsHuman() ? carrier->interactHeld : true);
+                               (carrier->IsHuman() ? carrier->interactHeld : botWantsPlant);
 
         for (auto& actor : actors_) {
             if (&actor != carrier || !wantPlant) {
@@ -361,13 +390,13 @@ void CS2DSimulation::UpdateObjective(float dt) {
             EmitSimEvent(std::move(defEv));
         }
         if (Player* successful = FindActor(winner)) {
-            successful->money += economy_.GrantDefuse();
-            economy_.Clamp(successful->money);
+            ++successful->report.defuses;
+            Credit(*successful, economy_.GrantDefuse(), &Earnings::objective);
             const bool kitWin = successful->hasDefuseKit;
             std::cout << "[Defuse] #" << winner << " success kit=" << (kitWin ? 1 : 0)
                       << " dur=" << (kitWin ? 4 : 10) << std::endl;
         }
-        ApplyRoundResult(Team::CT);
+        ApplyRoundResult(Team::CT, Verdict::Defused);
         round_.EndRound(Team::CT);
     } else {
         bombTimer_ -= dt;
@@ -394,6 +423,7 @@ void CS2DSimulation::PlantBomb(float x, float y) {
         if (actor.weaponSlot == 4) EquipFallbackWeaponFor(actor);
     }
     bombPlanted_ = true;
+    roundBombWasPlanted_ = true;
     bombX_ = x;
     bombY_ = y;
 
@@ -401,8 +431,8 @@ void CS2DSimulation::PlantBomb(float x, float y) {
         const int bonus = economy_.GrantPlant();
         for (auto& actor : actors_) {
             if (!actor.IsActive() || actor.team != Team::T) continue;
-            actor.money += bonus;
-            economy_.Clamp(actor.money);
+            if (actor.id == bombPlanter_) ++actor.report.plants;
+            Credit(actor, bonus, &Earnings::objective);
         }
         std::cout << "[Economy] C4 下包 → T 全员 +$" << bonus << std::endl;
     }

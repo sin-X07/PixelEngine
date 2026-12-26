@@ -1,5 +1,6 @@
 #pragma once
 #include "CS2DSimulation.hpp"
+#include "ShotFeedback.hpp"
 #include "../Core/PresentationContract.hpp"
 #include "../Core/SimEvents.hpp"
 #include "../Core/IAudioSink.hpp"
@@ -58,11 +59,20 @@ public:
     bool IsDeathCam() const { return deathCam_; }
 
     HitMarkerKind GetHitMarkerKind() const { return hitMarkerKind_; }
+    bool HitMarkerHeadshot() const { return hitMarkerHeadshot_; }
+    Presentation::ShotFeedback GetShotFeedback(const CS2DSimulation::Player& actor) const;
     float GetHitMarkerTimer() const { return hitMarkerTimer_; }
     float GetDryFireHintTimer() const { return dryFireHintTimer_; }
     const std::array<Presentation::DamageDirection, 4>& GetDamageDirections() const { return damageDirections_; }
     float GetDamageFlashTimer() const { return damageFlashTimer_; }
     const std::string& GetAnnouncement() const { return announcement_; }
+    bool HasPendingRoundVoice() const { return pendingRoundWinner_ != Team::None; }
+    struct RadioMessage {
+        std::string sender, text;
+        float ageSec = 0;
+    };
+    static constexpr float RadioMessageLifetime = 5.f;
+    const std::vector<RadioMessage>& RadioMessages() const { return radioMessages_; }
     float GetAnnouncementTimer() const { return announcementTimer_; }
 
     // ---- 移动扩散 / 镜头与准星 ----
@@ -169,7 +179,14 @@ private:
     bool  viewHistoryValid_ = false;
     bool  aimFollowsPlayer_ = false;
     float aimOffsetX_ = Tuning::InitialAimDistance, aimOffsetY_ = 0.0f;
-    float recoilShake_ = 0.0f, recoilShakeAge_ = 0.0f;
+    struct Shot {
+        WeaponId weapon = WeaponId::None;
+        float age = 0;
+    };
+    std::array<Shot, kMaxActors> shots_{};
+    Vec2 shotDirection_{};
+    float recoilShake_ = 0.0f;
+    bool hitMarkerHeadshot_ = false;
     unsigned playerSpawnVersion_ = 0;
     bool  cameraPrepared_ = false, cameraScopeSettled_ = false;
     bool  pendingCameraReset_ = false;
@@ -192,7 +209,11 @@ private:
     float damageFlashTimer_ = 0.0f;
 
     std::string announcement_;
+    std::vector<RadioMessage> radioMessages_;
+    float radioVoiceCooldown_ = 0;
     float announcementTimer_ = 0.0f;
+    float objectiveVoiceRemaining_ = 0.0f;
+    Team pendingRoundWinner_ = Team::None;
 
     SpectateMode specMode_ = SpectateMode::None;
     DeathPresentation deathPresentation_;
