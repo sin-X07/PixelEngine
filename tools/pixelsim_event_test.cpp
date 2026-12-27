@@ -2,6 +2,7 @@
 // 零 SDL / OpenGL / AudioManager 依赖
 
 #include "CS2D/CS2DSimulation.hpp"
+#include "CS2D/MapCatalog.hpp"
 #include "CS2D/CS2DClientView.hpp"
 #include "Core/IAudioSink.hpp"
 #include "Core/InputCmd.hpp"
@@ -126,6 +127,270 @@ private:
         return -1;
     }
 };
+
+class ObjectiveTerminationFixture : public CS2DSimulation {
+public:
+    bool Prepare(float remaining) {
+        SetMatchMode(MatchMode::BombDefusal);
+        SetCoachLlmEnabled(false);
+        SetRngSeed(427);
+        if (!LoadMapHeadless(MapPath(), true)) return false;
+        if (actors_.size() < 2) return false;
+        SetLocalActorId(0);
+        SetActorController(1, ControllerKind::Human, 1001, "CT fixture");
+        for (auto& actor : actors_) actor.alive = false;
+        auto& t = actors_[0];
+        auto& ct = actors_[1];
+        t.team = Team::T;
+        ct.team = Team::CT;
+        t.alive = ct.alive = true;
+        t.health = ct.health = 100;
+        RoundConfig cfg;
+        SetRoundConfig(cfg);
+        round_.Update(cfg.freezeTime + .01f);
+        round_.Update(cfg.buyTime + .01f);
+        bombCarrier_ = t.id;
+        PlantBomb(t.x, t.y);
+        bombTimer_ = remaining;
+        (void)DrainEvents();
+        return true;
+    }
+    void EliminateCT() { actors_[1].alive = false; }
+    void EliminateT() { actors_[0].alive = false; }
+    void RequestDetonationForTest() { DetonateBomb(); }
+    bool WasPlanted() const { return roundBombWasPlanted_; }
+};
+
+class HalftimeAudioFixture : public CS2DSimulation {
+public:
+    bool Enter(bool preview) {
+        SetMatchMode(MatchMode::BombDefusal);
+        SetCoachLlmEnabled(false);
+        SetRngSeed(937);
+        if (!LoadMapHeadless(MapPath(), true)) return false;
+        SetRoundConfig(RoundConfig{});
+        (void)DrainEvents();
+        if (preview) {
+            LocalActor().switchSoundPending = true;
+            LocalActor().switchSoundWeapon = WeaponId::AK47;
+            TriggerHalftimePreview(7, 5);
+        } else {
+            // Resolve the actual final round of a half through the same
+            // authoritative round-flow path as the game/server.
+            for (int i = 0; i < 11; ++i) teams_.FinishRound(i < 7 ? Team::T : Team::CT);
+            round_.SetRoundNumber(12);
+            round_.Update(round_.Config().freezeTime);
+            round_.Update(round_.Config().buyTime);
+            ApplyRoundResult(Team::CT);
+            round_.EndRound(Team::CT);
+            (void)DrainEvents();
+            LocalActor().switchSoundPending = true;
+            LocalActor().switchSoundWeapon = WeaponId::AK47;
+            UpdateRoundFlow(round_.Config().endTime + .01f);
+        }
+        return IsHalftime();
+    }
+};
+
+void TestHalftimeEquipAudio() {
+    for (bool preview : {false, true}) {
+        HalftimeAudioFixture sim;
+        const bool ready = sim.Enter(preview);
+        Check(ready, "Actual and preview halftime enter the presentation phase");
+        if (!ready) continue;
+        auto events = sim.DrainEvents();
+        const auto halftimeCount = std::count_if(events.begin(), events.end(), [](const SimEvent& ev) {
+            return ev.type == SimEventType::RoundEvent && ev.roundKind == RoundEventKind::HalftimeStart;
+        });
+        Check(halftimeCount == 1 && sim.GetScoreT() == 5 && sim.GetScoreCT() == 7 &&
+              sim.GetRoundNumber() == 13 && !sim.IsBuyPhase(), "Halftime stages swapped score and blocks purchases");
+        CS2DClientView view;
+        MockAudioSink audio;
+        view.ConsumeEvents(events, sim, &audio);
+        const auto slot = sim.LocalActor().weaponSlot;
+        sim.SwitchWeaponSlotFor(sim.LocalActor().id, 2);
+        Check(sim.LocalActor().weaponSlot == slot, "Weapon switch commands are blocked during halftime");
+        sim.Step(.01f, {});
+        events = sim.DrainEvents();
+        Check(std::none_of(events.begin(), events.end(), [](const SimEvent& ev) {
+            return ev.type == SimEventType::WeaponSwitched;
+        }), "Old-round pending equip cannot leak after halftime starts");
+        SimEvent early{};
+        early.type = SimEventType::WeaponSwitched;
+        early.actorId = sim.LocalActor().id;
+        early.weapon = sim.LocalActor().CurrentWeapon().id;
+        view.ConsumeEvents({early}, sim, &audio);
+        Check(audio.switchSounds.empty() && audio.switchSoundsAt.empty(),
+              "A network switch event is silent while the animation is displayed");
+        sim.Step(sim.GetHalftimeDuration(), {});
+        events = sim.DrainEvents();
+        Check(!sim.IsHalftime() && sim.GetRoundPhase() == RoundPhase::Freeze &&
+              std::count_if(events.begin(), events.end(), [](const SimEvent& ev) {
+                  return ev.type == SimEventType::RoundEvent && ev.roundKind == RoundEventKind::RoundStart;
+              }) == 1, "Halftime completes and issues the next round start once");
+        Check(sim.GetScoreT() == 5 && sim.GetScoreCT() == 7 && sim.LocalActor().weapons[0] == WeaponId::None &&
+              sim.LocalActor().weaponSlot == 1 && sim.LocalActor().CurrentWeapon().id != WeaponId::None,
+              "Second half preserves score and staged pistol loadout");
+        sim.SwitchWeaponSlotFor(sim.LocalActor().id, 2);
+        sim.Step(.01f, {});
+        view.ConsumeEvents(sim.DrainEvents(), sim, &audio);
+        Check(audio.switchSounds.size() == 1 && audio.switchSounds.back() == WeaponId::Knife,
+              "Regular switch audio resumes after halftime");
+    }
+}
+
+void TestPlantedObjectiveElimination() {
+    const auto exploded = [](const SimEvent& ev) {
+        return ev.type == SimEventType::BombEvent && ev.bombKind == BombEventKind::Exploded;
+    };
+    const auto beep = [](const SimEvent& ev) {
+        return ev.type == SimEventType::BombEvent && ev.bombKind == BombEventKind::Beep;
+    };
+    const auto won = [](const SimEvent& ev) {
+        return ev.type == SimEventType::RoundEvent && ev.roundKind == RoundEventKind::RoundWin &&
+               ev.team == Team::T;
+    };
+    const auto stopped = [](const SimEvent& ev) {
+        return ev.type == SimEventType::BombEvent &&
+               ev.bombKind == BombEventKind::StopAllObjectiveAudio;
+    };
+    for (float remaining : {.5f, .005f}) {
+        ObjectiveTerminationFixture sim;
+        const bool ready = sim.Prepare(remaining);
+        Check(ready, "Planted elimination regression loads");
+        if (!ready) continue;
+        const int score = sim.GetScoreT();
+        const auto bombX = sim.GetBombX(), bombY = sim.GetBombY();
+        sim.EliminateCT();
+        sim.Step(1.f / 60.f, {});
+        auto events = sim.DrainEvents();
+        Check(sim.IsRoundDecided() && sim.GetLastRoundWinner() == Team::T &&
+              sim.GetScoreT() == score + 1, "Last CT death settles one T victory immediately");
+        Check(!sim.IsBombPlanted() && sim.GetBombTimer() == 0.f && !sim.IsBombWaveActive() &&
+              sim.WasPlanted() && sim.GetBombX() == bombX && sim.GetBombY() == bombY,
+              "Elimination disarms objective while preserving plant history/location");
+        Check(std::count_if(events.begin(), events.end(), won) == 1 &&
+              std::any_of(events.begin(), events.end(), stopped) &&
+              std::none_of(events.begin(), events.end(), exploded) &&
+              std::none_of(events.begin(), events.end(), beep),
+              "Elimination even on fuse expiry emits a win and stops objective audio, not a blast");
+        const auto health = sim.GetActors()[0].health;
+        sim.RequestDetonationForTest();
+        for (int i = 0; i < 90; ++i) sim.Step(1.f / 60.f, {});
+        events = sim.DrainEvents();
+        Check(std::none_of(events.begin(), events.end(), exploded) &&
+              std::none_of(events.begin(), events.end(), beep) &&
+              std::none_of(events.begin(), events.end(), won) &&
+              sim.GetActors()[0].health == health && sim.GetScoreT() == score + 1,
+              "Post-round interval stays safe and cannot double-award victory");
+    }
+    ObjectiveTerminationFixture normal;
+    if (normal.Prepare(.025f)) {
+        normal.EliminateT();
+        normal.Step(.01f, {});
+        Check(normal.IsBombPlanted() && !normal.IsRoundDecided(),
+              "Eliminating T after a plant does not prematurely end the objective");
+        normal.Step(.02f, {});
+        auto events = normal.DrainEvents();
+        Check(std::count_if(events.begin(), events.end(), exploded) == 1 && normal.IsBombWaveActive(),
+              "A still-live round may naturally detonate on countdown expiry");
+        normal.Step(.5f, {});
+        events = normal.DrainEvents();
+        Check(normal.IsRoundDecided() && normal.GetLastRoundWinner() == Team::T &&
+              std::count_if(events.begin(), events.end(), won) == 1 &&
+              std::none_of(events.begin(), events.end(), exploded),
+              "Normal detonation settles exactly once");
+    } else {
+        Check(false, "Normal objective expiry fixture loads");
+    }
+}
+
+class DeathmatchSpawnFixture : public CS2DSimulation {
+public:
+    bool ValidEveryAngle(const CS2DWorld::SpawnPoint& p) const {
+        for (int i=0; i<16; ++i)
+            if (!ActorFitsTerrain(p.x,p.y,Tuning::PlayerSize,i*2*Tuning::Pi/16.f)) return false;
+        return true;
+    }
+    bool Place(Player& actor, Team t) { return TryPlaceAtSpawn(actor,t,true); }
+    void SpawnHuman(Player& actor) { SpawnPlayer(actor); }
+    void RespawnTestBot(Player& actor) { RespawnBOT(actor); }
+    void EliminateAll() { for (auto& actor:actors_) actor.alive=false; }
+};
+
+void TestDeathmatchSpawnPools() {
+    for (const auto& entry:kMapCatalog) {
+        DeathmatchSpawnFixture sim;
+        sim.SetMatchMode(MatchMode::DeathMatch);
+        sim.SetCoachLlmEnabled(false);
+        sim.SetRngSeed(20261227);
+        const bool ready=sim.LoadMapHeadless(PathUtils::ResolveAppPath(entry.tmj),true);
+        Check(ready,"Deathmatch map loads");
+        if(!ready) continue;
+        const auto& dm=sim.GetWorld().GetDeathmatchSpawnPoints();
+        const auto& regular=sim.GetWorld().GetSpawnPoints();
+        const auto tSpawns=sim.GetWorld().SpawnsForTeam(false);
+        const auto ctSpawns=sim.GetWorld().SpawnsForTeam(true);
+        Check(dm.size()==48 && regular.size()>=15 && regular.size()<=16 && !tSpawns.empty() && !ctSpawns.empty(),
+              "48 dedicated deathmatch points and original team points coexist");
+        if(dm.empty() || sim.GetActors().size()<2) continue;
+        bool clear=true;
+        for(const auto& p:dm) clear &= sim.ValidEveryAngle(p);
+        Check(clear,"Every authored deathmatch spawn fits the actual player hull at all tested orientations");
+        const auto dmIndex=[&](const auto& actor)->int {
+            for(size_t i=0;i<dm.size();++i)
+                if(std::hypot(actor.x-dm[i].x,actor.y-dm[i].y)<.05f) return static_cast<int>(i);
+            return -1;
+        };
+        bool initial=true;
+        for(const auto& a:sim.GetActors())
+            if(a.IsActive() && a.alive) initial &= dmIndex(a)>=0;
+        Check(initial,"Players and bots use the independent pool at match start");
+        auto& player=sim.GetActors()[0];
+        auto& bot=sim.GetActors()[1];
+        sim.EliminateAll();
+        sim.SpawnHuman(player);
+        sim.RespawnTestBot(bot);
+        Check(player.alive && bot.alive && dmIndex(player)>=0 && dmIndex(bot)>=0 &&
+              std::hypot(player.x-bot.x,player.y-bot.y)>=119.9f,
+              "Player and bot respawns use independent points without spawning near a live opponent");
+        sim.EliminateAll();
+        bool random=true;
+        for(Team team:{Team::T,Team::CT}) {
+            std::vector<bool> seen(dm.size(),false);
+            for(int i=0;i<256;++i) {
+                if(!sim.Place(player,team)){random=false;break;}
+                const int index=dmIndex(player);
+                if(index<0){random=false;break;}
+                seen[index]=true;
+            }
+            random &= std::count(seen.begin(),seen.end(),true)>=42;
+        }
+        Check(random,"Both nominal teams sample broadly across the same full-map deathmatch pool");
+        // With one occupied point, the normal 120-unit safety preference
+        // should reject that point on every random selection.
+        bot.alive=true; bot.x=dm[0].x;bot.y=dm[0].y;
+        bool safe=true;
+        for(int i=0;i<24;++i) safe &= sim.Place(player,Team::CT) &&
+            std::hypot(player.x-bot.x,player.y-bot.y)>=119.9f;
+        Check(safe,"Deathmatch avoids nearby actors of either nominal team when a safe point exists");
+        sim.EliminateAll();
+        sim.SetMatchMode(MatchMode::BombDefusal);
+        bool teamOnly=true;
+        for(Team team:{Team::T,Team::CT}) {
+            const auto& pool=team==Team::T?tSpawns:ctSpawns;
+            for(int i=0;i<24;++i) {
+                if(!sim.Place(player,team)){teamOnly=false;break;}
+                const bool nearTeam=std::any_of(pool.begin(),pool.end(),[&](const auto* p) {
+                    return std::hypot(player.x-p->x,player.y-p->y)<=90.f;
+                });
+                teamOnly &= nearTeam;
+            }
+        }
+        Check(teamOnly,"Bomb mode still draws from its original team spawn pool");
+        std::printf("DM-SPAWNS %s: %zu dedicated, %zu T, %zu CT\n",entry.id,dm.size(),tSpawns.size(),ctSpawns.size());
+    }
+}
 
 void TestShortMatchRules() {
     CS2DSimulation sim;
@@ -399,18 +664,23 @@ void TestHeadlessSimulationAndEvents() {
     audio.sounds.clear();
     result.team = Team::CT;
     view.ConsumeEvents({result}, sim, &audio);
-    Check(view.GetAnnouncement() == "Counter-Terrorists Win" && audio.HasLocalSound(SoundEffect::ROUND_WIN),
-          "Round victory routes the optional local win cue");
+    Check(view.GetAnnouncement() == "Counter-Terrorists Win" && audio.HasLocalSound(SoundEffect::ROUND_CT_WIN),
+          "CT victory plays the CT winner cue");
     audio.sounds.clear();
     result.team = Team::T;
     view.ConsumeEvents({result}, sim, &audio);
-    Check(view.GetAnnouncement() == "Terrorists Win" && audio.HasLocalSound(SoundEffect::ROUND_LOSS),
-          "Round defeat routes the optional local loss cue");
+    Check(view.GetAnnouncement() == "Terrorists Win" && audio.HasLocalSound(SoundEffect::ROUND_T_WIN),
+          "T victory plays the T winner cue even for the CT viewer");
     sim.SetLocalActorId(p1.id);
     audio.sounds.clear();
     view.ConsumeEvents({result}, sim, &audio);
-    Check(view.GetAnnouncement() == "Terrorists Win" && audio.HasLocalSound(SoundEffect::ROUND_WIN),
-          "Both sides see the same winner while the T viewer hears the win cue");
+    Check(view.GetAnnouncement() == "Terrorists Win" && audio.HasLocalSound(SoundEffect::ROUND_T_WIN),
+          "Both sides hear the same T winner cue");
+    audio.sounds.clear();
+    result.team = Team::CT;
+    view.ConsumeEvents({result}, sim, &audio);
+    Check(view.GetAnnouncement() == "Counter-Terrorists Win" && audio.HasLocalSound(SoundEffect::ROUND_CT_WIN) &&
+          !audio.HasLocalSound(SoundEffect::ROUND_T_WIN), "T viewer hears CT winner cue after losing");
     sim.SetLocalActorId(p0.id);
     audio.sounds.clear();
     SimEvent defused{};
@@ -418,14 +688,14 @@ void TestHeadlessSimulationAndEvents() {
     defused.bombKind = BombEventKind::Defused;
     result.team = Team::CT;
     view.ConsumeEvents({defused, result}, sim, &audio);
-    Check(audio.HasLocalSound(SoundEffect::BOMB_DEFUSE) && !audio.HasLocalSound(SoundEffect::ROUND_WIN),
+    Check(audio.HasLocalSound(SoundEffect::BOMB_DEFUSE) && !audio.HasLocalSound(SoundEffect::ROUND_CT_WIN),
           "Defuse announcement has priority");
     audio.voiceActive = true;
     view.BeginTick(1.9f, sim, nullptr);
-    Check(!audio.HasLocalSound(SoundEffect::ROUND_WIN), "Wait for actual mixer completion on a slow device");
+    Check(!audio.HasLocalSound(SoundEffect::ROUND_CT_WIN), "Wait for actual mixer completion on a slow device");
     audio.voiceActive = false;
     view.BeginTick(0.1f, sim, nullptr);
-    Check(audio.HasLocalSound(SoundEffect::ROUND_WIN), "Win cue follows defuse");
+    Check(audio.HasLocalSound(SoundEffect::ROUND_CT_WIN), "Win cue follows defuse");
     audio.sounds.clear();
     view.BeginTick(0.1f, sim, nullptr);
     Check(audio.sounds.empty(), "Win cue only emitted once");
@@ -735,6 +1005,9 @@ void TestShotPresentation() {
 } // namespace
 
 int main() {
+    TestDeathmatchSpawnPools();
+    TestHalftimeEquipAudio();
+    TestPlantedObjectiveElimination();
     TestShortMatchRules();
     TestInputCmdRoundTrip();
     TestHeadlessSimulationAndEvents();

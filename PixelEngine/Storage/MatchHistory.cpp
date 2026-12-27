@@ -168,10 +168,16 @@ bool PersonalBest::Update(const MatchRecord& r) {
     return changed;
 }
 
+bool PersonalBest::UpdateDeathmatchStreak(int streak) {
+    if (streak <= deathmatchStreak) return false;
+    deathmatchStreak = streak;
+    return true;
+}
+
 void PersonalBest::Save(const std::string& path) const {
     std::ostringstream out;
-    out << "v1 " << shortKills << ' ' << longKills << ' ' << bestDamage << ' '
-        << defuse << ' ' << clutch << ' ' << lineup << '\n';
+    out << "v2 " << shortKills << ' ' << longKills << ' ' << bestDamage << ' '
+        << defuse << ' ' << clutch << ' ' << lineup << ' ' << deathmatchStreak << '\n';
     const auto bytes = out.str();
     PathUtils::WriteFileBytesAtomic(path,bytes.data(),bytes.size());
 }
@@ -182,9 +188,13 @@ void PersonalBest::Load(const std::string& path) {
     if (!PathUtils::ReadFileText(path,bytes)) return;
     std::istringstream in(bytes);
     PersonalBest tmp;
-    if (in >> version >> tmp.shortKills >> tmp.longKills >> tmp.bestDamage >>
-        tmp.defuse >> tmp.clutch >> tmp.lineup && version=="v1" &&
-        std::min({tmp.shortKills,tmp.longKills,tmp.bestDamage})>=0) *this = tmp;
+    if (!(in >> version >> tmp.shortKills >> tmp.longKills >> tmp.bestDamage >>
+        tmp.defuse >> tmp.clutch >> tmp.lineup)) return;
+    if (version == "v2") {
+        if (!(in >> tmp.deathmatchStreak)) return;
+    } else if (version != "v1") return;
+    if (std::min({tmp.shortKills,tmp.longKills,tmp.bestDamage,tmp.deathmatchStreak}) >= 0)
+        *this = tmp;
 }
 
 const char* ModeLabel(const std::string& modeId) {
@@ -199,6 +209,12 @@ const char* MapLabel(const std::string& mapId) {
     if (mapId == "ancient_ruins") return "古代遗迹";
     if (mapId == "dust_2")        return "沙漠2";
     if (mapId == "mirage")        return "荒漠迷城";
+    if (mapId == "inferno") return "炼狱小镇";
+    if (mapId == "cache") return "死城之谜";
+    if (mapId == "cobblestone") return "古堡激战";
+    if (mapId == "reactor") return "裂变基地";
+    if (mapId == "riverside") return "河滨高架";
+    if (mapId == "freight") return "北环货场";
     return mapId.empty() ? "未知" : mapId.c_str();
 }
 

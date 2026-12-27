@@ -1,5 +1,6 @@
 #pragma once
 #include "../Core/MenuChickenLimits.hpp"
+#include "../Core/MenuSceneCatalog.hpp"
 #include "../CS2D/AimLineStyle.hpp"
 #include "../CS2D/Tuning.hpp"
 #include "../CS2D/Weapons/WeaponDef.hpp"
@@ -60,8 +61,8 @@ struct GameSettings {
     int   menuPose[MenuChickenLimits::ObjectCount] = {};
     int   menuWeapon[2]    = { 0, 0 };
     int   menuScene = 1;
-    int   menuChickenCounts[3] = { MenuChickenLimits::DefaultCount, MenuChickenLimits::DefaultCount,
-                                   MenuChickenLimits::DefaultCount };
+    int   menuChickenCounts[kMenuSceneCount] = { MenuChickenLimits::DefaultCount, MenuChickenLimits::DefaultCount,
+                                   MenuChickenLimits::DefaultCount, MenuChickenLimits::DefaultCount };
     int   menuAccessory[MenuChickenLimits::ObjectCount] = {};
 
     // 赛前武器配装（T / CT 各 15 槽位）

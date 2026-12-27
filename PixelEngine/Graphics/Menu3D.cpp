@@ -1022,7 +1022,8 @@ void Menu3D::FollowOutputSize() {
     ResizeBloomTargets();
     ResizeSpotlightTargets();
     // 场景预览仅用于右上角小卡片，首次抓取后不再随窗口 resize 重复渲染与分配 25MB 纹理
-    if (!scenePreviews_[0] && !scenePreviews_[1] && !scenePreviews_[2]) {
+    if (std::none_of(scenePreviews_.begin(), scenePreviews_.end(),
+                     [](SDL_Texture* preview) { return preview != nullptr; })) {
         CaptureScenePreviews();
     }
 }
@@ -1428,24 +1429,23 @@ void Menu3D::Shutdown() {
 }
 
 bool Menu3D::LoadModels() {
-    const char* scenes[] = { "ancient_ruins", "dust_2", "mirage" };
-    // Parsing and skinning the three independent scenes can overlap. All GL work
+    // Parsing and skinning independent scenes can overlap. All GL work
     // stays on this thread and takes place when the previews draw.
     using SceneLoad = std::pair<std::unique_ptr<Menu3DModel>, bool>;
-    std::array<std::future<SceneLoad>, 3> loads;
-    for (int i = 0; i < 3; ++i) {
-        loads[i] = std::async([name = scenes[i]] {
+    std::array<std::future<SceneLoad>, kMenuSceneCount> loads;
+    for (int i = 0; i < kMenuSceneCount; ++i) {
+        loads[i] = std::async([name = kMenuScenes[i].asset] {
             auto model = std::make_unique<Menu3DModel>();
             const bool loaded = model->Load(std::string("assets/models/menu/scenes/") + name + ".glb");
             return SceneLoad{std::move(model), loaded};
         });
     }
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kMenuSceneCount; ++i) {
         auto [model, loaded] = loads[i].get();
         if (loaded) {
             environments_[i] = std::move(model);
         } else {
-            std::cerr << "[Menu3D] Environment unavailable: " << scenes[i] << " (" << model->LastError() << ")\n";
+            std::cerr << "[Menu3D] Environment unavailable: " << kMenuScenes[i].asset << " (" << model->LastError() << ")\n";
         }
     }
     // T/CT 角色已移除（2026-11-25）：主菜单不再加载 t.glb / ct.glb，
@@ -2301,7 +2301,7 @@ void Menu3D::DrawSpotlightVolume() {
     GlProc<PFNGLUNIFORM3FVPROC>("glUniform3fv")(volumeCamera_,1,cameraPos_.data());
     // Humid mist, pale suspended sand, and a clearer sunlit courtyard.
     constexpr float medium[][3] = {{.074f,.090f,.11f},{.080f,.067f,.046f},{.036f,.035f,.031f}};
-    const auto& m = medium[displayedScene_];
+    const auto& m = medium[std::min(displayedScene_, 2)];
     GlProc<PFNGLUNIFORM4FPROC>("glUniform4f")(volumeMedium_,m[0],m[1],m[2],animationTime_);
     glRectf(-1,-1,1,1);
     use(0);
@@ -2451,7 +2451,7 @@ void Menu3D::SetChickenCount(int count) {
 }
 
 void Menu3D::SetScene(int index, bool immediate) {
-    index = std::clamp(index, 0, 2);
+    index = std::clamp(index, 0, kMenuSceneCount-1);
     if (immediate) {
         outgoingFrame_.clear();
         sceneIndex_ = displayedScene_ = index;
@@ -2539,7 +2539,7 @@ void Menu3D::ComputeSceneWeights(float& ruinsW, float& desertW, float& mirageW, 
     fade = 1.f;
     ruinsW  = (displayedScene_ == 0) ? fade : 0.0f;
     desertW = (displayedScene_ == 1) ? fade : 0.0f;
-    mirageW = (displayedScene_ == 2) ? fade : 0.0f;
+    mirageW = (displayedScene_ >= 2) ? fade : 0.0f;
 }
 
 void Menu3D::DrawAtmosphereSky(float ruinsW, float desertW, float mirageW, float fade) {
@@ -3013,7 +3013,9 @@ void Menu3D::ApplyAtmospherePost(float ruinsW, float desertW, float mirageW) {
 void Menu3D::DrawEnvironment() {
     const bool ruins = displayedScene_ == 0;
     const bool desert = displayedScene_ == 1;
-    const bool mirage = displayedScene_ == 2;
+    const bool mirage = displayedScene_ >= 2;
+    // The training town shares the clear Mediterranean daylight palette.
+    const int paletteIndex = std::min(displayedScene_, 2);
     float ruinsW = 0.0f, desertW = 0.0f, mirageW = 0.0f, fade = 1.0f;
     ComputeSceneWeights(ruinsW, desertW, mirageW, fade);
     const float flash = previewCapture_ ? 0.0f : lightningFlash_;
@@ -3035,8 +3037,8 @@ void Menu3D::DrawEnvironment() {
         glBegin(GL_QUADS);
         const GLfloat horizon[][3] = {{.60f,.72f,.64f},{.86f,.74f,.57f},{.91f,.76f,.63f}};
         const GLfloat zenith[][3] = {{.23f,.43f,.46f},{.28f,.44f,.53f},{.35f,.53f,.67f}};
-        const auto& low = horizon[displayedScene_];
-        const auto& high = zenith[displayedScene_];
+        const auto& low = horizon[paletteIndex];
+        const auto& high = zenith[paletteIndex];
         glColor4f(atmosphere(low[0],.24f),atmosphere(low[1],.27f),atmosphere(low[2],.27f),1);
         glVertex2f(-1,-1); glVertex2f(1,-1);
         glColor4f(atmosphere(high[0],.12f),atmosphere(high[1],.20f),atmosphere(high[2],.24f),1);
@@ -3056,15 +3058,15 @@ void Menu3D::DrawEnvironment() {
              atmosphere(ruins ? .21f : (desert ? .28f : .32f),.27f));
     glEnable(GL_LIGHTING);
     const GLfloat horizonFog[][3] = {{.34f,.44f,.44f},{.88f,.70f,.46f},{.94f,.78f,.54f}};
-    const auto& low = horizonFog[displayedScene_];
+    const auto& low = horizonFog[paletteIndex];
     const GLfloat haze[] = {atmosphere(low[0],.24f), atmosphere(low[1],.27f),
                             atmosphere(low[2],.27f), 1.0f};
     constexpr float fogRanges[][2] = {{17,41},{17,42},{18,40}};
     glEnable(GL_FOG);
     glFogi(GL_FOG_MODE, GL_LINEAR);
     glFogfv(GL_FOG_COLOR, haze);
-    glFogf(GL_FOG_START, fogRanges[displayedScene_][0]);
-    glFogf(GL_FOG_END, fogRanges[displayedScene_][1]);
+    glFogf(GL_FOG_START, fogRanges[paletteIndex][0]);
+    glFogf(GL_FOG_END, fogRanges[paletteIndex][1]);
     if (environments_[displayedScene_]) {
         glPushAttrib(GL_LIGHTING_BIT);
         const GLfloat sun[] = {-1.12f,.71f,desert ? .55f : -.83f,0};
@@ -3085,7 +3087,7 @@ void Menu3D::DrawEnvironment() {
             ruins ? (0.24f + flashAdd * 0.35f) : (mirage ? 0.24f : 0.22f), 1.0f
         };
         const GLfloat fillDirection[] = {.85f,.55f,-.62f,0};
-        const auto& skylight = skylights[displayedScene_];
+        const auto& skylight = skylights[paletteIndex];
         glLightfv(GL_LIGHT2, GL_POSITION, fillDirection);
         glLightfv(GL_LIGHT2, GL_DIFFUSE, fill);
         glLightfv(GL_LIGHT0, GL_POSITION, sun);
@@ -3380,7 +3382,7 @@ void Menu3D::CaptureScenePreviews() {
     const int thumbW = std::min(width_, 480);
     const int thumbH = std::max(1, static_cast<int>(std::lround(static_cast<double>(thumbW) * height_ / std::max(1, width_))));
     std::vector<uint8_t> thumbBuf(static_cast<size_t>(thumbW) * thumbH * 4);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kMenuSceneCount; ++i) {
         if (!environments_[i]) continue;
         displayedScene_ = i;
         SDL_Texture* preview = SDL_CreateTexture(

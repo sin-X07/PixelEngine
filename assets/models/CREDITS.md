@@ -37,3 +37,9 @@
 
 这些模型仅用于主菜单装饰。T/CT 不代表 Valve 的《反恐精英》角色，
 不使用 CS2/CS:GO 的原版角色资产。
+
+## Training Town menu environment
+
+- Runtime: `menu/scenes/training_town.glb`; rendered preview: `menu/scenes/training_town.png`.
+- Editable source: `tools/menu-scenes/training_town.blend`; deterministic authoring: `tools/menu-scenes/training_town.py`.
+- Original village architecture, targets, paving, woodwork, plant meshes and packed procedural textures authored for PixelEngine in Blender 5.2.3 using the locally installed MCP for Blender server. No external content was imported. The GLB uses the existing menu coordinate convention and keeps the character/chicken courtyard clear.

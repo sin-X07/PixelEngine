@@ -4,6 +4,7 @@
 #include <array>
 #include <string>
 #include "../Core/IAudioSink.hpp"
+#include "../Core/Types.hpp"
 
 // ============================================================================
 // AudioManager —— 音效播放
@@ -31,6 +32,8 @@ private:
     int clickSoundIndex_ = 0;
     int musicTrack_ = 0;
     Mix_Chunk* daggerSound = nullptr;
+    std::array<Mix_Chunk*, 3> daggerVariations_{};
+    std::size_t daggerVariationIndex_ = 0;
     Mix_Chunk* hitSound = nullptr;
     Mix_Chunk* headshotSound = nullptr;
     Mix_Chunk* headshotHelmetSound = nullptr;
@@ -48,12 +51,24 @@ private:
     Mix_Chunk* fireIgniteSound = nullptr;
     Mix_Chunk* decoyExplodeSound = nullptr;
     Mix_Chunk* radio_[5]{};
-    Mix_Chunk* roundWinSound = nullptr;
-    Mix_Chunk* roundLossSound = nullptr;
+    Mix_Chunk* roundTWinSound = nullptr;
+    Mix_Chunk* roundCTWinSound = nullptr;
     Mix_Chunk* bombPlantSound = nullptr;
     Mix_Chunk* bombDefuseSound = nullptr;
     Mix_Chunk* bombBeepSound = nullptr;
     Mix_Chunk* footstepSound = nullptr;
+    std::array<Mix_Chunk*, 4> footstepVariations_{};
+    std::size_t footstepVariationIndex_ = 0;
+    using SurfaceTakes = std::array<Mix_Chunk*, 4>;
+    std::array<std::array<SurfaceTakes, 2>, static_cast<size_t>(FootstepSurface::Count)> surfaceSteps_{};
+    std::array<std::array<std::size_t, 2>, static_cast<size_t>(FootstepSurface::Count)> surfaceStepIndex_{};
+    std::array<Mix_Chunk*, static_cast<size_t>(AmbientProfile::Count)> outdoorAmbience_{};
+    Mix_Chunk* indoorAmbience_ = nullptr;
+    AmbientProfile activeAmbience_ = AmbientProfile::Count;
+    float outdoorGain_ = 0.0f, indoorGain_ = 0.0f;
+    bool ambiencePaused_ = false;
+    Mix_Chunk* NextSurfaceStep(FootstepSurface surface, bool enclosed);
+    void ApplyEnvironmentVolumes();
     Mix_Chunk* armorHitSound = nullptr;
     Mix_Chunk* dryFireSound = nullptr;
 
@@ -75,6 +90,8 @@ private:
 
     // 效果 → 音频块（两个播放入口共用，避免 switch 重复）
     Mix_Chunk* ChunkFor(SoundEffect effect) const;
+    Mix_Chunk* NextFootstepChunk();
+    Mix_Chunk* NextDaggerChunk();
     Mix_Chunk* WeaponFireChunk(WeaponId id) const;
     Mix_Chunk* WeaponSwitchChunk(WeaponId id) const;
     int PlayChunkAt(Mix_Chunk* chunk, float sourceX, float sourceY,
@@ -105,7 +122,9 @@ public:
     void ResumeMusic();
     void StopMusic();
     void StopEffects();
-    bool HasRoundVoice(bool won) const { return (won ? roundWinSound : roundLossSound) != nullptr; }
+    bool HasRoundVoice(Team winner) const {
+        return winner == Team::T ? roundTWinSound != nullptr : winner == Team::CT && roundCTWinSound != nullptr;
+    }
     bool IsMusicPlaying() const {
         return audioInitialized && Mix_PlayingMusic() != 0;
     }
@@ -133,6 +152,11 @@ public:
     // 3D 音效：声像由声源的世界位置相对听者决定（与听者朝向无关）
     void PlaySoundAt(SoundEffect effect, float sourceX, float sourceY,
                      float listenerX, float listenerY) override;
+    void PlaySurfaceFootstep(FootstepSurface surface, bool enclosed, float x, float y,
+                            float lx, float ly, bool spatial) override;
+    void UpdateEnvironmentAudio(AmbientProfile profile, bool enclosed, float dt) override;
+    void PauseEnvironmentAudio(bool paused) override;
+    void StopEnvironmentAudio() override;
 
     // 枪声：每开一枪调用一次，素材必须是单发
     void PlayWeaponFire(WeaponId id) override;

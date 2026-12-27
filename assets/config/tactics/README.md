@@ -30,17 +30,22 @@ Long   = Long      # 行尾注释会被忽略
 
 ## 规则
 
-1. **只覆盖"通用分兵模板"**：回合开局的默认分兵、速推、常规守点。
-   事件整形出来的计划（下包后回防、保枪、减员收缩）仍由代码决定，避免表和事件逻辑打架。
+1. **按计划类型选择模板**。扩展地图用 `[formations]` 中的 `UseMapDefaults=true` 启用无目标的 `Default@-` 整队站位。T 守包读取显式 `StackA@A` 或 `StackB@B`，CT 回防读取对应 Retake。临场减员、就地保枪和拆包时机仍由引擎处理。
 2. **缺省即回退**：没有这张表、或表里没有某个意图，教练用代码里的默认逻辑，不会崩。
 3. **加载即校验**：启动时会检查 `[areas]` 里每个区域名是否在这张图上真实存在，
    不存在会打印 `[Tactics] 区域不存在: ...`，对应槽位会退化为"无目标"。
 4. 改表会影响确定性哈希（行为变了），改完请按 `tools/dev_replay/WORKFLOW.md` 跑 60 局对比。
 
-## 当前地图
+## 进攻路线别名
 
-| 地图 | 说明 |
-| --- | --- |
-| dust_2 | Long / Short / Tunnel 都是真实图层 |
-| mirage | 没有 Long/Short/Tunnel，表里暂时回退到包点；可改成 Cat / Palace / B_Apts 等真实区域 |
-| ancient_ruins | 旧代码的子串匹配会把 Long/Short 落到 B 侧；表里暂时保持同样取值，纠正属调参项 |
+| 地图 | Long | Short | Tunnel |
+| --- | --- | --- | --- |
+| ancient_ruins | B_Long | B_Short | Cave |
+| dust_2 | Long | Short | Tunnel |
+| mirage | Palace | Cat | B_Apts |
+| inferno | Long | Short | Banana |
+| cache | A_Main | Highway | B_Main |
+| cobblestone | Long | Short | Drop |
+| reactor | West_Yard | Squeaky | Cooling |
+| riverside | Park_Long | Garden_Short | Drain |
+| freight | Ivy_Long | A_Lane | Service_Hall |

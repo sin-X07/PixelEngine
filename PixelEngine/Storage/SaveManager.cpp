@@ -136,8 +136,8 @@ void SaveManager::Load() {
         }
         settings_.menuPose[i] = std::clamp(settings_.menuPose[i], 0, 3);
     }
-    settings_.menuScene = std::clamp(ini.GetInt("menu", "scene", 1), 0, 2);
-    for (int i = 0; i < 3; ++i)
+    settings_.menuScene = std::clamp(ini.GetInt("menu", "scene", 1), 0, kMenuSceneCount-1);
+    for (int i = 0; i < kMenuSceneCount; ++i)
         settings_.menuChickenCounts[i] = std::clamp(ini.GetInt("menu", "chickens" + std::to_string(i), MenuChickenLimits::DefaultCount),
                                                   0, MenuChickenLimits::MaxCount);
     settings_.menuWeapon[0] = ini.GetInt("menu", "weapon0", 0);
@@ -241,9 +241,9 @@ void SaveManager::Save() {
         ini.SetInt("menu", pk.c_str(), settings_.menuPose[i]);
         ini.SetInt("menu", ak.c_str(), settings_.menuAccessory[i]);
     }
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < kMenuSceneCount; ++i)
         ini.SetInt("menu", "chickens" + std::to_string(i), std::clamp(settings_.menuChickenCounts[i], 0, MenuChickenLimits::MaxCount));
-    ini.SetInt("menu", "scene", std::clamp(settings_.menuScene, 0, 2));
+    ini.SetInt("menu", "scene", std::clamp(settings_.menuScene, 0, kMenuSceneCount-1));
     ini.SetInt("menu", "weapon0", settings_.menuWeapon[0]);
     ini.SetInt("menu", "weapon1", settings_.menuWeapon[1]);
 

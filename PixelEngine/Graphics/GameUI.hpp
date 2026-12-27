@@ -1,8 +1,10 @@
 #pragma once
+#include "../CS2D/MapCatalog.hpp"
 #include "../Core/MenuChickenLimits.hpp"
 #include "../CS2D/AimLineStyle.hpp"
 #include "../Core/Types.hpp"
 #include "../Core/PresentationContract.hpp"
+#include "../Core/MatchLoading.hpp"
 #include "../Storage/MatchHistory.hpp"
 #include "RadialWheel.hpp"
 #include "RoundPayout.hpp"
@@ -31,6 +33,7 @@ public:
     void DrawDamageDirections(const std::array<Presentation::DamageDirection, 4>& hits);
     void DrawPractice(const CS2DGame& game, const CS2DRenderer& camera, int w, int h,
                       const KeyBindings& keys, bool showHelp);
+    void DrawPracticeControls(CS2DGame& game, Vec2 aim);
     void DrawCombatHints(const KeyBindings& bindings);
     struct NetDiagCtx {
         bool          isHost           = false;
@@ -224,8 +227,8 @@ public:
         bool  backdrop3D = false;      // 实时 3D 背景：使用更轻的压暗
         int   menuScene = 1;
         int   menuChickenCount = MenuChickenLimits::DefaultCount;
-        void* menuScenePreviews[3] = {};
-        void* inGameMapPreviews[8] = {};
+        void* menuScenePreviews[kMenuSceneCount] = {};
+        void* inGameMapPreviews[kMapCatalogCount] = {};
 
         // 3D 聚焦 + 右侧轮盘
         bool        focus3D = false;
@@ -252,9 +255,9 @@ public:
         std::string mapOverlaySubtitle;
         int         mapOverlaySelected = 0;
         int         mapOverlayCount = 0;
-        std::array<std::string, 8> mapOverlayNames;
-        std::array<std::string, 8> mapOverlayTaglines;
-        std::array<void*, 8> mapOverlayPreviews{};
+        std::array<std::string, kMapCatalogCount> mapOverlayNames;
+        std::array<std::string, kMapCatalogCount> mapOverlayTaglines;
+        std::array<void*, kMapCatalogCount> mapOverlayPreviews{};
 
         // 赛前武器配装 & 窗口焦点 & 联机大厅状态
         WeaponDB::MatchLoadouts loadouts = WeaponDB::DefaultMatchLoadouts();
@@ -324,6 +327,8 @@ public:
         bool dryFireHint = false;
         int         totalPlayers = 0;
         int         kills = 0;
+        int         dmStreak = 0, dmPersonalBest = 0;
+        float       dmStreakFeedback = 0.0f;
         int         deaths = 0;
 
         // 战局
@@ -400,6 +405,9 @@ public:
         // 屏幕中央提示（回合开始 / 胜负）
         std::string announcement;
         float announcementAlpha = 0.0f;
+        // Match presentation clock; -1 keeps synthetic/legacy UI fixtures in
+        // the fully readable pose when they only provide an opacity.
+        float announcementRemaining = -1.0f;
     
         // 观察者 / C4 提示
         bool   spectating     = false;
@@ -428,7 +436,7 @@ public:
     struct MapSelectCtx {
         bool shortMatch = false;
         int  selected = 0;                    // 当前选中索引
-        void* previewTex[8] = {nullptr};      // 预览图（SDL_Texture*）
+        void* previewTex[kMapCatalogCount] = {nullptr};      // 预览图（SDL_Texture*）
     };
     void DrawMapSelect(const MapSelectCtx& ctx, const Actions& actions);
 
@@ -468,6 +476,7 @@ public:
     // 对局结算页（比赛结束后展示战绩表，参照 CS 的结算面板）
     struct MatchEndCtx {
         bool online = false, hosting = false;
+        bool deathmatch = false, practice = false, bombMode = true;
         std::string mapName;
         int  scoreT = 0;
         int  scoreCT = 0;
@@ -480,7 +489,7 @@ public:
     };
     void DrawMatchEnd(const MatchEndCtx& ctx, const Actions& actions);
     // 进入对局前的黑屏加载提示（地图 / LLM server）
-    void DrawLoadingOverlay(const char* title, const char* subtitle);
+    void DrawLoadingOverlay(const char* mapName, MatchLoading::Step step);
 
     // ---- 买枪菜单 ----
     struct BuyItem {
@@ -541,6 +550,8 @@ public:
 
 private:
     friend struct EngineTestAccess;
+    ActorId practiceSelectedBot_ = kInvalidActorId;
+    std::string practiceControlHint_;
     void DrawHistoryDetail(const MatchRecord& record, const Actions& actions);
     void DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions);
     void DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions);

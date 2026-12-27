@@ -967,8 +967,30 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                 const float d2 = dx * dx + dy * dy;
                 if (d2 < 460.0f * 460.0f && d2 > 160.0f * 160.0f) {
                     float ang = 0.0f;
-                    if (PlanGrenadeThrow(bot, ai.utilX, ai.utilY, ang, want) && bot.SelectGrenade(want)) {
-                        ThrowGrenade(bot, ang, std::sqrt(d2));
+                    float throwDist2 = d2;
+                    bool planned = PlanGrenadeThrow(bot, ai.utilX, ai.utilY, ang, want);
+                    if (!planned && tactics_.useMapDefaults) {
+                        // Try another point in the requested zone, keeping the
+                        // same range, line-of-sight and friendly-fire checks.
+                        const auto zone = world_->FindAreaAt(ai.utilX, ai.utilY);
+                        for (const char* prefix : {"CT.", "T."}) {
+                            const auto* pt = tactics_.Anchor(prefix + zone);
+                            if (!pt) continue;
+                            const auto [x, y] = *pt;
+                            const float alt = (x - bot.x) * (x - bot.x) + (y - bot.y) * (y - bot.y);
+                            if (alt <= 160.f * 160.f || alt >= 460.f * 460.f ||
+                                world_->FindAreaAt(x, y) != zone) continue;
+                            if (PlanGrenadeThrow(bot, x, y, ang, want)) {
+                                throwDist2 = alt;
+                                planned = true;
+                                ai.utilX = x;
+                                ai.utilY = y;
+                                break;
+                            }
+                        }
+                    }
+                    if (planned && bot.SelectGrenade(want)) {
+                        ThrowGrenade(bot, ang, std::sqrt(throwDist2));
                         if (want == WeaponId::GrenadeSmoke && GetRoundElapsed() <= Tuning::ai::EarlySmokeWindowSec) {
                             ++earlySmokeCount_[teamIdx];
                         }
@@ -2567,7 +2589,7 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                 if (struck) {
                     const int prevHp = struck->health;
                     const bool armored = struck->armor > 0;
-                    const bool killed = ApplyDamage(*struck, static_cast<int>(def.damage * .33f), WeaponDB::ArmorPen(def.id));
+                    const bool killed = ApplyDamage(*struck, static_cast<int>(def.damage), WeaponDB::ArmorPen(def.id));
                     RecordDamage(*struck, bot.id, prevHp);
                     if (struck->IsHuman() && struck->health < prevHp) {
                         SimEvent dmg{};

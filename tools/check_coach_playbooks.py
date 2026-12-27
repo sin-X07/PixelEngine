@@ -104,7 +104,7 @@ def snake_tokens(text: str) -> set[str]:
     }
     out = set()
     for line in text.splitlines():
-        if line.strip().startswith("#"):
+        if line.strip().startswith(("#", "[card]")):
             continue
         for token in re.findall(r"[A-Za-z0-9_]+", line):
             if "_" in token and token not in skip:
@@ -127,7 +127,8 @@ def main() -> int:
         print(f"[ERROR] 找不到战术库目录: {coach_dir}", file=sys.stderr)
         return 2
 
-    maps = {p.stem: p for p in sorted(maps_dir.glob("*.tmj"))}
+    maps = {p.stem: p for p in sorted(maps_dir.glob("*.tmj"))
+            if not p.stem.endswith("_edit")}
     if not maps:
         print(f"[ERROR] {maps_dir} 下没有 tmj", file=sys.stderr)
         return 2

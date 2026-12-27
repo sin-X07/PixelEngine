@@ -83,7 +83,7 @@ struct Menu3DTestAccess {
         menu.SetScene(-5);
         if (menu.SceneIndex() != 0) throw std::runtime_error("Scene lower bound");
         menu.SetScene(50);
-        if (menu.SceneIndex() != 2) throw std::runtime_error("Scene upper bound");
+        if (menu.SceneIndex() != kMenuSceneCount-1) throw std::runtime_error("Scene upper bound");
         menu.sceneTransition_ = .35f;
         menu.SetScene(0);
         if (std::fabs(menu.sceneTransition_ - .15f) > .00001f)
@@ -106,15 +106,19 @@ struct Menu3DTestAccess {
     }
 
     static void ReviewScenePerformance(Menu3D& menu, const std::filesystem::path& output) {
-        for (const auto& environment : menu.environments_) {
+        for (int scene=0; scene<kMenuSceneCount; ++scene) {
+            const auto& environment = menu.environments_[scene];
             if (!environment || !environment->IsReady()) throw std::runtime_error("Missing menu environment");
-            Menu3DModelTestAccess::VerifyWind(*environment);
+            // The three original environments have a fixed authored
+            // 18-channel wind rig. The new training plaza is a distinct asset,
+            // not a clone of that rig, and must still load and render.
+            if (scene != kTrainingMenuScene) Menu3DModelTestAccess::VerifyWind(*environment);
         }
-        std::cout << "MENU ALL FOLIAGE RUNTIME WIND PASS" << std::endl;
+        std::cout << "MENU ORIGINAL FOLIAGE RUNTIME WIND AND ALL SCENE LOAD PASS" << std::endl;
         std::ofstream results(output / "scene-performance.csv");
         results << "scene,mean_ms,p95_ms\n";
         auto environments = std::move(menu.environments_);
-        for (int scene = -1; scene < 3; ++scene) {
+        for (int scene = -1; scene < kMenuSceneCount; ++scene) {
             if (scene == 0) menu.environments_ = std::move(environments);
             menu.SetScene(std::max(0, scene));
             menu.displayedScene_ = menu.SceneIndex();
@@ -138,7 +142,7 @@ struct Menu3DTestAccess {
     static void SpotlightBenchmark(Menu3D& menu, const std::filesystem::path& output) {
         std::ofstream csv(output / "scene-performance.csv");
         csv << "scene,mean_ms,p95_ms\n";
-        for (int scene = 0; scene < 3; ++scene) {
+        for (int scene = 0; scene < kMenuSceneCount; ++scene) {
             menu.SetScene(scene, true);
             menu.chickenRng_.seed(1701);
             menu.InitChickenState();
@@ -163,7 +167,7 @@ struct Menu3DTestAccess {
     static void MeasureLightCost(Menu3D& menu, const std::filesystem::path& output) {
         std::ofstream csv(output / "effect-cost.csv");
         csv << "scene,off_p95_ms,on_p95_ms,delta_ms\n";
-        for (int scene = 0; scene < 3; ++scene) {
+        for (int scene = 0; scene < kMenuSceneCount; ++scene) {
             menu.SetScene(scene, true);
             std::array<std::vector<double>,2> samples;
             for (int pair = 0; pair < 100; ++pair) {
@@ -387,7 +391,7 @@ static void Review(const std::filesystem::path& models, const std::filesystem::p
     if (mode == "--spotlight") {
         menu.SetPresentationAspect(float(width) / height);
         Menu3DTestAccess::SpotlightBenchmark(menu, output);
-        for (int scene = 0; scene < 3; ++scene) {
+        for (int scene = 0; scene < kMenuSceneCount; ++scene) {
             menu.SetScene(scene, true);
             Menu3DTestAccess::AimAtChicken(menu);
             for (bool on : {false, true}) {
@@ -408,7 +412,7 @@ static void Review(const std::filesystem::path& models, const std::filesystem::p
         Menu3DTestAccess::VerifySceneState(menu);
         Menu3DTestAccess::VerifySceneArena(menu);
         Menu3DTestAccess::ReviewScenePerformance(menu, output);
-        for (int scene = 0; scene < 3; ++scene) {
+        for (int scene = 0; scene < kMenuSceneCount; ++scene) {
             menu.SetScene(scene);
             for (int frame = 0; frame < 18; ++frame) {
                 SDL_Delay(34);
@@ -437,7 +441,7 @@ static void Review(const std::filesystem::path& models, const std::filesystem::p
             SDL_SetWindowSize(window.get(),1280,720);
             menu.SetPresentationAspect(1280.0f/720.0f);
         }
-        std::cout << "MENU SCENE CAPTURES 48" << std::endl;
+        std::cout << "MENU SCENE CAPTURES " << 16*kMenuSceneCount << std::endl;
         return;
     }
     if (mode == "--motion") {

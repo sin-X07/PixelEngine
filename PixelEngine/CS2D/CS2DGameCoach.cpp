@@ -151,6 +151,25 @@ bool CS2DSimulation::AreaCenterByName(const std::string& name, float& ox, float&
         if (sumW <= 0.0f) return false;
         ox = cx / sumW;
         oy = cy / sumW;
+        // Concave areas and rings around cover can have a centroid inside
+        // a different area or a wall. Use the closer validated map anchor.
+        if (tactics_.useMapDefaults &&
+            (world_->CheckRectCollision(ox - 4.f, oy - 4.f, 8.f, 8.f) ||
+             world_->FindAreaAt(ox, oy) != a.name)) {
+            float nearest = 1e18f;
+            const float mx = ox, my = oy;
+            for (const char* prefix : {"T.", "CT."}) {
+                const auto* pt = tactics_.Anchor(prefix + a.name);
+                if (!pt) continue;
+                const auto [x, y] = *pt;
+                const float d2 = (x - mx) * (x - mx) + (y - my) * (y - my);
+                if (d2 >= nearest || world_->FindAreaAt(x, y) != a.name ||
+                    world_->CheckRectCollision(x - 4.f, y - 4.f, 8.f, 8.f)) continue;
+                nearest = d2;
+                ox = x;
+                oy = y;
+            }
+        }
         return true;
     }
     return false;
@@ -691,7 +710,11 @@ void CS2DSimulation::ApplyTacticsSlots(Team t, TeamPlan& plan) {
     const char* teamKey = (t == Team::T) ? "T" : "CT";
     const std::string intentKey = TacticsIntentKey(plan.intent);
     // P1-2: an explicit @Target template still wins wholesale (T04 behaviour).
-    if (const auto* slots = tactics_.Slots(teamKey, intentKey + "@" + plan.target)) {
+    // Card files encode a targetless formation as Default@-. Older maps only
+    // fill missing fields from the plain Default section.
+    const bool mapDefault = tactics_.useMapDefaults && plan.intent == PlanIntent::Default &&
+                            plan.target.empty();
+    if (const auto* slots = tactics_.Slots(teamKey, intentKey + "@" + (mapDefault ? "-" : plan.target))) {
         if (!plan.templateDefault) return;   // only generic split templates are covered; event-shaped plans stay as-is
         for (size_t i = 0; i < plan.slots.size(); ++i) {
             plan.slots[i] = (*slots)[i];
@@ -823,6 +846,8 @@ TeamPlan CS2DSimulation::RuleCoachCore(Team t, const CoachEvent& ev) {
             plan.slots[2] = holdSlot(CoachRole::Lurk,    onB ? bLong : aLong, true);
             plan.slots[3] = holdSlot(CoachRole::Entry,   onB ? bLong : aShort, false);
             plan.slots[4] = holdSlot(CoachRole::Support, mid, false);
+            // Only explicit T post-plant cards can replace the perimeter hold.
+            plan.templateDefault = tactics_.Slots("T", onB ? "StackB@B" : "StackA@A") != nullptr;
             return plan;
         }
 
@@ -1667,7 +1692,10 @@ void CS2DSimulation::TraceWiring(Team t, const char* guard, const char* sanitize
     if (tactics_.loaded) {
         const char* teamKey = (t == Team::T) ? "T" : "CT";
         const std::string intentKey = TacticsIntentKey(p.intent);
-        if (tactics_.Slots(teamKey, intentKey + "@" + p.target)) tplKey = std::string(teamKey) + "." + intentKey + "@" + p.target;
+        const bool mapDefault = tactics_.useMapDefaults && p.templateDefault &&
+                                p.intent == PlanIntent::Default && p.target.empty();
+        const std::string variant = intentKey + "@" + (mapDefault ? "-" : p.target);
+        if (tactics_.Slots(teamKey, variant)) tplKey = std::string(teamKey) + "." + variant;
         else if (tactics_.Slots(teamKey, intentKey)) tplKey = std::string(teamKey) + "." + intentKey;
     }
     if (templateKey && *templateKey) tplKey = templateKey;

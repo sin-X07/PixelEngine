@@ -139,7 +139,6 @@ constexpr float TradeMinDist     = 80.0f;    // 太近不必补
 
 // ---------------- 手雷 ----------------
 constexpr float NadeBlastRadius  = 220.0f;  // 高爆雷爆炸半径（世界单位）
-constexpr float NadeMaxDamage    = 78.0f;   // 中心伤害（边缘按平方衰减到 0）
 constexpr float DefuseRadius     = 30.0f;   // 拆包半径：必须贴身靠近包点（且中间不能有墙）
 constexpr float BombHoldRing     = 360.0f;   // 下包后 T 守包的环形半径
 constexpr float BombBlastRadius  = 320.0f;   // C4 爆炸半径：DetonateBomb 与守包环共用此值
@@ -220,6 +219,8 @@ constexpr float HearPlantedRadius   = 2800.0f; // 下包完成 ≈ 全图可闻
 constexpr float HearDefusedRadius   = 2800.0f; // 拆除完成 ≈ 全图可闻
 constexpr float HearBombBeepRadius  = 1040.0f;  // CT 靠滴答声定位炸弹
 constexpr float HearDeathRadius     = 700.0f;
+// Client-side spatial audio range, independent of the AI's hearing rules.
+constexpr float SpatialAudioRangeScale = 0.85f;
 
 // 听觉信息保留时长（秒）
 constexpr float SoundMemory          = 3.0f;
@@ -238,8 +239,9 @@ constexpr float DefuseHearSpreadMul = 0.72f;  // 听到拆包 → 散布降到 7
 
 // ---------------- 脚步 ----------------
 // 脚步按「实际位移」触发，玩家与 BOT 共用同一套：每走满一个步幅放一声。
-// 全速跑动约每 0.37s 一步。卡墙时无位移，潜行时不累计。
-constexpr float FootstepStride = 44.0f;
+// 全速跑动约每 0.30s 一步。卡墙时无位移，潜行时不累计。
+// Natural running cadence: roughly 300 ms per audible footfall at 120 px/s.
+constexpr float FootstepStride = 36.0f;
 
 // ---------------- 脚步声细节 ----------------
 // 普通跑动会暴露位置；静步（玩家 Shift / BOT 的 lurk 慢走）不出声。

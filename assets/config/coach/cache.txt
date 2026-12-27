@@ -1,0 +1,252 @@
+# PixelEngine 主教练战术库 · 死城之谜
+[areas]
+A_Site B_Site CT_Spawn T_Spawn A_Back Squeaky Door_Hall Truck Forklift A_Main Lockers CT_A Highway Quad A_Lobby Warehouse CT_B CT_Link White_Box Sandbags Mid Boost Garage Spawn_Corner Tree Z Mid_Box Vents Checkers_Entry T_Mid T_Fork Heaven B_Link Checkers B_Main Sun_Room B_Hall Outside_B Headshot Toxic Red B_Back Boost_Link A_Gate
+
+【地图分工】
+T　车库先收中路信息。A 厅与铁门牵制，白箱从卡车侧夹入。B 厅等通风道队员抵达，再分清棋盘和后场，别在同一出口排队。
+CT　中路双人交叉看沙袋和通风口，A 留卡车，B 留爆头位。棋盘失守时从树房补防，避免两人一起穿烟。
+经济　半起在铁门或棋盘打近点，反经济先清叉车背面再碰包。
+
+[card] id=cache_T_default
+when: 开局未下包，敌方分布未知
+intent: default
+target:
+tempo: normal
+ttl: 18
+slots:
+0 Entry A_Lobby | look=A_Main
+1 Support Door_Hall | look=Squeaky
+2 Awper Boost | look=Mid | hold=offangle
+3 Support Sun_Room | look=B_Main
+4 Lurk Garage | look=Warehouse | hold=passive
+fallback: default
+
+[card] id=cache_T_mid
+when: 未下包，中路可争且两翼有人断后
+intent: default
+target: MID
+tempo: normal
+ttl: 16
+slots:
+0 Entry Mid | look=Sandbags | rotate
+1 Support Boost_Link | look=Mid | rotate
+2 Awper Sandbags | look=White_Box | hold=offangle
+3 Lurk A_Gate | look=A_Main | hold=passive
+4 Anchor Sun_Room | look=B_Main | hold=anchor
+fallback: default
+
+[card] id=cache_T_rush_a
+when: 未下包，强起或时间紧，A_Main 已清且敌A侧单防
+intent: rush_a
+target: A
+tempo: fast
+ttl: 12
+slots:
+0 Entry Forklift | look=A_Site | util=flash:A_Site
+1 Support A_Main | look=Forklift | util=smoke:Highway
+2 Entry A_Site | look=A_Back | hold=anchor
+3 Support Truck | look=A_Site | hold=offangle
+4 Lurk A_Gate | look=A_Main | hold=passive
+fallback: default
+
+[card] id=cache_T_split_a
+when: 未下包，满起，A_Main 与 White_Box 已控
+intent: split_a
+target: A
+tempo: normal
+ttl: 17
+slots:
+0 Entry Forklift | look=A_Site | util=flash:A_Site
+1 Support A_Main | look=Forklift | util=smoke:Highway
+2 Entry Truck | look=A_Site
+3 Support A_Site | look=Highway | hold=anchor
+4 Lurk White_Box | look=Truck | hold=offangle
+fallback: default
+
+[card] id=cache_T_fake_to_a
+when: 未下包，时间充足，B_Main 已接触且敌人向B增援
+intent: fake
+target: A
+tempo: normal
+ttl: 18
+slots:
+0 Entry B_Main | look=Checkers | util=he:Checkers
+1 Lurk Checkers | look=B_Back | hold=passive
+2 Entry Forklift | look=A_Site | util=flash:A_Site
+3 Support Truck | look=A_Site
+4 Support A_Site | look=Highway | hold=anchor
+fallback: default
+
+[card] id=cache_T_postplant_a
+when: 已下包@A，保留交叉视线
+intent: stack_a
+target: A
+tempo: slow
+ttl: 15
+slots:
+0 Anchor A_Back | look=A_Site | hold=anchor
+1 Support Forklift | look=A_Site | hold=offangle
+2 Support Truck | look=A_Site | hold=offangle
+3 Lurk A_Main | look=A_Site | hold=passive
+4 Support Highway | look=A_Site | hold=passive
+fallback: default
+
+[card] id=cache_T_rush_b
+when: 未下包，强起或时间紧，B_Main 已清且敌B侧单防
+intent: rush_b
+target: B
+tempo: fast
+ttl: 12
+slots:
+0 Entry Checkers | look=B_Site | util=flash:B_Site
+1 Support B_Main | look=Checkers | util=smoke:Headshot
+2 Entry B_Site | look=B_Link | hold=anchor
+3 Support B_Back | look=B_Site | hold=offangle
+4 Lurk Sun_Room | look=B_Main | hold=passive
+fallback: default
+
+[card] id=cache_T_split_b
+when: 未下包，满起，Mid 与 Vents 均已控
+intent: split_b
+target: B
+tempo: normal
+ttl: 17
+slots:
+0 Entry Checkers | look=B_Site | util=flash:B_Site
+1 Support B_Main | look=Checkers | util=smoke:Headshot
+2 Entry B_Back | look=B_Site
+3 Support B_Site | look=Headshot | hold=anchor
+4 Lurk Checkers | look=B_Back | hold=offangle
+fallback: default
+
+[card] id=cache_T_fake_to_b
+when: 未下包，时间充足，A_Main 已接触且敌人向A增援
+intent: fake
+target: B
+tempo: normal
+ttl: 18
+slots:
+0 Entry A_Main | look=Forklift | util=he:Forklift
+1 Lurk White_Box | look=Truck | hold=passive
+2 Entry Checkers | look=B_Site | util=flash:B_Site
+3 Support B_Back | look=B_Site
+4 Support B_Site | look=Headshot | hold=anchor
+fallback: default
+
+[card] id=cache_T_postplant_b
+when: 已下包@B，保留交叉视线
+intent: stack_b
+target: B
+tempo: slow
+ttl: 15
+slots:
+0 Anchor B_Link | look=B_Site | hold=anchor
+1 Support Checkers | look=B_Site | hold=offangle
+2 Support B_Back | look=B_Site | hold=offangle
+3 Lurk B_Main | look=B_Site | hold=passive
+4 Support Headshot | look=B_Site | hold=passive
+fallback: default
+
+[card] id=cache_T_save
+when: 开局经济崩且未占点、未下包、人数无优，不强起
+intent: save
+target:
+tempo: slow
+ttl: 20
+slots:
+0 Anchor Lockers | look=A_Gate | hold=passive
+1 Support Outside_B | look=B_Hall | hold=passive
+2 Lurk Lockers | look=A_Gate | hold=passive
+3 Support Outside_B | look=B_Hall | hold=passive
+4 Anchor Lockers | look=A_Gate | hold=passive
+fallback: default
+
+[card] id=cache_CT_default
+when: 开局未下包，敌方分布未知
+intent: default
+target:
+tempo: normal
+ttl: 18
+slots:
+0 Anchor Truck | look=White_Box | hold=anchor
+1 Support Forklift | look=A_Main | hold=offangle
+2 Awper White_Box | look=Sandbags | hold=offangle
+3 Anchor Headshot | look=B_Site | hold=anchor
+4 Support B_Link | look=Checkers | hold=offangle
+fallback: default
+
+[card] id=cache_CT_stack_a
+when: 未下包，A_Main 多人接触或连续两次主攻A
+intent: stack_a
+target: A
+tempo: normal
+ttl: 16
+slots:
+0 Anchor A_Site | look=Forklift | hold=anchor
+1 Support Forklift | look=A_Main | hold=offangle | util=smoke:A_Main
+2 Awper Highway | look=A_Site | hold=offangle
+3 Support Truck | look=White_Box | hold=passive
+4 Anchor B_Site | look=Checkers | hold=anchor
+fallback: default
+
+[card] id=cache_CT_retake_a
+when: 已下包@A，队友到位且时间足够
+intent: retake_a
+target: A
+tempo: fast
+ttl: 12
+slots:
+0 Entry Highway | look=A_Site | util=flash:A_Site
+1 Entry A_Back | look=A_Site
+2 Support A_Site | look=Forklift | hold=anchor
+3 Support Forklift | look=A_Main | hold=offangle | util=smoke:A_Main
+4 Lurk Truck | look=White_Box | hold=offangle | util=molotov:White_Box
+fallback: default
+
+[card] id=cache_CT_stack_b
+when: 未下包，B_Main 多人接触或连续两次主攻B
+intent: stack_b
+target: B
+tempo: normal
+ttl: 16
+slots:
+0 Anchor B_Site | look=Checkers | hold=anchor
+1 Support Checkers | look=B_Main | hold=offangle | util=smoke:B_Main
+2 Awper Headshot | look=B_Site | hold=offangle
+3 Support B_Back | look=Checkers | hold=passive
+4 Anchor A_Site | look=Forklift | hold=anchor
+fallback: default
+
+[card] id=cache_CT_retake_b
+when: 已下包@B，队友到位且时间足够
+intent: retake_b
+target: B
+tempo: fast
+ttl: 12
+slots:
+0 Entry Headshot | look=B_Site | util=flash:B_Site
+1 Entry B_Link | look=B_Site
+2 Support B_Site | look=Checkers | hold=anchor
+3 Support Checkers | look=B_Main | hold=offangle | util=smoke:B_Main
+4 Lurk B_Back | look=Checkers | hold=offangle | util=molotov:Checkers
+fallback: default
+
+[card] id=cache_CT_save
+when: 开局经济崩且未占点、未下包、人数无优，不强起
+intent: save
+target:
+tempo: slow
+ttl: 20
+slots:
+0 Anchor Tree | look=B_Link | hold=passive
+1 Support A_Back | look=A_Site | hold=passive
+2 Lurk Headshot | look=B_Site | hold=passive
+3 Support A_Back | look=A_Site | hold=passive
+4 Anchor Headshot | look=B_Site | hold=passive
+fallback: default
+
+【决策示例】
+未下包，满起，A_Main 与 White_Box 已控
+{"intent":"split_a","target":"A","tempo":"normal","ttl_s":17,"reason":"两路夹A","slots":[{"slot":0,"role":"entry","area":"Forklift","look":"A_Site","util":"flash:A_Site"},{"slot":1,"role":"support","area":"A_Main","look":"Forklift","util":"smoke:Highway"},{"slot":2,"role":"entry","area":"Truck","look":"A_Site"},{"slot":3,"role":"support","area":"A_Site","look":"Highway","hold":"anchor"},{"slot":4,"role":"lurk","area":"White_Box","look":"Truck","hold":"offangle"}]}
+已下包@B，队友到位且时间足够
+{"intent":"retake_b","target":"B","tempo":"fast","ttl_s":12,"reason":"多人回防B","slots":[{"slot":0,"role":"entry","area":"Headshot","look":"B_Site","util":"flash:B_Site"},{"slot":1,"role":"entry","area":"B_Link","look":"B_Site"},{"slot":2,"role":"support","area":"B_Site","look":"Checkers","hold":"anchor"},{"slot":3,"role":"support","area":"Checkers","look":"B_Main","hold":"offangle","util":"smoke:B_Main"},{"slot":4,"role":"lurk","area":"B_Back","look":"Checkers","hold":"offangle","util":"molotov:Checkers"}]}

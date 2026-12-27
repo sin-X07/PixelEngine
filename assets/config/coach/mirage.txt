@@ -6,7 +6,7 @@
 
 [areas]
 A_Site Ramp Palace Tetris Stairs Sandwich Jungle Conn Ticket Triple Bulcony E_Box CT_Spawn
-B_Site B_Apts Van Bench Marcket Market_door Market_Window Kitchen
+B_Site B_Plant B_Apts Van Bench Marcket Market_door Market_Window Kitchen
 Mid Top_Mid Mid_Box Window Underpass Cat Lader_Room Chair Get_Right TV_Room
 T_Spawn
 

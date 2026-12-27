@@ -6,6 +6,7 @@
 #include "ControlMaterial.hpp"
 #include "TeamVisualStyle.hpp"
 #include "WeaponIconCache.hpp"
+#include "KineticTypography.hpp"
 #include "../Core/Resolutions.hpp"
 #include "../CS2D/MapCatalog.hpp"
 #include "../CS2D/CS2DRenderer.hpp"
@@ -74,6 +75,29 @@ void DrawImGuiTextCentered(ImGuiUI* ui, const char* text, float centerY,
     const float x = (ImGui::GetIO().DisplaySize.x - sz.x) / 2.0f;
     ImGui::GetWindowDrawList()->AddText(ImVec2(x, centerY), IM_COL32(r, g, b, a), text);
     if (font) ImGui::PopFont();
+}
+
+void DrawKineticCentered(ImGuiUI* ui, const char* text, float y, float width,
+                         int size, ImU32 color, ImU32 accent, float elapsed,
+                         float duration, float opacity = 1.f, bool framed = false) {
+    if (!ui) return;
+    if (ImFont* font = ui->GetFont(size)) {
+        ImGui::PushFont(font);
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        KineticTypography::Draw(ImGui::GetWindowDrawList(), ImGui::GetFont(),
+            ImGui::GetFontSize(), text, vp->Pos.x + vp->Size.x*.5f, y, width,
+            UI(1.f), color, accent, KineticTypography::Sample(elapsed,duration),
+            opacity, framed);
+        ImGui::PopFont();
+    } else {
+        // Fonts may not yet have loaded during early startup. Keep the same
+        // announcement semantics and animate the current fallback font.
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        KineticTypography::Draw(ImGui::GetWindowDrawList(), ImGui::GetFont(),
+            ImGui::GetFontSize(), text, vp->Pos.x + vp->Size.x*.5f, y, width,
+            UI(1.f), color, accent, KineticTypography::Sample(elapsed,duration),
+            opacity, framed);
+    }
 }
 
 } // anonymous namespace
@@ -429,7 +453,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
             const ImVec2 corner(viewport->WorkPos.x + viewport->WorkSize.x - UI(22),
                                 viewport->WorkPos.y + viewport->WorkSize.y - UI(20));
             ImGui::SetCursorScreenPos(ImVec2(corner.x - UI(218), corner.y - UI(42)));
-            const std::string sceneLabel = std::string("场景 · ") + kMapCatalog[ctx.menuScene].name + "  ^";
+            const std::string sceneLabel = std::string("场景 · ") + kMenuScenes[std::clamp(ctx.menuScene,0,kMenuSceneCount-1)].name + "  ^";
             if (Controls::Button(imGuiUI_, sceneLabel.c_str(), ImVec2(UI(218), UI(42)), Controls::Finish::Steel))
                 ImGui::OpenPopup("Menu scene picker");
             ImGui::SetNextWindowPos(ImVec2(corner.x, corner.y - UI(50)), ImGuiCond_Appearing, ImVec2(1, 1));
@@ -437,7 +461,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
                 ImGui::TextUnformatted("主页面场景");
                 ImGui::Separator();
                 const float width = UI(268);
-                for (int i = 0; i < kMapCatalogCount; ++i) {
+                for (int i = 0; i < kMenuSceneCount; ++i) {
                     ImGui::PushID(i);
                     const ImVec2 row = ImGui::GetCursorScreenPos();
                     const bool selected = i == ctx.menuScene;
@@ -452,7 +476,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
                             ImVec2(row.x + UI(5), row.y + UI(5)), ImVec2(row.x + UI(87), end.y - UI(5)),
                             ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, UI(3));
                     draw->AddText(ImVec2(row.x + UI(101), row.y + (UI(56) - ImGui::GetTextLineHeight()) * .5f),
-                                  ImGui::GetColorU32(ImGuiCol_Text), kMapCatalog[i].name);
+                                  ImGui::GetColorU32(ImGuiCol_Text), kMenuScenes[i].name);
                     if (selected)
                         ImGui::RenderCheckMark(draw, ImVec2(end.x - UI(25), row.y + UI(21)),
                                                IM_COL32(244, 204, 143, 255), UI(13));
@@ -1045,6 +1069,48 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
 // 俯视地图浮层
 // ============================================================================
 
+namespace {
+struct MapCardGrid {
+    ImVec2 origin;
+    float width, height, side;
+    int columns, rows;
+    float gap = UI(16.f);
+    float pad = UI(10.f);
+
+    MapCardGrid(ImVec2 pos, ImVec2 size, int count)
+        : columns(std::min(3, count)), rows((count + columns - 1) / columns) {
+        width = std::min(UI(420.f), (size.x - UI(64.f) - (columns - 1) * gap) / columns);
+        height = std::min(UI(202.f), (size.y - UI(230.f) - (rows - 1) * gap) / rows);
+        side = std::min(height - pad * 2, width * .43f);
+        origin = ImVec2(pos.x + (size.x - columns * width - (columns - 1) * gap) * .5f,
+                        pos.y + UI(140.f));
+    }
+    ImVec2 position(int i) const {
+        return ImVec2(origin.x + (i % columns) * (width + gap),
+                      origin.y + (i / columns) * (height + gap));
+    }
+    ImVec2 preview(ImVec2 p) const {
+        return ImVec2(p.x + pad, p.y + (height - side) * .5f);
+    }
+    float buttonsY() const { return origin.y + rows * height + (rows - 1) * gap + UI(24.f); }
+};
+
+void DrawMapCaption(ImGuiUI* ui, const MapCardGrid& grid, ImVec2 pos,
+                    const char* title, const char* tagline, int alpha, int areas = 0) {
+    const float x = pos.x + grid.side + grid.pad * 2.5f;
+    const float available = pos.x + grid.width - x - grid.pad;
+    const float y = pos.y + grid.height * .5f - UI(areas ? 42.f : 34.f);
+    DrawImGuiText(ui, title, x, y, 236, 242, 250, alpha, 23);
+    const auto line = FitHudText(ui, tagline, available, 14);
+    DrawImGuiText(ui, line.c_str(), x, y + UI(33.f), 165, 192, 212, alpha, 14);
+    if (areas) {
+        char meta[64];
+        snprintf(meta, sizeof(meta), "战术区域 %d", areas);
+        DrawImGuiText(ui, meta, x, y + UI(55.f), 140, 165, 192, alpha, 14);
+    }
+}
+} // namespace
+
 void GameUI::DrawMapOverlay(const MenuCtx& ctx, const Actions& actions) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImVec2 wp = vp->WorkPos;
@@ -1076,13 +1142,9 @@ void GameUI::DrawMapOverlay(const MenuCtx& ctx, const Actions& actions) {
         IM_COL32(5, 8, 12, 128), IM_COL32(5, 8, 12, 128),
         IM_COL32(8, 11, 15, 168), IM_COL32(8, 11, 15, 168));
 
-    const int count = std::max(1, ctx.mapOverlayCount);
-    const float cardW = UI(250.0f);
-    const float cardH = UI(336.0f);
-    const float gap = UI(20.0f);
-    const float totalW = count * cardW + (count - 1) * gap;
-    const float startX = wp.x + (ws.x - totalW) * 0.5f;
-    const float cardY = wp.y + UI(146.0f);
+    const int count = std::clamp(ctx.mapOverlayCount, 1, kMapCatalogCount);
+    const MapCardGrid grid(wp, ws, count);
+    const float cardW = grid.width, cardH = grid.height;
     const int a255 = static_cast<int>(fade * 255.0f);
 
     DrawImGuiTextCentered(imGuiUI_, ctx.mapOverlayTitle.c_str(), wp.y + UI(42.0f),
@@ -1091,7 +1153,7 @@ void GameUI::DrawMapOverlay(const MenuCtx& ctx, const Actions& actions) {
                           170, 196, 212, a255, 18);
 
     for (int i = 0; i < count; ++i) {
-        const ImVec2 cp(startX + i * (cardW + gap), cardY);
+        const ImVec2 cp = grid.position(i);
         const ImVec2 cp2(cp.x + cardW, cp.y + cardH);
         const bool selected = (ctx.mapOverlaySelected == i);
 
@@ -1119,10 +1181,10 @@ void GameUI::DrawMapOverlay(const MenuCtx& ctx, const Actions& actions) {
                     UI(10.0f), 0,
                     hovered ? UI(3.0f) : (selected ? UI(2.5f) : UI(1.0f)));
 
-        const float pad = UI(10.0f);
-        const ImVec2 img0(cp.x + pad, cp.y + pad);
-        const ImVec2 img1(cp2.x - pad, cp.y + UI(166.0f));
-        if (i < 8 && ctx.mapOverlayPreviews[i]) {
+        const float pad = grid.pad;
+        const ImVec2 img0 = grid.preview(cp);
+        const ImVec2 img1(img0.x + grid.side, img0.y + grid.side);
+        if (ctx.mapOverlayPreviews[i]) {
             // 预览图同样跟随浮层淡入淡出；否则返回主菜单时卡片已淡出、
             // 地图缩略图仍不透明，直到浮层关闭才整块消失。
             dl->AddImage(reinterpret_cast<ImTextureID>(ctx.mapOverlayPreviews[i]),
@@ -1136,14 +1198,8 @@ void GameUI::DrawMapOverlay(const MenuCtx& ctx, const Actions& actions) {
             actions.setMapPreviewRect(img0.x, img0.y, img1.x, img1.y);
         }
 
-        if (i < 8) {
-            DrawImGuiText(imGuiUI_, ctx.mapOverlayNames[i].c_str(),
-                          cp.x + pad + UI(2.0f), cp.y + UI(184.0f),
-                          236, 242, 250, a255, 23);
-            DrawImGuiText(imGuiUI_, ctx.mapOverlayTaglines[i].c_str(),
-                          cp.x + pad + UI(2.0f), cp.y + UI(220.0f),
-                          156, 182, 202, a255, 14);
-        }
+        DrawMapCaption(imGuiUI_, grid, cp, ctx.mapOverlayNames[i].c_str(),
+                       ctx.mapOverlayTaglines[i].c_str(), a255);
         if (selected) {
             dl->AddRectFilled(ImVec2(cp.x + pad, cp2.y - UI(34.0f)),
                               ImVec2(cp.x + pad + UI(58.0f), cp2.y - UI(14.0f)),
@@ -1154,7 +1210,7 @@ void GameUI::DrawMapOverlay(const MenuCtx& ctx, const Actions& actions) {
     }
 
     const float btnW = UI(180.0f), btnH = UI(42.0f);
-    const float btnY = cardY + cardH + UI(24.0f);
+    const float btnY = grid.buttonsY();
     if (interactive) {
         ImGui::SetCursorScreenPos(ImVec2(wp.x + ws.x * 0.5f - btnW - UI(12.0f), btnY));
         if (Controls::Button(imGuiUI_, "开始对局", ImVec2(btnW, btnH), Controls::Finish::Champagne)) {
@@ -1181,10 +1237,10 @@ void GameUI::DrawMapOverlay(const MenuCtx& ctx, const Actions& actions) {
         dl->AddRectFilled(wp, ImVec2(wp.x + ws.x, wp.y + ws.y),
                           IM_COL32(0, 0, 0, static_cast<int>(launch * 255.0f)));
         const int idx = std::clamp(ctx.mapOverlaySelected, 0, count - 1);
-        const ImVec2 cp(startX + idx * (cardW + gap), cardY);
-        const ImVec2 img0(cp.x + UI(10.0f), cp.y + UI(10.0f));
-        const ImVec2 img1(cp.x + cardW - UI(10.0f), cp.y + UI(166.0f));
-        if (idx < 8 && ctx.mapOverlayPreviews[idx]) {
+        const ImVec2 cp = grid.position(idx);
+        const ImVec2 img0 = grid.preview(cp);
+        const ImVec2 img1(img0.x + grid.side, img0.y + grid.side);
+        if (ctx.mapOverlayPreviews[idx]) {
             dl->AddImage(reinterpret_cast<ImTextureID>(ctx.mapOverlayPreviews[idx]), img0, img1);
         } else {
             dl->AddRectFilled(img0, img1, IM_COL32(28, 38, 50, 255), UI(6.0f));
@@ -1201,6 +1257,12 @@ void GameUI::DrawMapOverlay(const MenuCtx& ctx, const Actions& actions) {
         }
         if (ImGui::IsKeyPressed(ImGuiKey_RightArrow) && ctx.mapOverlaySelected + 1 < count) {
             if (actions.selectMapChoice) actions.selectMapChoice(ctx.mapOverlaySelected + 1);
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow) && ctx.mapOverlaySelected - grid.columns >= 0) {
+            if (actions.selectMapChoice) actions.selectMapChoice(ctx.mapOverlaySelected - grid.columns);
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow) && ctx.mapOverlaySelected + grid.columns < count) {
+            if (actions.selectMapChoice) actions.selectMapChoice(ctx.mapOverlaySelected + grid.columns);
         }
         if (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) {
             if (actions.startMatchOnChoice) actions.startMatchOnChoice(ctx.mapOverlaySelected);
@@ -1969,16 +2031,12 @@ void GameUI::DrawMapSelect(const MapSelectCtx& ctx, const Actions& actions) {
                       IM_COL32(230, 185, 80, 220), 1.5f);
 
     // ---------- 地图卡片 ----------
-    const float cardW = UI(340.0f);
-    const float cardH = UI(372.0f);
-    const float gap = UI(30.0f);
-    const float totalW = kMapCatalogCount * cardW + (kMapCatalogCount - 1) * gap;
-    const float startX = wp.x + (vpW - totalW) * 0.5f;
-    const float cardY = wp.y + UI(158.0f);
+    const MapCardGrid grid(wp, ws, kMapCatalogCount);
+    const float cardW = grid.width, cardH = grid.height;
 
     for (int i = 0; i < kMapCatalogCount; ++i) {
         const MapEntry& m = kMapCatalog[i];
-        const ImVec2 cp(startX + i * (cardW + gap), cardY);
+        const ImVec2 cp = grid.position(i);
         const ImVec2 cp2(cp.x + cardW, cp.y + cardH);
         const bool selected = (ctx.selected == i);
 
@@ -1995,9 +2053,9 @@ void GameUI::DrawMapSelect(const MapSelectCtx& ctx, const Actions& actions) {
 
         Controls::Surface(imGuiUI_, dl, cp, cp2, Controls::Finish::Smoke, Controls::ItemState(selected), 1.f, UI(10));
         // 预览图
-        const float pad = UI(12.0f);
-        const ImVec2 img0(cp.x + pad, cp.y + pad);
-        const ImVec2 img1(cp2.x - pad, cp.y + UI(178.0f));
+        const float pad = grid.pad;
+        const ImVec2 img0 = grid.preview(cp);
+        const ImVec2 img1(img0.x + grid.side, img0.y + grid.side);
         if (ctx.previewTex[i]) {
             dl->AddImage(reinterpret_cast<ImTextureID>(ctx.previewTex[i]), img0, img1);
         } else {
@@ -2009,18 +2067,7 @@ void GameUI::DrawMapSelect(const MapSelectCtx& ctx, const Actions& actions) {
         // 预览图暗角 + 描边
         dl->AddRect(img0, img1, IM_COL32(255, 255, 255, 28), 6.0f, 0, 1.0f);
 
-        // 地图名
-        DrawImGuiText(imGuiUI_, m.name, cp.x + pad + UI(2.0f), cp.y + UI(192.0f),
-                      236, 242, 250, 255, 24);
-        // 一句话描述
-        DrawImGuiText(imGuiUI_, m.tagline, cp.x + pad + UI(2.0f), cp.y + UI(228.0f),
-                      150, 176, 196, 255, 15);
-
-        // 元信息：包点 / 区域
-        char meta[96];
-        snprintf(meta, sizeof(meta), "包点 %d    战术区域 %d", m.bombSites, m.areas);
-        DrawImGuiText(imGuiUI_, meta, cp.x + pad + UI(2.0f), cp.y + UI(258.0f),
-                      130, 160, 185, 255, 14);
+        DrawMapCaption(imGuiUI_, grid, cp, m.name, m.tagline, 255, m.areas);
 
         // 选中标识
         if (selected) {
@@ -2038,7 +2085,7 @@ void GameUI::DrawMapSelect(const MapSelectCtx& ctx, const Actions& actions) {
     }
 
     // ---------- 底部操作区 ----------
-    const float btnY = cardY + cardH + UI(34.0f);
+    const float btnY = grid.buttonsY();
     const float btnW = UI(190.0f);
     const float btnH = UI(44.0f);
 
@@ -2060,6 +2107,12 @@ void GameUI::DrawMapSelect(const MapSelectCtx& ctx, const Actions& actions) {
     }
     if (ImGui::IsKeyPressed(ImGuiKey_RightArrow) && ctx.selected < kMapCatalogCount - 1) {
         if (actions.selectMap) actions.selectMap(ctx.selected + 1);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_UpArrow) && ctx.selected - grid.columns >= 0) {
+        if (actions.selectMap) actions.selectMap(ctx.selected - grid.columns);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_DownArrow) && ctx.selected + grid.columns < kMapCatalogCount) {
+        if (actions.selectMap) actions.selectMap(ctx.selected + grid.columns);
     }
     if (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) {
         if (actions.startMatchOnMap) actions.startMatchOnMap(ctx.selected);
@@ -2146,6 +2199,9 @@ void GameUI::DrawHistory(const HistoryCtx& ctx, const Actions& actions) {
         char best[120];
         snprintf(best,sizeof(best),"单场最佳    抢 5  %d 杀    抢 13  %d 杀    最高伤害  %d",b.shortKills,b.longKills,b.bestDamage);
         DrawImGuiText(imGuiUI_,best,panelX,y+UI(4),192,211,229,255,15);
+        const auto dmBest = "死斗个人最佳连杀    " + std::to_string(b.deathmatchStreak);
+        y += UI(26);
+        DrawImGuiText(imGuiUI_,dmBest.c_str(),panelX,y+UI(4),255,204,104,255,15);
         const float span = UI(108);
         const bool stacked = panelW < UI(800);
         if (stacked) y += UI(30);
@@ -3101,184 +3157,9 @@ void GameUI::DrawSidePopup(const SideSelectCtx& ctx, const Actions& actions,
 // - 背景：对局画面压暗（不切黑），与阵营弹窗同一套"半透明遮罩"语言
 // - 页面切换动画：由 Engine 的全局 0.9s 黑场软切负责（和其它页面完全一致）
 // ============================================================================
-void GameUI::DrawMatchEnd(const MatchEndCtx& ctx, const Actions& actions) {
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
+#include "MatchPanels.inc"
 
-    // 背景压暗：对局画面仍在背后（与阵营弹窗同一套遮罩语言）
-    ImGui::GetBackgroundDrawList()->AddRectFilled(
-        vp->WorkPos, ImVec2(vp->WorkPos.x + vp->WorkSize.x,
-                            vp->WorkPos.y + vp->WorkSize.y),
-        IM_COL32(4, 7, 10, 196));
-
-    const float w = std::min(UI(760.0f), vp->WorkSize.x - UI(40.0f));
-    const float h = std::min(UI(600.0f), vp->WorkSize.y - UI(40.0f));
-    ImGui::SetNextWindowPos(
-        ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f,
-               vp->WorkPos.y + vp->WorkSize.y * 0.5f),
-        ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.043f, 0.059f, 0.078f, 0.98f));
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.90f, 0.72f, 0.30f, 0.85f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, UI(12.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, UI(1.5f));
-    ImGui::Begin("##matchEnd", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                 ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings);
-
-    const auto teamColor = [](Team t) {
-        const SDL_Color c = GetTeamVisualStyle(t).accent;
-        return ImVec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1.0f);
-    };
-
-    // ---- 标题 ----
-    ImFont* titleFont = imGuiUI_ ? imGuiUI_->GetFont(26) : nullptr;
-    if (titleFont) ImGui::PushFont(titleFont);
-    {
-        const char* title = "比赛结束";
-        const float tw = ImGui::CalcTextSize(title).x;
-        ImGui::SetCursorPos(ImVec2((w - tw) * 0.5f, UI(14.0f)));
-        ImGui::TextColored(Palette::Text(), "%s", title);
-    }
-    if (titleFont) ImGui::PopFont();
-
-    // ---- 胜方 + 比分 + 地图 ----
-    {
-        const char* verdict = (ctx.winner == 1) ? "恐怖分子胜利"
-                            : (ctx.winner == 2) ? "反恐精英胜利" : "平局";
-        const ImVec4 vc = (ctx.winner == 1) ? teamColor(Team::T)
-                        : (ctx.winner == 2) ? teamColor(Team::CT)
-                                            : Palette::TextDim();
-        const float vw = ImGui::CalcTextSize(verdict).x;
-        ImGui::SetCursorPos(ImVec2((w - vw) * 0.5f, UI(50.0f)));
-        ImGui::TextColored(vc, "%s", verdict);
-
-        char score[64];
-        snprintf(score, sizeof(score), "%d : %d", ctx.scoreT, ctx.scoreCT);
-        if (titleFont) ImGui::PushFont(titleFont);
-        const float sw = ImGui::CalcTextSize(score).x;
-        ImGui::SetCursorPos(ImVec2((w - sw) * 0.5f, UI(72.0f)));
-        ImGui::TextColored(Palette::Accent(), "%s", score);
-        if (titleFont) ImGui::PopFont();
-
-        char sub[192];
-        if (!ctx.mapName.empty()) {
-            snprintf(sub, sizeof(sub), "%s   ·   %d 回合", ctx.mapName.c_str(),
-                     ctx.roundCount);
-        } else {
-            snprintf(sub, sizeof(sub), "%d 回合", ctx.roundCount);
-        }
-        const float subW = ImGui::CalcTextSize(sub).x;
-        ImGui::SetCursorPos(ImVec2((w - subW) * 0.5f, UI(116.0f)));
-        ImGui::TextColored(Palette::TextFaint(), "%s", sub);
-    }
-
-    // ---- 两张队表（上下排列，参照 CS 记分板）----
-    {
-        std::vector<InGameCtx::ScoreRowView> tRows, ctRows;
-        for (const auto& r : ctx.rows) {
-            if (r.team == 1) tRows.push_back(r);
-            else if (r.team == 2) ctRows.push_back(r);
-        }
-        auto byScore = [](const InGameCtx::ScoreRowView& a,
-                          const InGameCtx::ScoreRowView& b) {
-            if (a.kills != b.kills) return a.kills > b.kills;
-            if (a.deaths != b.deaths) return a.deaths < b.deaths;
-            return a.name < b.name;
-        };
-        std::sort(tRows.begin(), tRows.end(), byScore);
-        std::sort(ctRows.begin(), ctRows.end(), byScore);
-
-        int mvpKills = 0;
-        for (const auto& r : ctx.rows) mvpKills = std::max(mvpKills, r.kills);
-
-        const float x      = UI(28.0f);
-        const float tableW = w - UI(56.0f);
-        const float colName  = tableW * 0.60f;
-        const float colKills = tableW * 0.20f;
-        const float rowH     = UI(24.0f);
-
-        float y = UI(140.0f);
-        auto drawTeam = [&](Team team, const char* label,
-                            const std::vector<InGameCtx::ScoreRowView>& rows) {
-            char head[64];
-            snprintf(head, sizeof(head), "%s   比分 %d", label,
-                     team == Team::T ? ctx.scoreT : ctx.scoreCT);
-            ImGui::SetCursorPos(ImVec2(x, y));
-            ImGui::TextColored(teamColor(team), "%s", head);
-            y += UI(20.0f);
-            ImGui::SetCursorPos(ImVec2(x, y));
-            ImGui::TextColored(Palette::TextFaint(), "%s", "名称");
-            ImGui::SameLine(x + colName);
-            ImGui::TextColored(Palette::TextFaint(), "%s", "击杀");
-            ImGui::SameLine(x + colName + colKills);
-            ImGui::TextColored(Palette::TextFaint(), "%s", "死亡");
-            y += rowH;
-
-            for (const auto& r : rows) {
-                const bool isMvp = (r.kills > 0 && r.kills == mvpKills);
-                const ImVec4 nameCol = r.isPlayer ? Palette::Accent()
-                                      : (r.alive ? Palette::Text()
-                                                 : Palette::TextDim());
-                ImGui::SetCursorPos(ImVec2(x, y));
-                // 玩家名本身可能已经是"你"，避免出现"你（你）"
-                const bool nameHasSelf = r.name.find("你") != std::string::npos;
-                ImGui::TextColored(nameCol, "%s%s%s", isMvp ? "★ " : "",
-                                   r.name.c_str(),
-                                   (r.isPlayer && !nameHasSelf) ? "（你）" : "");
-                ImGui::SameLine(x + colName);
-                ImGui::TextColored(r.isPlayer ? Palette::Accent() : Palette::Text(),
-                                   "%d", r.kills);
-                ImGui::SameLine(x + colName + colKills);
-                ImGui::TextColored(Palette::TextDim(), "%d", r.deaths);
-                y += rowH;
-            }
-            y += UI(10.0f);
-        };
-
-        drawTeam(Team::T, "T", tRows);
-        drawTeam(Team::CT, "CT", ctRows);
-    }
-
-    // ---- 底部按钮 ----
-    {
-        const float btnW = UI(170.0f);
-        const float btnH = UI(42.0f);
-        const float gap  = UI(16.0f);
-        const float totalW = btnW * 2.0f + gap;
-        const float bx = (w - totalW) * 0.5f;
-        const float by = h - UI(92.0f);
-
-        ImGui::SetCursorPos(ImVec2(bx, by));
-        if (Controls::Button(imGuiUI_, ctx.online ? "退出房间" : "返回主菜单", ImVec2(btnW, btnH))) {
-            if (actions.playClick) actions.playClick();
-            if (actions.goState) actions.goState(MAIN_MENU);
-        }
-
-        ImGui::SetCursorPos(ImVec2(bx + btnW + gap, by));
-        if (Controls::Button(imGuiUI_, ctx.online ? "返回房间" : "再来一局", ImVec2(btnW, btnH), Controls::Finish::Champagne)) {
-            if (actions.playClick) actions.playClick();
-            if (ctx.online) {
-                if (actions.returnToLobby) actions.returnToLobby();
-            } else if (actions.startMatch) actions.startMatch();
-        }
-
-        if (ctx.takeoverKills || ctx.takeoverDeaths) {
-            ImGui::SetCursorPos(ImVec2(UI(28), by-UI(24)));
-            ImGui::Text("接管 BOT 期间   %d 击杀   %d 死亡",ctx.takeoverKills,ctx.takeoverDeaths);
-        }
-        const char* hint = !ctx.online ? "Esc 返回主菜单" :
-            (ctx.hosting ? "返回房间将带全员回大厅  ·  Esc 退出并关闭房间" : "返回房间将带全员回大厅  ·  Esc 退出房间");
-        const float hintW = ImGui::CalcTextSize(hint).x;
-        ImGui::SetCursorPos(ImVec2((w - hintW) * 0.5f, h - UI(30.0f)));
-        ImGui::TextColored(Palette::TextFaint(), "%s", hint);
-    }
-
-    ImGui::End();
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor(2);
-}
-
-void GameUI::DrawLoadingOverlay(const char* title, const char* subtitle) {
+void GameUI::DrawLoadingOverlay(const char* mapName, MatchLoading::Step step) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);
@@ -3289,28 +3170,33 @@ void GameUI::DrawLoadingOverlay(const char* title, const char* subtitle) {
     const float cx = vp->WorkPos.x + vp->WorkSize.x * 0.5f;
     const float cy = vp->WorkPos.y + vp->WorkSize.y * 0.5f;
 
-    DrawImGuiTextCentered(imGuiUI_, title, cy - UI(20.0f),
-                          232, 238, 234, 255, 24);
-    DrawImGuiTextCentered(imGuiUI_, subtitle, cy + UI(18.0f),
-                          145, 170, 190, 240, 15);
+    const bool ready = step == MatchLoading::Step::Complete;
+    DrawImGuiTextCentered(imGuiUI_, ready ? "加载完成" : "正在准备战场",
+                          cy - UI(55.0f), 145, 170, 190, 240, 15);
+    DrawImGuiTextCentered(imGuiUI_, mapName, cy - UI(29.0f),
+                          232, 238, 234, 255, 28);
+    DrawImGuiTextCentered(imGuiUI_, MatchLoading::Label(step), cy + UI(14.0f),
+                          175, 198, 210, 255, 16);
 
-    // 缓慢扫过的金色细线，避免黑屏看起来像卡死
-    const float barW = UI(210.0f);
+    // Segments represent completed resource milestones, never an estimated
+    // time percentage. The outline highlights the actual work in progress.
+    const int completed = MatchLoading::Completed(step);
+    const float barW = UI(320.0f);
     const float barX = cx - barW * 0.5f;
-    const float barY = cy + UI(44.0f);
+    const float barY = cy + UI(45.0f);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + barW, barY + UI(3.0f)),
-                      IM_COL32(255, 255, 255, 26), UI(2.0f));
-
-    const float segW = UI(64.0f);
-    const float p = std::fmod(static_cast<float>(ImGui::GetTime()) * 0.65f, 1.0f);
-    const float segX = barX + (barW + segW) * p - segW;
-    const float x0 = std::max(barX, segX);
-    const float x1 = std::min(barX + barW, segX + segW);
-    if (x1 > x0) {
-        dl->AddRectFilled(ImVec2(x0, barY), ImVec2(x1, barY + UI(3.0f)),
-                          IM_COL32(230, 185, 80, 220), UI(2.0f));
+    const float gap = UI(4.0f);
+    const float segW = (barW - gap * (MatchLoading::Total - 1)) / MatchLoading::Total;
+    for (int i = 0; i < MatchLoading::Total; ++i) {
+        const float x = barX + (segW + gap) * i;
+        const ImVec2 a(x, barY), b(x + segW, barY + UI(6.0f));
+        dl->AddRectFilled(a, b, i < completed ? IM_COL32(230, 185, 80, 255)
+                                             : IM_COL32(255, 255, 255, 26), UI(2.0f));
+        if (i == completed) dl->AddRect(a, b, IM_COL32(230, 185, 80, 180), UI(2.0f));
     }
+    char stages[32];
+    std::snprintf(stages, sizeof(stages), "%d / %d", completed, MatchLoading::Total);
+    DrawImGuiTextCentered(imGuiUI_, stages, barY + UI(17.0f), 175, 198, 210, 255, 14);
     ImGui::End();
     ImGui::PopStyleVar(2);
 }
@@ -3366,8 +3252,27 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
         fg->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(255, 255, 255, 27), UI(8));
         const bool deathmatch = ctx.playerTeam == Team::None;
         if (deathmatch) {
-            const std::string title = "死斗   " + std::to_string(ctx.kills) + " 击杀";
-            DrawImGuiTextCentered(imGuiUI, title.c_str(), y + UI(15), 231, 237, 242, 255, 27);
+            const bool streakFlash = ctx.dmStreak >= 2 && ctx.dmStreakFeedback > 0.0f;
+            const std::string title = streakFlash
+                ? std::to_string(ctx.dmStreak) + " 连杀   ·   " + std::to_string(ctx.kills) + " 击杀"
+                : "死斗   " + std::to_string(ctx.kills) + " 击杀";
+            if (streakFlash) {
+                const float life = CS2DClientView::DeathmatchStreakSeconds;
+                DrawKineticCentered(imGuiUI, title.c_str(), y+UI(15), w-UI(18),
+                    27, IM_COL32(255,217,122,255), IM_COL32(231,168,66,255),
+                    life-ctx.dmStreakFeedback, life);
+                const float normalAlpha = KineticTypography::Smooth(
+                    (KineticTypography::ExitSeconds-ctx.dmStreakFeedback) /
+                    KineticTypography::ExitSeconds);
+                if (normalAlpha > .01f) {
+                    const std::string normal = "死斗   " + std::to_string(ctx.kills) + " 击杀";
+                    DrawImGuiTextCentered(imGuiUI, normal.c_str(), y+UI(15),
+                        231,237,242,static_cast<Uint8>(255.f*normalAlpha),27);
+                }
+            } else {
+                DrawImGuiTextCentered(imGuiUI, title.c_str(), y + UI(15),
+                                      231,237,242,255,27);
+            }
         } else {
             auto team = [&](Team id, int score, int alive, bool right) {
                 const auto accent = GetTeamVisualStyle(id).accent;
@@ -3402,7 +3307,8 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
                                   urgent ? 105 : 245, 255, 28);
         }
         const char *phases[] = {"热身", "距出发", "距出发", "交战"};
-        std::string subtitle = deathmatch ? "自由交战"
+        std::string subtitle = deathmatch ? "当前连杀 " + std::to_string(ctx.dmStreak) +
+                "   ·   个人最佳 " + std::to_string(ctx.dmPersonalBest)
             : "第 " + std::to_string(ctx.roundNumber) + " 回合 · " + phases[std::clamp(ctx.roundPhase, 0, 3)];
         if (ctx.shortMatch) {
             subtitle = ctx.roundNumber == TeamManager::kDeciderRound
@@ -3493,11 +3399,20 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
         }
     }
 
-    // 屏幕中央提示：回合开始 / 回合胜负（带淡出）
+    // 回合提示：横向光阑、分片错位 → 完整字形阅读停顿 → 收束。
     if (!ctx.announcement.empty() && ctx.announcementAlpha > 0.0f) {
-        const Uint8 a = static_cast<Uint8>(std::clamp(ctx.announcementAlpha, 0.0f, 1.0f) * 255.0f);
-        DrawImGuiTextCentered(imGuiUI, ctx.announcement.c_str(), ImGui::GetIO().DisplaySize.y * 0.36f, 255,
-                              236, 150, a, 34);
+        const bool tWon = ctx.announcement == "Terrorists Win";
+        const bool ctWon = ctx.announcement == "Counter-Terrorists Win";
+        const SDL_Color teamAccent = GetTeamVisualStyle(tWon ? Team::T :
+                                                        ctWon ? Team::CT : Team::None).accent;
+        const ImU32 accent = tWon || ctWon ?
+            IM_COL32(teamAccent.r,teamAccent.g,teamAccent.b,255) : IM_COL32(232,192,110,255);
+        const float life = KineticTypography::AnnouncementLifetime(ctx.announcement);
+        const float elapsed = ctx.announcementRemaining >= 0.f
+            ? life - ctx.announcementRemaining : KineticTypography::EntrySeconds;
+        DrawKineticCentered(imGuiUI,ctx.announcement.c_str(),vpH*.36f,
+            std::min(vpW*.82f,UI(860)),tWon || ctWon ? 44 : 38,IM_COL32(245,242,226,255),accent,
+            elapsed,life,ctx.announcementAlpha,true);
     }
 
     // 比赛结束提示
@@ -3639,125 +3554,7 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
     }
 
     // ---- 记分板（Tab 按住）----
-    if (ctx.showScoreboard) {
-        const ImGuiViewport *vp = ImGui::GetMainViewport();
-        const float w = std::min(UI(760.0f), vp->WorkSize.x - UI(40.0f));
-        const float h = std::min(UI(560.0f), vp->WorkSize.y - UI(40.0f));
-        ImGui::SetNextWindowPos(
-            ImVec2(vp->WorkPos.x + (vp->WorkSize.x - w) * 0.5f, vp->WorkPos.y + (vp->WorkSize.y - h) * 0.5f),
-            ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.043f, 0.059f, 0.078f, 0.30f));
-        ImGui::Begin("##Scoreboard", nullptr,
-                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
-                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar |
-                         ImGuiWindowFlags_AlwaysVerticalScrollbar);
-
-        Palette::DrawGlassPanel(ImGui::GetBackgroundDrawList(), ImGui::GetWindowPos(),
-            ImVec2(ImGui::GetWindowPos().x + w, ImGui::GetWindowPos().y + h),
-            Palette::GlassTint(IM_COL32(15,19,25,220)), UI(6));
-
-        // 顶部分数
-        const ImVec2 top = ImGui::GetCursorScreenPos();
-        const float band = ImGui::GetContentRegionAvail().x;
-        auto* board = ImGui::GetWindowDrawList();
-        board->AddRectFilledMultiColor(top,{top.x+band,top.y+UI(44)},IM_COL32(111,48,38,230),
-            IM_COL32(31,61,100,235),IM_COL32(22,39,60,220),IM_COL32(61,36,33,220));
-        ImGui::SetCursorScreenPos({top.x+UI(12),top.y+UI(11)});
-        ImGui::Text("T   %d",ctx.scoreT);
-        ImGui::SameLine(band*.43f);
-        ImGui::TextUnformatted("对局战绩");
-        ImGui::SameLine(band-UI(68));
-        ImGui::Text("%d   CT",ctx.scoreCT);
-        ImGui::SetCursorScreenPos({top.x,top.y+UI(48)});
-        ImGui::Separator();
-
-        // 列宽（设计基准，随 UI 缩放：增加 Ping 与 BOT 标识列）
-        const float colName = UI(195.0f);
-        const float colKill = UI(64.0f);
-        const float colDeath = UI(64.0f);
-        const float colMoney = UI(92.0f);
-        const float colState = UI(72.0f);
-
-        auto drawHeaderRow = [&]() {
-            ImGui::TextColored(Palette::TextFaint(), "%s", "名称");
-            ImGui::SameLine(colName);
-            ImGui::TextColored(Palette::TextFaint(), "%s", "击杀");
-            ImGui::SameLine(colName + colKill);
-            ImGui::TextColored(Palette::TextFaint(), "%s", "死亡");
-            ImGui::SameLine(colName + colKill + colDeath);
-            ImGui::TextColored(Palette::TextFaint(), "%s", "余额");
-            ImGui::SameLine(colName + colKill + colDeath + colMoney);
-            ImGui::TextColored(Palette::TextFaint(), "%s", "状态");
-            ImGui::SameLine(colName + colKill + colDeath + colMoney + colState);
-            ImGui::TextColored(Palette::TextFaint(), "%s", "Ping");
-        };
-
-        // 收集两队并按击杀数排序（同分按死亡数少优先）
-        std::vector<InGameCtx::ScoreRowView> tRows, ctRows;
-        for (const auto &r : ctx.scoreRows) {
-            if (r.team == 1)
-                tRows.push_back(r);
-            else if (r.team == 2)
-                ctRows.push_back(r);
-        }
-        auto byScore = [](const InGameCtx::ScoreRowView &a, const InGameCtx::ScoreRowView &b) {
-            if (a.kills != b.kills)
-                return a.kills > b.kills;
-            if (a.deaths != b.deaths)
-                return a.deaths < b.deaths;
-            return a.name < b.name;
-        };
-        std::sort(tRows.begin(), tRows.end(), byScore);
-        std::sort(ctRows.begin(), ctRows.end(), byScore);
-
-        auto drawTeam = [&](const char *label, const std::vector<InGameCtx::ScoreRowView> &rows,
-                            ImVec4 color) {
-            ImGui::Spacing();
-            ImGui::TextColored(color, "%s", label);
-            ImGui::Separator();
-            drawHeaderRow();
-            int stripe = 0;
-            for (const auto &r : rows) {
-                const ImVec2 pos = ImGui::GetCursorScreenPos();
-                const float height = ImGui::GetTextLineHeightWithSpacing();
-                if (r.isPlayer || stripe++%2==0) board->AddRectFilled(pos,{pos.x+band,pos.y+height},
-                    r.isPlayer ? IM_COL32(84,142,118,65) : IM_COL32(175,195,211,13), UI(2));
-                const ImVec4 c = r.alive ? Palette::Text() : Palette::TextFaint();
-                const char* tag = r.isPlayer ? "（你）" : (r.isBot ? " [BOT]" : "");
-                ImGui::TextColored(r.isPlayer ? Palette::Ally() : c, "%s%s", r.name.c_str(), tag);
-                ImGui::SameLine(colName);
-                ImGui::TextColored(c, "%d", r.kills);
-                ImGui::SameLine(colName + colKill);
-                ImGui::TextColored(c, "%d", r.deaths);
-                ImGui::SameLine(colName + colKill + colDeath);
-                ImGui::TextColored(c, "$%d", r.money);
-                ImGui::SameLine(colName + colKill + colDeath + colMoney);
-                if (r.alive) {
-                    ImGui::TextColored(Palette::Ally(), "%s", "存活");
-                } else {
-                    ImGui::TextColored(Palette::Danger(), "%s", "阵亡");
-                }
-                ImGui::SameLine(colName + colKill + colDeath + colMoney + colState);
-                if (r.isBot) {
-                    ImGui::TextColored(Palette::TextFaint(), "%s", "BOT");
-                } else if (r.pingMs >= 0) {
-                    const ImVec4 pCol = (r.pingMs >= 120)
-                        ? Palette::Danger()
-                        : ((r.pingMs >= 60) ? ImVec4(0.98f, 0.78f, 0.30f, 1.0f) : Palette::Ally());
-                    ImGui::TextColored(pCol, "%d ms", r.pingMs);
-                } else {
-                    ImGui::TextColored(Palette::TextFaint(), "%s", "-");
-                }
-            }
-        };
-
-        drawTeam("T", tRows, ImVec4(0.95f, 0.72f, 0.30f, 1.0f));
-        drawTeam("CT", ctRows, ImVec4(0.42f, 0.72f, 0.95f, 1.0f));
-
-        ImGui::End();
-        ImGui::PopStyleColor();
-    }
+    if (ctx.showScoreboard) DrawScoreboardPanel(imGuiUI, ctx, vpW, vpH, controls);
 
     const bool showEquipment = !ctx.death.active && !ctx.bombSpectating;
     if (showEquipment) {
@@ -3974,9 +3771,10 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
                                       255, 225, 140, 255, 20);
                 if (ctx.showSpectatorHints)
                     DrawImGuiTextCentered(imGuiUI,
-                                          (keyName(GameAction::Spectate) + " 回到队友视角 · " +
+                                          (keyName(GameAction::Spectate) + " 回到跟随 · " +
                                        keyName(GameAction::Forward) + keyName(GameAction::Left) +
-                                       keyName(GameAction::Back) + keyName(GameAction::Right) + " 移动镜头")
+                                       keyName(GameAction::Back) + keyName(GameAction::Right) + " 移动镜头 · " +
+                                       keyName(GameAction::Fire) + "/" + keyName(GameAction::Scope) + " 切换队友")
                                           .c_str(),
                                       yBase + UI(22.0f), 200, 214, 230, 235, 16);
             } else {
@@ -3988,7 +3786,8 @@ void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
                     DrawImGuiTextCentered(imGuiUI,
                                           (keyName(GameAction::Spectate) + " 自由视角 · " +
                                        keyName(GameAction::Fire) + "/" + keyName(GameAction::Scope) +
-                                       " 切换 BOT" + (ctx.canTakeOver ? " · " + keyName(GameAction::Interact) + " 接管" : ""))
+                                       " 切换队友" +
+                                       (ctx.canTakeOver ? " · " + keyName(GameAction::Interact) + " 接管" : ""))
                                           .c_str(),
                                       yBase + UI(22.0f), 195, 210, 220, 220, 14);
             }
@@ -4218,13 +4017,15 @@ void GameUI::DrawHalftimeOverlay(const HalftimeCtx& ctx) {
 
     if (title1Alpha > 0.01f) {
         const float lift = (1.0f - easeOutCubic((t - 0.05f) / 0.42f)) * UI(14.0f);
-        DrawImGuiTextCentered(imGuiUI_, "中场休息", titleBaseY + lift,
-                              236, 241, 248, static_cast<Uint8>(255.0f * title1Alpha), 34);
+        DrawKineticCentered(imGuiUI_,"中场休息",titleBaseY+lift,
+            std::min(ws.x*.72f,UI(620)),34,IM_COL32(236,241,248,255),
+            IM_COL32(181,202,221,255),t-.05f,1.55f,title1Alpha);
     }
     if (title2Alpha > 0.01f) {
         const float lift = (1.0f - easeOutCubic((t - 1.52f) / 0.30f)) * UI(10.0f);
-        DrawImGuiTextCentered(imGuiUI_, "交换阵营", titleBaseY + lift,
-                              248, 224, 162, static_cast<Uint8>(255.0f * title2Alpha), 34);
+        DrawKineticCentered(imGuiUI_,"交换阵营",titleBaseY+lift,
+            std::min(ws.x*.72f,UI(620)),34,IM_COL32(248,224,162,255),
+            IM_COL32(232,192,110,255),t-1.52f,std::max(.1f,dur-1.52f),title2Alpha);
     }
 
     const float lineExpand = easeOutCubic((t - 0.14f) / 0.45f) * uiOut;
@@ -4555,6 +4356,7 @@ void GameUI::DrawPractice(const CS2DGame& game, const CS2DRenderer& camera, int 
             rows.push_back(k[0].Label()+"  保存瞄点    "+k[1].Label()+"  返回");
             rows.push_back(k[2].Label()+"  原位重投    "+k[3].Label()+"  清场");
             rows.push_back(t.qualified ? "徽章已达成  ·  精准反弹" : "挑战  ·  连续两次反弹落在同一点");
+            rows.push_back(keys[GameAction::Pause].Label()+"  训练控制 · BOT "+std::to_string(t.bots.size()));
         }
     }
     std::vector<std::pair<size_t,const CS2DSimulation::Training::Group*>> plots;
@@ -4594,12 +4396,94 @@ void GameUI::DrawPractice(const CS2DGame& game, const CS2DRenderer& camera, int 
         labelText(rows[i].c_str(),start.x+UI(14),start.y+UI(36+i*22),15,IM_COL32(210,230,235,255));
 }
 
+void GameUI::DrawPracticeControls(CS2DGame& game, Vec2 aim) {
+    if (!game.IsPractice()) return;
+    const auto* viewport = ImGui::GetMainViewport();
+    const float width = std::min(UI(400.f),viewport->WorkSize.x*.34f);
+    const float height = std::min(UI(570.f),viewport->WorkSize.y-UI(28.f));
+    ImGui::SetNextWindowPos({viewport->WorkPos.x+viewport->WorkSize.x-width-UI(14),
+                            viewport->WorkPos.y+(viewport->WorkSize.y-height)*.5f});
+    ImGui::SetNextWindowSize({width,height});
+    ImGui::PushStyleColor(ImGuiCol_WindowBg,ImVec4(.055f,.085f,.115f,.99f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,UI(8.f));
+    const auto flags = ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse;
+    if (ImGui::Begin("训练控制##practice_controls",nullptr,flags)) {
+        const auto& t = game.PracticeData();
+        auto feedback = [&](bool ok,const char* yes,const char* no) {
+            practiceControlHint_ = ok ? yes : no;
+        };
+        auto button = [&](const char* label, float w = 0.f) {
+            return Controls::Button(imGuiUI_,label,{w > 0.f ? w : ImGui::GetContentRegionAvail().x,UI(34.f)});
+        };
+        ImGui::TextDisabled("跑图 / 站桩练习");
+        ImGui::Text("BOT 数量：%d / %d",static_cast<int>(t.bots.size()),CS2DSimulation::MaxPracticeBots);
+        if (t.range) ImGui::TextWrapped("纸靶模式中 BOT 暂停，返回跑图后恢复。");
+        else ImGui::TextWrapped("先瞄准地图空地，再暂停，可直接放置或移动 BOT。");
+        ImGui::BeginDisabled(t.range);
+        const float half = (ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*.5f;
+        ImGui::BeginDisabled(t.bots.size() >= CS2DSimulation::MaxPracticeBots);
+        if (button("+ 附近添加",half)) feedback(game.AddPracticeBotNearby(),"已添加附近 BOT","附近没有安全位置");
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(t.bots.empty());
+        if (button("- 删除一个",half)) {
+            feedback(game.RemovePracticeBot(t.bots.back().id),"已删除 BOT","删除失败");
+        }
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(t.bots.size() >= CS2DSimulation::MaxPracticeBots);
+        if (button("在瞄点添加 BOT")) feedback(game.AddPracticeBotAt(aim),"已在瞄点添加","瞄点被遮挡、越界或空间不足");
+        ImGui::EndDisabled();
+        if (std::none_of(t.bots.begin(),t.bots.end(),[&](const auto& b) { return b.id == practiceSelectedBot_; }))
+            practiceSelectedBot_ = t.bots.empty() ? kInvalidActorId : t.bots.front().id;
+        const std::string selected = practiceSelectedBot_ == kInvalidActorId ? "无 BOT" :
+            "训练 BOT " + std::to_string(practiceSelectedBot_);
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##practiceTarget",selected.c_str())) {
+            for (const auto& bot : t.bots) {
+                const std::string name = "训练 BOT " + std::to_string(bot.id);
+                if (ImGui::Selectable(name.c_str(),practiceSelectedBot_==bot.id)) practiceSelectedBot_=bot.id;
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::BeginDisabled(practiceSelectedBot_ == kInvalidActorId);
+        if (button("移至瞄点",half)) feedback(game.MovePracticeBot(practiceSelectedBot_,aim),"BOT 已移动","瞄点空间不足");
+        ImGui::SameLine();
+        if (button("删除所选",half)) feedback(game.RemovePracticeBot(practiceSelectedBot_),"已删除 BOT","删除失败");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        bool moving = t.botsMoving;
+        if (ImGui::Checkbox("BOT 往复移动",&moving)) game.SetPracticeBotsMoving(moving);
+        bool infinite = t.infiniteAmmo;
+        if (ImGui::Checkbox("无限弹药（无需换弹）",&infinite)) game.SetPracticeInfiniteAmmo(infinite);
+        ImGui::Spacing();
+        ImGui::SeparatorText("场地管理");
+        ImGui::BeginDisabled(t.bots.empty());
+        if (button("清除全部 BOT")) {
+            while (!t.bots.empty()) game.RemovePracticeBot(t.bots.back().id);
+            practiceControlHint_="已清除全部 BOT，可自由跑图";
+        }
+        ImGui::EndDisabled();
+        if (button("清场（清除投掷物 / 效果）")) feedback(game.PracticeCommand(CS2DSimulation::Drill::Clear),"已清场","清场失败");
+        if (button("重置训练")) {
+            const bool ok = game.ResetPractice();
+            if (ok) for (int i=0;i<3;++i) if (!game.AddPracticeBotNearby()) break;
+            feedback(ok,"已重置并恢复默认 BOT","无法重置训练");
+        }
+        if (!practiceControlHint_.empty()) ImGui::TextWrapped("%s",practiceControlHint_.c_str());
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+}
+
 void GameUI::DrawCombatHints(const KeyBindings &bindings) {
     const HudScale hudScale;
     const auto *viewport = ImGui::GetMainViewport();
     const GameAction actions[] = {GameAction::Fire,     GameAction::Scope,      GameAction::Reload,
                                   GameAction::Interact, GameAction::Stealth,    GameAction::Buy,
-                                  GameAction::Drop,     GameAction::QuickSwitch, GameAction::TacticalPing};
+                                  GameAction::Drop,     GameAction::QuickSwitch, GameAction::TacticalPing,
+                                  GameAction::ToggleHud};
     auto keyLabel = [&](GameAction action) {
         const InputBinding input = bindings[action];
         if (input.device == InputBinding::Device::Mouse) {
@@ -5186,7 +5070,6 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
 
     struct OfflineModeCard {
         const char* title;
-        const char* badge;
         const char* desc;
         const char* btnLabel;
         ImU32 accent;
@@ -5198,9 +5081,8 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
     const OfflineModeCard cards[4] = {
         {
             "爆破模式",
-            "5v5 攻防",
-            "短时赛每半场 4 局，奖励更高",
-            "标准 · 抢13",
+            "5v5 攻防 · 双包点\n短时赛：抢5 · 半场4局 · 高奖励\n标准赛：抢13 · 半场12局",
+            "标准赛",
             IM_COL32(236, 174, 76, 255),
             Controls::Finish::Steel,
             1,
@@ -5210,8 +5092,7 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
         },
         {
             "团队歼灭",
-            "5v5 交火 · 歼灭制胜",
-            "无包点，专注团队正面交火",
+            "5v5 交火 · 歼灭制胜\n无包点，专注团队正面交火",
             "开始团队歼灭",
             IM_COL32(108, 188, 245, 255),
             Controls::Finish::Steel,
@@ -5222,8 +5103,7 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
         },
         {
             "死斗模式",
-            "个人混战 · 无限重生",
-            "即刻复活，专注枪法对抗",
+            "个人混战 · 无限重生\n即刻复活，专注枪法对抗",
             "开始死斗模式",
             IM_COL32(90, 218, 130, 255),
             Controls::Finish::Steel,
@@ -5234,12 +5114,11 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
         },
         {
             "跑图与靶场",
-            "30 分钟 · 全图无限购",
-            "练习反弹投掷，比较近中远靶弹着点",
+            "30分钟 · 全图无限购\n练习反弹投掷与近中远靶",
             "开始训练",
             IM_COL32(190, 146, 245, 255),
             Controls::Finish::Steel,
-            1,
+            kTrainingMenuScene,
             [&] {
                 if (actions.startMatchMode) actions.startMatchMode(static_cast<int>(MatchMode::Practice), false);
             }
@@ -5260,15 +5139,15 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
         // 顶部实景预览图
         const float pad = UI(14.0f);
         const float imgH = std::min(UI(168.0f), cardH * 0.46f);
-        void* tex = (c.previewIdx >= 0 && c.previewIdx < 3 && ctx.menuScenePreviews[c.previewIdx])
+        void* tex = (c.previewIdx >= 0 && c.previewIdx < kMenuSceneCount && ctx.menuScenePreviews[c.previewIdx])
                   ? ctx.menuScenePreviews[c.previewIdx]
-                  : ctx.menuScenePreviews[0];
-        const char* mapLabel = (c.previewIdx >= 0 && c.previewIdx < kMapCatalogCount)
-                             ? kMapCatalog[c.previewIdx].name : "";
+                  : nullptr;
+        const char* mapLabel = (c.previewIdx >= 0 && c.previewIdx < kMenuSceneCount)
+                             ? kMenuScenes[c.previewIdx].name : "";
         DrawMapPreviewBox(dl, tex,
                           ImVec2(p0.x + pad, p0.y + pad),
                           ImVec2(p1.x - pad, p0.y + pad + imgH),
-                          imGuiUI_, mapLabel, c.badge, c.accent, false);
+                          imGuiUI_, mapLabel, nullptr, c.accent, false);
 
         // 标题与精简说明
         const float titleY = p0.y + pad + imgH + UI(18.0f);
@@ -5284,7 +5163,7 @@ void GameUI::DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions) {
         float buttonWidth = cardW - pad * 2.0f;
         if (i == 0) {
             buttonWidth = (buttonWidth - UI(6.0f)) * 0.5f;
-            if (Controls::Button(imGuiUI_, "短时赛 · 抢5", ImVec2(buttonWidth, btnH), Controls::Finish::Champagne)) {
+            if (Controls::Button(imGuiUI_, "短时赛", ImVec2(buttonWidth, btnH), Controls::Finish::Steel)) {
                 doClick([&] {
                     if (actions.startMatchMode) actions.startMatchMode(static_cast<int>(MatchMode::BombDefusal), true);
                 });
@@ -5444,7 +5323,7 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
                          IM_COL32(236, 174, 76, 255), nullptr, nullptr, false);
 
         const int curMapIdx = mapIndexById(ctx.lobbyMapId);
-        void* mapTex = (curMapIdx >= 0 && curMapIdx < 8 && ctx.inGameMapPreviews[curMapIdx])
+        void* mapTex = (curMapIdx >= 0 && curMapIdx < kMapCatalogCount && ctx.inGameMapPreviews[curMapIdx])
                      ? ctx.inGameMapPreviews[curMapIdx]
                      : ((curMapIdx >= 0 && curMapIdx < 3) ? ctx.menuScenePreviews[curMapIdx] : nullptr);
         const ImVec2 thumb0(wp.x + marginX + UI(14.0f), cfgTop + UI(12.0f));
@@ -6020,7 +5899,7 @@ void GameUI::DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions) {
             const float previewX = rp0.x + pad;
             const float previewY = rp0.y + UI(66.0f);
 
-            void* pTex = (netMapIdx >= 0 && netMapIdx < 8 && ctx.inGameMapPreviews[netMapIdx])
+            void* pTex = (netMapIdx >= 0 && netMapIdx < kMapCatalogCount && ctx.inGameMapPreviews[netMapIdx])
                        ? ctx.inGameMapPreviews[netMapIdx]
                        : ((netMapIdx >= 0 && netMapIdx < 3) ? ctx.menuScenePreviews[netMapIdx] : nullptr);
             DrawMapPreviewBox(dl, pTex,

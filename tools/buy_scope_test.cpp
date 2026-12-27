@@ -37,6 +37,7 @@
 #include "Storage/SaveManager.hpp"
 #include "CS2D/CS2DWorld.hpp"
 #include "CS2D/TMJParser.hpp"
+#include "CS2D/EnvironmentAudio.hpp"
 #include "Core/PathUtils.hpp"
 #include "Core/PresentationContract.hpp"
 #include "Core/BuildInfo.hpp"
@@ -2020,6 +2021,11 @@ static void TestHdMapNavigation() {
 }
 
 struct CS2DGameTestAccess {
+#include "deathmatch_feedback_test.inc"
+#include "training_panel_test.inc"
+#include "sprite_hitbox_test.inc"
+#include "weapon_damage_audit_test.inc"
+#include "spectator_enemy_test.inc"
     static void TestOfflineCombatChanges() {
         CS2DGame game;
         game.SetMatchMode(MatchMode::BombDefusal);
@@ -3101,6 +3107,17 @@ struct CS2DGameTestAccess {
         CS2DGame epochs;
         if (LoadDeathMatch(epochs)) {
             auto &buyer = epochs.actors_[0];
+            // Deathmatch now uses independent full-map spawns, which need
+            // not land in the legacy team purchase zone. This fixture tests
+            // equipment identity/refunds, not spawn placement; enter a
+            // legal team buy zone explicitly before purchasing.
+            auto enterBuyZone = [&] {
+                for (const auto& z : epochs.world_->GetBuyZones()) {
+                    buyer.x=z.x+z.width*.5f; buyer.y=z.y+z.height*.5f;
+                    if(epochs.IsActorInBuyZone(buyer.id)) return;
+                }
+            };
+            enterBuyZone();
             epochs.ExecutePurchase(WeaponReq(WeaponId::M4A4));
             check(epochs.EvaluateRefund(WeaponReq(WeaponId::M4A4)).amount == 3100,
                   "round3 newly purchased deathmatch equipment starts refundable");
@@ -3109,6 +3126,7 @@ struct CS2DGameTestAccess {
                       epochs.EvaluateRefund(WeaponReq(WeaponId::M4A4)).amount == 0,
                   "round3 deathmatch free respawn loadout receives a new nonrefundable identity");
             epochs.mode_ = MatchMode::TeamElimination;
+            enterBuyZone();
             epochs.ExecutePurchase(WeaponReq(WeaponId::FAMAS));
             const auto rifleIdentity = buyer.equipment[0].id;
             auto &survivor = Bot(epochs, 0);
@@ -3709,6 +3727,7 @@ struct CS2DGameTestAccess {
             mate.aimAngle = (i == 0) ? 0.0f : Tuning::Pi;   // 两人朝向相反
             AddBot(game, mate);
         }
+        game.actors_[0].alive = false;
         game.view_.specMode_ = CS2DGame::SpectateMode::Free;
         game.view_.specTarget_ = 1;
         game.view_.specFreeX_ = 380.0f;
@@ -3758,11 +3777,16 @@ struct CS2DGameTestAccess {
               "PIX-36 follow target index survives the free-mode round trip");
     }
 
+    static void TestSpectatorCamera() {
+        TestTeamOnlySpectatorState();
+    }
+
     // 脚步：按实际位移触发，玩家与 BOT 同一套
     static void TestPix36Footsteps() {
         std::printf("\n===== PIX-36 脚步 =====\n");
-        check(Tuning::FootstepStride / Tuning::BotMoveSpeed >= .35f,
-              "Full-speed movement leaves at least 350 ms between footsteps");
+        check(Tuning::FootstepStride / Tuning::BotMoveSpeed >= .28f &&
+                  Tuning::FootstepStride / Tuning::BotMoveSpeed <= .32f,
+              "Full-speed movement leaves roughly 300 ms between audible footsteps");
         CS2DGame game;
         game.SetMatchMode(MatchMode::DeathMatch);
         if (!game.LoadMap(MapPath(), nullptr, true)) return;
@@ -5676,6 +5700,21 @@ struct CS2DGameTestAccess {
             smoke.clear();
             draw(still, 218);
             check(snapshot() == initialFog, "Clearing smoke restores the regular fog without reusing smoke pixels");
+            smoke = savedSmoke;
+            renderer.SetFogOpacityPct(0);
+            const auto restrictedDraw = [&](const VisibilityQuery::Observer& eye, std::size_t count) {
+                SDL_SetRenderDrawColor(output, 218, 218, 218, 255);
+                SDL_RenderClear(output);
+                renderer.DrawVisionFogUnion(&eye, count, smoke, true);
+                SDL_RenderPresent(output);
+            };
+            restrictedDraw(still, 0);
+            check(red(350, 350) == 218 && red(550, 350) == 218,
+                  "Free spectator with no living teammate has no live smoke information");
+            restrictedDraw({150, 350, Tuning::Pi}, 1);
+            check(red(350, 350) == 218, "Free spectator cannot discover smoke outside the team's view cone");
+            restrictedDraw(still, 1);
+            check(red(350, 350) != 218, "Free spectator still sees smoke legitimately visible to a teammate");
         }
         SDL_DestroyRenderer(output);
         SDL_FreeSurface(surface);
@@ -6953,6 +6992,146 @@ static int ExportRound3Ballistics() {
 }
 
 struct EngineTestAccess {
+#include "training_panel_ui_test.inc"
+#include "spectator_enemy_input_test.inc"
+    static void TestImmersiveHud() {
+        const auto previousBase = PathUtils::BaseDir();
+        const auto directory = std::filesystem::absolute("build-evidence/immersive-hud");
+        std::filesystem::create_directories(directory);
+        PathUtils::SetBaseDir(directory.string());
+        SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
+        SDL_InitSubSystem(SDL_INIT_VIDEO);
+        {
+            Engine engine;
+            engine.window = SDL_CreateWindow("Immersive HUD acceptance", 0, 0, 1280, 720, SDL_WINDOW_HIDDEN);
+            engine.renderer = SDL_CreateRenderer(engine.window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_TARGETTEXTURE);
+            check(engine.renderer != nullptr, "immersive HUD Engine renderer initializes");
+            if (!engine.renderer) { PathUtils::SetBaseDir(previousBase); return; }
+            engine.imGuiUI->Initialize(engine.window, engine.renderer);
+            ImGui::GetIO().IniFilename = nullptr;
+            engine.weaponIconCache_->Initialize(engine.renderer);
+            engine.gameUI->SetWeaponIconCache(engine.weaponIconCache_.get());
+            engine.cs2dRenderer->Initialize(engine.renderer, "assets/cs2d/maps", 1920, 1080);
+            engine.cs2dGame->SetMatchMode(MatchMode::BombDefusal);
+            check(engine.cs2dGame->LoadMap(MapPath(), engine.cs2dRenderer.get(), true), "immersive HUD real map loads");
+            engine.currentState = PLAYING;
+            engine.lastRenderedState_ = PLAYING;
+            engine.ResizeLogicalViewport(1280, 720);
+            engine.cs2dOverlay.InitializeCursor(0.f);
+            // Use a unique reticle color to verify the actual rendered pixels,
+            // not just the hidden HUD flag.
+            engine.cs2dOverlay.crosshair.r = 255;
+            engine.cs2dOverlay.crosshair.g = 0;
+            engine.cs2dOverlay.crosshair.b = 255;
+            engine.cs2dOverlay.crosshair.a = 255;
+            engine.cs2dOverlay.crosshair.centerDot = true;
+            engine.cs2dOverlay.crosshair.thickness = 3.f;
+            engine.cs2dOverlay.crosshair.aimLine = true;
+            engine.cs2dOverlay.aimLineStyle.solid = {0,255,0,255};
+            engine.cs2dOverlay.aimLineStyle.hidden = {0,255,0,255};
+            engine.cs2dOverlay.aimLineStyle.solidThickness = 3.f;
+            engine.cs2dOverlay.aimLineStyle.hiddenThickness = 3.f;
+            const auto& keys = engine.saveManager->GetSettings().bindings;
+            check(keys[GameAction::ToggleHud] == InputBinding(SDL_SCANCODE_F2) &&
+                  keys.Conflict(keys[GameAction::ToggleHud], static_cast<int>(GameAction::ToggleHud)) < 0,
+                  "immersive HUD F2 is bound and conflict-free by default");
+            auto input = [&](SDL_Scancode code, bool down, bool repeat = false) {
+                SDL_Event focus{};
+                focus.type = SDL_WINDOWEVENT;
+                focus.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+                SDL_PushEvent(&focus);
+                SDL_Event key{};
+                key.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+                key.key.repeat = repeat;
+                key.key.keysym.scancode = code;
+                SDL_PushEvent(&key);
+                engine.HandleInput();
+            };
+            auto frame = [&] {
+                engine.cs2dRenderer->SetFrameDelta(1.f / 60.f);
+                engine.cs2dGame->PrepareCamera(engine.logicalW_, engine.logicalH_, 1.f);
+                engine.Render();
+            };
+            auto active = [](const char* name) {
+                auto* win = ImGui::FindWindowByName(name);
+                return win && win->Active;
+            };
+            auto capture = [&](const char* name) {
+                SDL_Texture* previousTarget = SDL_GetRenderTarget(engine.renderer);
+                SDL_Texture* scene = engine.sceneTex_[1 - engine.sceneWrite_];
+                int width = 0, height = 0;
+                if (scene) SDL_QueryTexture(scene, nullptr, nullptr, &width, &height);
+                std::vector<Uint8> pixels(static_cast<size_t>(width) * height * 4);
+                if (scene && width > 0 && height > 0) {
+                    SDL_SetRenderTarget(engine.renderer, scene);
+                    check(SDL_RenderReadPixels(engine.renderer, nullptr, SDL_PIXELFORMAT_RGBA32, pixels.data(), width * 4) == 0,
+                          "immersive HUD actual rendered scene captured");
+                    SDL_Surface* image = SDL_CreateRGBSurfaceWithFormatFrom(pixels.data(), width, height, 32, width * 4, SDL_PIXELFORMAT_RGBA32);
+                    check(image && IMG_SavePNG(image, (directory / name).string().c_str()) == 0, "immersive HUD screenshot saved");
+                    if (image) SDL_FreeSurface(image);
+                    SDL_SetRenderTarget(engine.renderer, previousTarget);
+                }
+                return pixels;
+            };
+            for (int i=0; i<12; ++i) frame();
+            check(!engine.hudHidden_ && active("##gameHUD"), "game starts with HUD displayed");
+            const auto shown = capture("shown.png");
+            input(SDL_SCANCODE_F2, true);
+            check(engine.hudHidden_, "F2 key press hides HUD");
+            input(SDL_SCANCODE_F2, true, true);
+            check(engine.hudHidden_, "F2 held key does not repeatedly toggle HUD");
+            input(SDL_SCANCODE_F2, false);
+            input(SDL_SCANCODE_TAB, true);
+            frame();
+            check(!active("##gameHUD") && !active("##combatHints"), "immersive mode hides HUD and combat hints even with scoreboard held");
+            const auto hidden = capture("hidden.png");
+            check(!hidden.empty() && shown.size() == hidden.size() && shown != hidden, "immersive mode changes actual drawn gameplay scene");
+            // Render texture dimensions may differ from the logical viewport
+            // (DPI and render scale). Detect the unique configured color
+            // directly in the RGBA capture instead of assuming a pixel stride.
+            auto reticlePixels = [](const std::vector<Uint8>& framePixels) {
+                size_t count = 0;
+                for (size_t i=0; i+3<framePixels.size(); i+=4)
+                    if (framePixels[i] > 180 && framePixels[i+1] < 100 && framePixels[i+2] > 180) ++count;
+                return count;
+            };
+            check(reticlePixels(shown)>6 && reticlePixels(hidden)>6,
+                  "immersive mode keeps the configured virtual aiming cursor visible");
+            auto aimLinePixels = [](const std::vector<Uint8>& framePixels) {
+                size_t count = 0;
+                for (size_t i=0; i+3<framePixels.size(); i+=4)
+                    if (framePixels[i]<100 && framePixels[i+1]>180 && framePixels[i+2]<100) ++count;
+                return count;
+            };
+            engine.cs2dOverlay.crosshair.aimLine = false;
+            frame();
+            const auto lineOff = capture("hidden-no-aimline.png");
+            check(aimLinePixels(hidden)>aimLinePixels(lineOff)+50 && reticlePixels(lineOff)>6,
+                  "immersive mode retains the aim line and respects its independent option");
+            engine.cs2dOverlay.crosshair.aimLine = true;
+            input(SDL_SCANCODE_TAB, false);
+            input(SDL_SCANCODE_ESCAPE, true);
+            check(engine.currentState == PAUSED, "pause remains accessible with HUD hidden");
+            input(SDL_SCANCODE_ESCAPE, false);
+            // Exercise the actual pause-menu rendering branch before returning.
+            engine.transitionKind_ = Engine::TransitionKind::None;
+            engine.lastRenderedState_ = PAUSED;
+            frame();
+            capture("paused.png");
+            input(SDL_SCANCODE_ESCAPE, true);
+            input(SDL_SCANCODE_ESCAPE, false);
+            check(engine.currentState == PLAYING && engine.hudHidden_, "resume preserves immersive mode");
+            engine.transitionKind_ = Engine::TransitionKind::None;
+            engine.lastRenderedState_ = PLAYING;
+            input(SDL_SCANCODE_F2, true);
+            input(SDL_SCANCODE_F2, false);
+            frame();
+            check(!engine.hudHidden_ && active("##gameHUD"), "second F2 press restores all gameplay HUD");
+            capture("restored.png");
+            engine.Clean();
+        }
+        PathUtils::SetBaseDir(previousBase);
+    }
     // PIX-37 第 7 项：暂停 → 继续 必须恢复黑场过渡（不是瞬间切换）。
     static void TestPix37ResumeTransition() {
         std::printf("\n===== PIX-37 暂停继续的过渡 =====\n");
@@ -7010,6 +7189,67 @@ struct EngineTestAccess {
         PathUtils::SetBaseDir(previousBase);
     }
 
+    static void TestLoadingPolish() {
+        using MatchLoading::Step;
+        check(MatchLoading::Total == 6 && MatchLoading::Completed(Step::Prepare) == 0 &&
+              MatchLoading::Completed(Step::Complete) == 6, "loading counts six genuine work milestones");
+        check(MatchLoading::ZoomBackdropDarkness(0.f) == 0.f &&
+              MatchLoading::ZoomPreviewDarkness(.5f) == 0.f &&
+              MatchLoading::ZoomPreviewDarkness(1.f) == 1.f &&
+              MatchLoading::RevealDarkness(0.f) == 1.f &&
+              MatchLoading::RevealDarkness(1.f) == 0.f,
+              "loading card stays visible in the first half of zoom and reveals continuously");
+        const auto directory = std::filesystem::absolute("build-evidence/loading-polish");
+        std::filesystem::create_directories(directory);
+        const auto oldBase = PathUtils::BaseDir();
+        PathUtils::SetBaseDir(directory.string());
+        SDL_setenv("SDL_AUDIODRIVER","dummy",1);
+        {
+            Engine engine;
+            const bool ready = engine.Initialize("map loading acceptance",1280,720,false,false,1,false);
+            check(ready, "loading production engine initializes");
+            if (ready) {
+                ImGui::GetIO().IniFilename = nullptr;
+                engine.coachOverride_ = 0;
+                engine.Render();
+                const int cachedWrite = engine.sceneWrite_;
+                engine.BeginMatchLoad(MatchMode::BombDefusal, kMapCatalog[0].tmj, Team::CT);
+                engine.Render();
+                check(engine.sceneWrite_ == cachedWrite &&
+                      engine.matchLoadPhase_ == Engine::MatchLoadPhase::Zoom,
+                      "loading zoom uses immutable last scene without rerendering 3D menu");
+                engine.matchLoadElapsed_ = engine.matchLoadZoomDuration_;
+                engine.Render();
+                check(engine.matchLoadPhase_ == Engine::MatchLoadPhase::FadeIn &&
+                      engine.matchLoadElapsed_ == 0.f && engine.matchLoadMapStarted_ &&
+                      engine.matchLoadStep_ == Step::Complete && engine.currentState == PLAYING,
+                      "real map loading completes and starts fade at zero without idle hold");
+                check(engine.sideChoicePending_ && !engine.sidePopupOpen_ && engine.IsTransitionActive(),
+                      "loading protects gameplay until side picker is visible");
+                SDL_Texture* captured = engine.sceneTex_[1-engine.sceneWrite_];
+                int w=0, h=0;
+                bool ok = captured && SDL_QueryTexture(captured, nullptr, nullptr, &w, &h)==0;
+                SDL_Surface* pixels = ok ? SDL_CreateRGBSurfaceWithFormat(0,w,h,32,SDL_PIXELFORMAT_RGBA32) : nullptr;
+                ok = pixels && SDL_SetRenderTarget(engine.renderer,captured)==0 &&
+                     SDL_RenderReadPixels(engine.renderer,nullptr,SDL_PIXELFORMAT_RGBA32,pixels->pixels,pixels->pitch)==0 &&
+                     IMG_SavePNG(pixels,(directory/"complete.png").string().c_str())==0;
+                check(ok, "loading completion card rendered to a real scene texture");
+                if (pixels) SDL_FreeSurface(pixels);
+                SDL_SetRenderTarget(engine.renderer,nullptr);
+                engine.Render();
+                check(engine.sceneTex_[1-engine.sceneWrite_] == captured &&
+                      engine.matchLoadPhase_ == Engine::MatchLoadPhase::FadeIn,
+                      "loading snapshot survives fade for a continuous crossfade");
+                engine.matchLoadElapsed_ = engine.matchLoadFadeDuration_;
+                engine.Render();
+                check(engine.matchLoadPhase_ == Engine::MatchLoadPhase::None && engine.sidePopupOpen_,
+                      "loading opens the existing side picker only after fade");
+                engine.Clean();
+            }
+        }
+        PathUtils::SetBaseDir(oldBase);
+    }
+
     static void CaptureSceneryMenu(int scene, const std::filesystem::path& output, int height = 720, bool exerciseMenu = false) {
         const auto directory = std::filesystem::absolute(output);
         std::filesystem::create_directories(directory);
@@ -7055,9 +7295,11 @@ struct EngineTestAccess {
                     engine.Render();
                     engine.mapOverlayStartMs_ = SDL_GetTicks64()-400;
                     capture("map-cards.png");
-                    check(engine.mapOverlayOpen_ && engine.mapOverlayCount_ > 1,"Map picker opened through main menu");
-                    actions.selectMapChoice(1);
-                    check(engine.mapOverlaySelected_ == 1,"Map card updates selection");
+                    check(engine.mapOverlayOpen_ && engine.mapOverlayCount_ == kMapCatalogCount,"Map picker opened through main menu");
+                    const int last = kMapCatalogCount - 1;
+                    actions.selectMapChoice(last);
+                    check(engine.mapOverlayPreviews_[last] != nullptr, "Last catalog preview loaded");
+                    check(engine.mapOverlaySelected_ == last,"Map card updates selection");
                     actions.closeMapOverlay();
                     engine.mapOverlayCloseStartMs_ = SDL_GetTicks64()-950;
                     capture("return.png");
@@ -7065,18 +7307,95 @@ struct EngineTestAccess {
                     actions.goState(MAP_SELECT);
                     engine.menuCameraStartMs_ = SDL_GetTicks64()-950;
                     engine.Render();
-                    actions.startMatchOnChoice(1);
+                    actions.selectMapChoice(last);
+                    actions.startMatchOnChoice(last);
                     engine.mapOverlayLaunchStartMs_ = SDL_GetTicks64()-400;
+                    const auto sceneWriteBeforeZoom = engine.sceneWrite_;
+                    engine.Render();
+                    check(engine.matchLoadPhase_ == Engine::MatchLoadPhase::Zoom &&
+                          engine.matchLoadElapsed_ == 0.0f && !engine.matchLoadMapStarted_,
+                          "Map launch begins at the first visible zoom frame before loading");
+                    check(engine.sceneWrite_ == sceneWriteBeforeZoom,
+                          "Opaque map zoom skips hidden menu scene rendering");
                     const auto deadline = SDL_GetTicks64()+5000;
                     while (engine.currentState == MAIN_MENU && SDL_GetTicks64()<deadline) {
                         SDL_Delay(16);
                         engine.Render();
                     }
                     check(engine.currentState == PLAYING,"Selected map entered gameplay");
+                    check(engine.currentMapId_ == kMapCatalog[last].id, "Last catalog entry entered the selected map");
                 }
             }
         }
         PathUtils::SetBaseDir(oldBase);
+    }
+
+    static void TestTrainingTownMenu(int height) {
+        const auto previousBase = PathUtils::BaseDir();
+        const auto directory = std::filesystem::absolute(
+            std::filesystem::path("build-evidence/training-town-menu") / std::to_string(height));
+        std::filesystem::create_directories(directory);
+        PathUtils::SetBaseDir(directory.string());
+        SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
+        {
+            Engine engine;
+            const bool ready = engine.Initialize("Training town menu acceptance",1280,height,false,false,1,false);
+            check(ready && engine.menu3D && engine.menu3D->IsReady(),
+                  "Training town production menu initializes");
+            if (ready && engine.menu3D) {
+                ImGui::GetIO().IniFilename = nullptr;
+                SDL_SetWindowSize(engine.window,1280,height);
+                engine.ResizeLogicalViewport(1280,height);
+                check(kMenuSceneCount==4 && kMapCatalogCount==9,
+                      "Four menu scenes remain independent of the nine gameplay maps");
+                bool previews=true;
+                for (int i=0;i<kMenuSceneCount;++i) previews &= engine.menu3D->ScenePreview(i)!=nullptr;
+                check(previews && engine.menu3D->ScenePreview(kTrainingMenuScene)!=engine.menu3D->ScenePreview(1),
+                      "Training card has its own loaded 3D environment preview");
+                const auto actions = engine.BuildActions();
+                const int originalCount=engine.saveManager->GetSettings().menuChickenCounts[1];
+                actions.selectMenuScene(kTrainingMenuScene);
+                actions.setMenuChickenCount(4);
+                engine.saveManager->Save();
+                SaveManager settings;
+                settings.Load();
+                check(engine.menu3D->SceneIndex()==kTrainingMenuScene &&
+                      settings.GetSettings().menuScene==kTrainingMenuScene &&
+                      settings.GetSettings().menuChickenCounts[kTrainingMenuScene]==4 &&
+                      settings.GetSettings().menuChickenCounts[1]==originalCount,
+                      "Fourth menu scene is selectable and persists its own settings");
+                engine.menu3D->SetScene(kTrainingMenuScene,true);
+                auto capture=[&](const char* file) {
+                    SDL_Delay(40);
+                    engine.Render();
+                    SDL_Delay(40);
+                    engine.Render();
+                    SDL_Texture* frame=engine.sceneTex_[1-engine.sceneWrite_];
+                    int w=0,h=0; bool ok=frame && SDL_QueryTexture(frame,nullptr,nullptr,&w,&h)==0;
+                    SDL_Texture* previous=SDL_GetRenderTarget(engine.renderer);
+                    SDL_Surface* pixels=ok?SDL_CreateRGBSurfaceWithFormat(0,w,h,32,SDL_PIXELFORMAT_RGBA32):nullptr;
+                    ok=pixels && SDL_SetRenderTarget(engine.renderer,frame)==0 &&
+                       SDL_RenderReadPixels(engine.renderer,nullptr,SDL_PIXELFORMAT_RGBA32,pixels->pixels,pixels->pitch)==0 &&
+                       IMG_SavePNG(pixels,(directory/file).string().c_str())==0;
+                    check(ok,file);
+                    SDL_SetRenderTarget(engine.renderer,previous);
+                    if (pixels) SDL_FreeSurface(pixels);
+                };
+                capture("training-town-main.png");
+                actions.goState(OFFLINE_HUB);
+                // Capture the final offline card page, rather than the
+                // outgoing scene texture held during the page fade.
+                engine.lastRenderedState_=OFFLINE_HUB;
+                engine.transitionKind_=Engine::TransitionKind::None;
+                capture("offline-mode-cards.png");
+                check(engine.currentState==OFFLINE_HUB, "Offline mode cards render with separate training preview");
+                actions.goState(MAIN_MENU);
+                actions.selectMenuScene(1);
+                check(engine.menu3D->SceneIndex()==1 && engine.saveManager->GetSettings().menuChickenCounts[1]==originalCount,
+                      "Original menu scene and settings remain selectable");
+            }
+        }
+        PathUtils::SetBaseDir(previousBase);
     }
 
     static void TestExperienceEntryPoints() {
@@ -7553,12 +7872,25 @@ struct EngineTestAccess {
 
                 // 4) 中场换边 4.8s 极简 CS2 转场动画（1.1s 定格 / 1.9s 交叉 / 2.55s 落锁扫光 / 4.25s 拉近退场）
                 const Team teamBefore = engine.cs2dGame->GetPlayer().team;
+                int equipProbe = engine.audioManager->PlaySoundTracked(SoundEffect::EQUIP);
+                auto* equipChunk = equipProbe >= 0 ? Mix_GetChunk(equipProbe) : nullptr;
+                engine.audioManager->StopChannel(equipProbe);
+                check(equipChunk != nullptr, "Halftime equip cue available in mixer");
+                auto equipPlaying = [&] {
+                    for (int ch = 0; ch < Mix_AllocateChannels(-1); ++ch)
+                        if (Mix_Playing(ch) && Mix_GetChunk(ch) == equipChunk) return true;
+                    return false;
+                };
+                Mix_HaltChannel(-1);
                 engine.cs2dGame->TriggerHalftimePreview(7, 5);
                 check(engine.cs2dGame->IsHalftime() &&
                       engine.cs2dGame->GetPlayer().team == TeamManager::Opponent(teamBefore) &&
                       engine.cs2dGame->GetScoreT() == 5 && engine.cs2dGame->GetScoreCT() == 7,
                       "中场换边进入 Halftime 阶段并完成阵营与比分互换");
                 check(!engine.cs2dGame->IsBuyPhase(), "中场换边期间禁用购买窗口");
+                engine.Update(1.f / 60.f);
+                check(engine.cs2dGame->IsHalftime() && !equipPlaying(),
+                      "Halftime begins with animation, not equipment audio");
                 auto advanceHalftimeTo = [&](float targetSec, const char* fileName) {
                     const float step = 1.0f / 60.0f;
                     while (engine.cs2dGame->IsHalftime() &&
@@ -7584,6 +7916,7 @@ struct EngineTestAccess {
                 advanceHalftimeTo(1.90f, "halftime-2-swap.png");
                 advanceHalftimeTo(2.55f, "halftime-3-locked.png");
                 advanceHalftimeTo(4.25f, "halftime-4-zoom.png");
+                check(!equipPlaying(), "Equipment cue waits throughout the animation");
                 check(!engine.imGuiUI->HalftimeBackdrop(engine.sceneW_, engine.sceneH_),
                       "The final camera move returns to live rendering");
                 for (int i = 0; i < 60 && engine.cs2dGame->IsHalftime(); ++i) {
@@ -7593,6 +7926,11 @@ struct EngineTestAccess {
                       engine.cs2dGame->GetRoundPhase() == RoundPhase::Freeze &&
                       engine.cs2dGame->GetRoundNumber() == 13,
                       "4.8 秒中场换边结束后无缝切入第 13 回合冻结期");
+                engine.Update(1.f / 60.f);
+                check(equipPlaying(), "Equipment cue plays when the halftime animation has completed");
+                Mix_HaltChannel(-1);
+                engine.Update(1.f / 60.f);
+                check(!equipPlaying(), "Second-half equipment cue is emitted only once");
                 engine.Render();
                 saveScene("halftime-5-round13.png");
                 auto& moneyReport=engine.cs2dGame->GetPlayer().report;
@@ -7904,21 +8242,70 @@ static void TestExperienceRendering(bool gpu) {
     SDL_DestroyRenderer(output);SDL_FreeSurface(surface);SDL_DestroyWindow(window);
 }
 
+#include "scoreboard_redesign_test.inc"
+#include "battlefield_vfx_test.inc"
+#include "kinetic_typography_test.inc"
 int main(int argc,char** argv) {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
 #endif
+    if (argc > 1 && std::string(argv[1]) == "--immersive-hud") {
+        EngineTestAccess::TestImmersiveHud();
+        std::printf("Immersive HUD: %d passed, %d failed\n", g_pass, g_fail);
+        return g_fail ? 1 : 0;
+    }
     if (argc>1 && std::string(argv[1])=="--training") {
         TestExperienceDisplaySettings();
         CS2DGameTestAccess::TestPracticeAndReports();
         CS2DGameTestAccess::TestOfflineCombatChanges();
+        CS2DGameTestAccess::TestPracticeBotTargets();
+        EngineTestAccess::TestPracticeControlsPanel();
         std::printf("Training: %d passed, %d failed\n", g_pass,g_fail);
+        return g_fail ? 1 : 0;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--deathmatch-feedback") {
+        CS2DGameTestAccess::TestDeathmatchFeedback();
+        std::printf("Deathmatch feedback: %d passed, %d failed\n",g_pass,g_fail);
+        return g_fail ? 1 : 0;
+    }
+    if (argc>1 && std::string(argv[1])=="--scoreboard-redesign") {
+        TestScoreboardRedesign();
+        std::printf("Scoreboard redesign: %d passed, %d failed\n",g_pass,g_fail);
+        return g_fail ? 1 : 0;
+    }
+    if (argc>1 && std::string(argv[1])=="--battlefield-vfx") {
+        TestBattlefieldVfx();
+        std::printf("Battlefield VFX: %d passed, %d failed\n",g_pass,g_fail);
+        return g_fail ? 1 : 0;
+    }
+    if (argc>1 && std::string(argv[1])=="--weapon-damage-audit") {
+        CS2DGameTestAccess::TestWeaponDamageAudit();
+        std::printf("Weapon damage audit: %d passed, %d failed\n",g_pass,g_fail);
+        return g_fail ? 1 : 0;
+    }
+    if (argc>1 && std::string(argv[1])=="--sprite-hitbox") {
+        CS2DGameTestAccess::TestNativeSpriteHitboxes();
+        std::printf("Native sprite hitboxes: %d passed, %d failed\n",g_pass,g_fail);
+        return g_fail ? 1 : 0;
+    }
+    if (argc>1 && std::string(argv[1])=="--kinetic-typography") {
+        TestKineticTypography();
+        std::printf("Kinetic typography: %d passed, %d failed\n",g_pass,g_fail);
         return g_fail ? 1 : 0;
     }
     if (argc>1 && std::string(argv[1])=="--halftime-acceptance") {
         EngineTestAccess::TestWheelAndLoadoutAcceptance();
         std::printf("\n===== 结果: %d 通过, %d 失败 =====\n", g_pass, g_fail);
+        return g_fail ? 1 : 0;
+    }
+    if (argc>1 && std::string(argv[1])=="--training-town-menu") {
+        for (int height : {720,800}) EngineTestAccess::TestTrainingTownMenu(height);
+        std::printf("Training town: %d passed, %d failed\n",g_pass,g_fail);
+        return g_fail ? 1 : 0;
+    }
+    if (argc>1 && std::string(argv[1])=="--loading-polish") {
+        EngineTestAccess::TestLoadingPolish();
         return g_fail ? 1 : 0;
     }
     if (argc>1 && std::string(argv[1])=="--spotlight-menu") {
@@ -7976,8 +8363,16 @@ int main(int argc,char** argv) {
         std::printf("PIX-37 coach: %d passed, %d failed\n", g_pass, g_fail);
         return g_fail ? 1 : 0;
     }
+    if (argc>1 && std::string(argv[1])=="--spectator-camera") {
+        CS2DGameTestAccess::TestSpectatorCamera();
+        EngineTestAccess::TestTeamOnlySpectatorInput();
+        CS2DGameTestAccess::TestPix36SpectateUnion();
+        std::printf("Spectator camera: %d passed, %d failed\n", g_pass, g_fail);
+        return g_fail ? 1 : 0;
+    }
     if (argc>1 && std::string(argv[1])=="--experience") {
         CS2DGameTestAccess::TestExperienceStates();
+        CS2DGameTestAccess::TestSpectatorCamera();
         EngineTestAccess::TestExperienceEntryPoints();
         TestExperienceDisplaySettings();
         TestExperienceCameraMotion();
@@ -8034,14 +8429,348 @@ int main(int argc,char** argv) {
         std::printf("Buy window: %d passed, %d failed\n", g_pass, g_fail);
         return g_fail ? 1 : 0;
     }
+    if (argc > 1 && std::string(argv[1]) == "--switch-audio") {
+        SDL_setenv("SDL_AUDIODRIVER","dummy",1);
+        AudioManager audio;
+        check(audio.Initialize(), "Switch audio mixer initializes");
+        std::vector<Mix_Chunk*> clips;
+        for (int i=1; i<static_cast<int>(WeaponId::Count); ++i) {
+            const auto id=static_cast<WeaponId>(i);
+            Mix_HaltChannel(-1);
+            audio.PlayWeaponSwitch(id);
+            Mix_Chunk* chunk=nullptr;
+            for (int ch=0; ch<kReservedChannels+48; ++ch)
+                if (Mix_Playing(ch)) { chunk=Mix_GetChunk(ch); break; }
+            check(chunk && chunk->alen>0, "Equip clip decodes and plays for every weapon");
+            if (!chunk) continue;
+            bool unique = true;
+            for (auto* prior : clips) {
+                if (prior == chunk || (prior->alen == chunk->alen &&
+                    std::memcmp(prior->abuf,chunk->abuf,chunk->alen)==0)) unique=false;
+            }
+            check(unique,"Equip cue has distinct decoded PCM");
+            clips.push_back(chunk);
+            double peak=0.0;
+            for (size_t j=0;j<chunk->alen/sizeof(Sint16);++j) {
+                Sint16 s; std::memcpy(&s,chunk->abuf+j*sizeof(Sint16),sizeof(Sint16));
+                peak=std::max(peak,std::abs(s/32768.0));
+            }
+            check(peak<=.95 && peak>.01,"Equip cue is audible without clipping");
+            Mix_HaltChannel(-1);
+            audio.PlaySwitchOnChannel(id,0,0,0,0,true,kActionChannelBase);
+            check(Mix_Playing(kActionChannelBase) && Mix_GetChunk(kActionChannelBase)==chunk,
+                  "Local and network equip routes use the same unique clip");
+        }
+        Mix_HaltChannel(-1);
+        audio.PlayWeaponSwitch(WeaponId::None);
+        check(Mix_Playing(-1)==0, "Invalid empty slot is silent");
+        audio.Clean();
+        std::printf("Switch audio: %d passed, %d failed\n",g_pass,g_fail);
+        return g_fail ? 1 : 0;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--dagger-audio") {
+        SDL_setenv("SDL_AUDIODRIVER","dummy",1);
+        AudioManager audio;
+        const bool initialized=audio.Initialize();
+        check(initialized,"Knife mixer initializes");
+        if(!initialized) return 1;
+        audio.SetMasterVolume(100);
+        audio.SetEffectsVolume(100);
+        std::vector<Mix_Chunk*> swings;
+        for(int i=0;i<3;++i) {
+            Mix_HaltChannel(-1);
+            const int ch=i%2==0? audio.PlaySoundTracked(SoundEffect::KATANA_SWING):
+                audio.PlaySoundTrackedAt(SoundEffect::DAGGER_FIRE,48,0,0,0);
+            auto* clip=ch>=0?Mix_GetChunk(ch):nullptr;
+            check(clip && Mix_Playing(ch),"Knife attack plays on local and spatial routes");
+            if(!clip) continue;
+            const double sec=clip->alen/(44100.0*2*2);
+            check(sec>=.20 && sec<=.32,"Knife attack is brief and has a complete tail");
+            bool distinct=true;
+            for(const auto* prev:swings) if(prev==clip ||
+                (prev->alen==clip->alen && std::memcmp(prev->abuf,clip->abuf,clip->alen)==0)) distinct=false;
+            check(distinct,"Knife attacks rotate distinct decoded PCM");
+            double peak=0.;
+            for(size_t j=0;j<clip->alen/2;++j) {
+                Sint16 sample;std::memcpy(&sample,clip->abuf+j*2,2);
+                peak=std::max(peak,std::abs(sample/32768.0));
+            }
+            check(peak>.08 && peak<=.851,"Knife attack has audible, unclipped signal");
+            swings.push_back(clip);
+        }
+        Mix_HaltChannel(-1);
+        check(audio.PlaySoundTrackedAt(SoundEffect::KATANA_SWING,
+              Tuning::HearKnifeRadius*.90f,0,0,0)<0 && Mix_Playing(-1)==0,
+              "Knife attack respects the reduced spatial range");
+        int next=audio.PlaySoundTracked(SoundEffect::DAGGER_FIRE);
+        check(swings.size()==3 && next>=0 && Mix_GetChunk(next)==swings.front(),
+              "Knife attack rotation wraps and doesn't advance on inaudible events");
+        Mix_HaltChannel(-1);
+        audio.PlayWeaponSwitch(WeaponId::Knife);
+        const auto* draw=Mix_Playing(kReservedChannels)?Mix_GetChunk(kReservedChannels):nullptr;
+        check(draw && draw->alen/(44100.0*2*2)>=.26 && draw->alen/(44100.0*2*2)<=.34,
+              "Knife drawing uses the new short switch cue");
+        audio.Clean();
+        std::printf("Knife audio: %d passed, %d failed\n",g_pass,g_fail);
+        return g_fail?1:0;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--spatial-range") {
+        SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
+        AudioManager audio;
+        const bool initialized = audio.Initialize();
+        check(initialized, "Spatial range mixer initializes");
+        if (!initialized) return 1;
+        audio.SetMasterVolume(100);
+        audio.SetEffectsVolume(100);
+        const std::pair<SoundEffect,float> cues[] = {
+            {SoundEffect::FOOTSTEP,Tuning::FootstepHearRadius},
+            {SoundEffect::RELOAD_AK47,Tuning::HearReloadRadius},
+            {SoundEffect::DEATH,Tuning::HearDeathRadius},
+            {SoundEffect::PULL_PIN,Tuning::HearThrowRadius},
+            {SoundEffect::DAGGER_FIRE,Tuning::HearKnifeRadius},
+            {SoundEffect::GRENADE_EXPLODE,Tuning::HearExplosionRadius},
+            {SoundEffect::FLASH,Tuning::HearFlashRadius},
+            {SoundEffect::SMOKE,Tuning::HearSmokeRadius},
+            {SoundEffect::BOMB_BEEP,Tuning::HearBombBeepRadius},
+            {SoundEffect::BOMB_EXPLODE,Tuning::HearExplosionRadius},
+            {SoundEffect::BOMB_PLANTING,Tuning::PlantHearRadius},
+            {SoundEffect::BOMB_DEFUSING,Tuning::DefuseHearRadius},
+        };
+        for (auto [effect,range] : cues) {
+            Mix_HaltChannel(-1);
+            check(audio.PlaySoundTrackedAt(effect,range*.90f,0,0,0)<0 &&
+                  Mix_Playing(-1)==0, "Distant spatial cue cuts off within its previous range");
+            int ch=audio.PlaySoundTrackedAt(effect,range*.40f,0,0,0);
+            check(ch >= 0 && Mix_Volume(ch,-1)>0 && Mix_Volume(ch,-1)<MIX_MAX_VOLUME,
+                  "Nearby spatial cue still plays with attenuation");
+            if (ch >= 0) {
+                audio.UpdateTrackedSoundAt(ch,effect,range*.90f,0,0,0);
+                check(Mix_Volume(ch,-1)==0, "Existing tracked positional cue uses the reduced range");
+                audio.StopChannel(ch);
+            }
+        }
+        for (auto id : {WeaponId::Glock18,WeaponId::AK47,WeaponId::AWP,WeaponId::MP5SD,WeaponId::Negev}) {
+            Mix_HaltChannel(-1);
+            const float range = GunshotRadius(WeaponDB::Get(id));
+            audio.PlayWeaponFireAt(id,range*.90f,0,0,0);
+            audio.PlayTeammateShotAt(id,range*.90f,0,0,0);
+            check(Mix_Playing(-1)==0,"Spatial shot routes share the reduced cutoff");
+            audio.PlayWeaponFireAt(id,range*.40f,0,0,0);
+            check(Mix_Playing(-1)>0,"Close spatial shot remains audible");
+        }
+        Mix_HaltChannel(-1);
+        audio.PlayWeaponSwitchAt(WeaponId::AK47,Tuning::HearSwitchRadius*.90f,0,0,0);
+        check(Mix_Playing(-1)==0,"Distant weapon switching uses reduced cutoff");
+        audio.PlayWeaponSwitchAt(WeaponId::AK47,Tuning::HearSwitchRadius*.40f,0,0,0);
+        check(Mix_Playing(-1)>0,"Nearby weapon switching is audible");
+        Mix_HaltChannel(-1);
+        const int local=audio.PlaySoundTracked(SoundEffect::FOOTSTEP);
+        check(local>=0 && Mix_Volume(local,-1)==MIX_MAX_VOLUME,"Local sound stays at configured volume");
+        audio.Clean();
+        std::printf("Spatial range: %d passed, %d failed\n",g_pass,g_fail);
+        return g_fail?1:0;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--reload-audio") {
+        SDL_setenv("SDL_AUDIODRIVER","dummy",1);
+        AudioManager audio;
+        const bool initialized=audio.Initialize();
+        check(initialized,"Reload mixer initializes");
+        if(!initialized) return 1;
+        audio.SetMasterVolume(100);
+        audio.SetEffectsVolume(100);
+        int rate=0,channels=0;
+        Uint16 format=0;
+        const bool pcm=Mix_QuerySpec(&rate,&format,&channels)!=0 && rate==44100 &&
+            channels==2 && SDL_AUDIO_BITSIZE(format)==16;
+        check(pcm,"Reload mixer is 44.1 kHz stereo PCM");
+        if(!pcm) { audio.Clean(); return 1; }
+        int count=0;
+        for(int i=1;i<WeaponDB::kWeaponCount;++i) {
+            const auto id=static_cast<WeaponId>(i);
+            const auto& def=WeaponDB::Get(id);
+            if(def.reloadTime<=0 || def.magazine<=1) continue;
+            ++count;
+            Mix_HaltChannel(-1);
+            const auto cue=CS2DClientView::ReloadSoundFor(id);
+            const int local=audio.PlaySoundTracked(cue);
+            auto* chunk=local>=0?Mix_GetChunk(local):nullptr;
+            check(chunk!=nullptr,"Reload route has a decoded clip");
+            if(!chunk) continue;
+            const double seconds=chunk->alen/(44100.0*2*2);
+            std::printf("Reload ID=%d %.4fs, timer=%.4fs\n",i,seconds,def.reloadTime);
+            check(std::abs(seconds-def.reloadTime)<.05,"Decoded reload clip fits game timer within 50ms");
+            Mix_HaltChannel(-1);
+            const int spatial=audio.PlaySoundTrackedAt(cue,48,0,0,0);
+            check(spatial>=0 && Mix_GetChunk(spatial)==chunk,"Local and spatial reload use same timed clip");
+        }
+        check(count==33,"All 33 reloadable firearms checked");
+        audio.Clean();
+        std::printf("Reload audio: %d passed, %d failed\n",g_pass,g_fail);
+        return g_fail?1:0;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--environment-audio") {
+        using E = AmbientProfile;
+        using S = FootstepSurface;
+        // Validate actual Tiled map data; each named indoor/outdoor region
+        // changes a classified material/room from the real map's image ID.
+        struct MapProbe { const char* id; const char* inside; const char* outside; E profile; };
+        const MapProbe probes[] = {
+            {"ancient_ruins","Cave","Outside_B",E::Green},
+            {"dust_2","Tunnel","Outside_Long",E::Dry},
+            {"mirage","B_Apts","Top_Mid",E::Dry},
+            {"inferno","Apartments","Garden",E::StoneTown},
+            {"cache","Warehouse","Outside_B",E::Industrial},
+            {"cobblestone","Tower","Tree",E::StoneTown},
+            {"reactor","Cooling","Yard",E::Industrial},
+            {"riverside","Canal_Tunnel","Park",E::Green},
+            {"freight","Workshop","Outer_Track",E::Industrial},
+        };
+        for (auto probe : probes) {
+            std::string path = std::string("assets/cs2d/maps/")+probe.id+".tmj";
+            CS2DMapData data;
+            CS2DWorld world;
+            const bool loaded = TMJParser::Parse(PathUtils::ResolveProjectFile(path), data) && world.Build(data);
+            check(loaded,"Environment audio map parses");
+            if (!loaded) continue;
+            for (auto desired : {probe.inside,probe.outside}) {
+                const bool expectedInside = desired == probe.inside;
+                bool located = false;
+                for (const auto& area : world.GetAreas()) {
+                    if (area.name != desired) continue;
+                    for (const auto& r : area.rects) {
+                        for (float u : {.25f,.5f,.75f}) for (float v : {.25f,.5f,.75f}) {
+                            const float x = r.x+r.width*u, y=r.y+r.height*v;
+                            if (world.FindAreaAt(x,y) != area.name) continue;
+                            const auto sample = EnvironmentAudio::At(world,x,y);
+                            if (sample.enclosed==expectedInside && sample.profile==probe.profile) located=true;
+                        }
+                    }
+                }
+                std::printf("Acoustic map %s, region %s: %s\n",probe.id,desired, located?"found":"not found");
+                check(located,"Real named Tiled region selects expected acoustic space and profile");
+            }
+        }
+        check(EnvironmentAudio::Describe("riverside.png","Garden").surface==S::Grass &&
+              EnvironmentAudio::Describe("freight.png","Boxcar").surface==S::Metal &&
+              EnvironmentAudio::Describe("inferno.png","Apartments").surface==S::Wood &&
+              EnvironmentAudio::Describe("dust_2.png","Outside_Long").surface==S::Dirt &&
+              EnvironmentAudio::Describe("unknown.png","").surface==S::Stone,
+              "Five distinct material classifications and safe custom-map fallback");
+        SDL_setenv("SDL_AUDIODRIVER","dummy",1);
+        AudioManager audio;
+        check(audio.Initialize(),"Environment mixer initializes");
+        if (!audio.IsInitialized()) return 1;
+        std::vector<Mix_Chunk*> clips;
+        audio.SetMasterVolume(100);
+        audio.SetEffectsVolume(100);
+        auto playingEffectChannel = []() {
+            for(int ch=kReservedChannels+2; ch<Mix_AllocateChannels(-1); ++ch)
+                if(Mix_Playing(ch)) return ch;
+            return -1;
+        };
+        for (auto material : {S::Stone,S::Dirt,S::Grass,S::Metal,S::Wood}) {
+            for (bool inside : {false,true}) {
+                for (int i=0;i<4;++i) {
+                    Mix_HaltChannel(-1);
+                    audio.PlaySurfaceFootstep(material,inside,100,0,0,0,i%2!=0);
+                    int ch=playingEffectChannel();
+                    auto* clip=ch>=0?Mix_GetChunk(ch):nullptr;
+                    check(clip && clip->alen >= 44100*.18*4 && clip->alen<=44100*.28*4,
+                          "Surface footstep has single-impact decoded PCM");
+                    if (!clip) continue;
+                    bool unique = true;
+                    for (auto* prior : clips)
+                        if (prior==clip || (prior->alen==clip->alen &&
+                            std::memcmp(prior->abuf,clip->abuf,clip->alen)==0)) unique=false;
+                    check(unique,"Independent material/space/take PCM identity");
+                    clips.push_back(clip);
+                    check(i%2 ? Mix_Volume(ch,-1)>0 && Mix_Volume(ch,-1)<MIX_MAX_VOLUME :
+                          Mix_Volume(ch,-1)==MIX_MAX_VOLUME,"Local/spatial footstep distance gain retained");
+                }
+            }
+        }
+        Mix_HaltChannel(-1);
+        audio.PlaySurfaceFootstep(S::Metal,true,Tuning::FootstepHearRadius*.90f,0,0,0,true);
+        check(Mix_Playing(-1)==0,"Surface step outside configured scaled range stays silent");
+        constexpr int outdoor = kReservedChannels, indoor = kReservedChannels+1;
+        std::vector<Mix_Chunk*> loops;
+        for(auto profile : {E::Dry,E::StoneTown,E::Green,E::Industrial}) {
+            audio.UpdateEnvironmentAudio(profile,false,1.f);
+            auto* a = Mix_GetChunk(outdoor);
+            check(a && Mix_Playing(outdoor) && a->alen==44100*12*4 &&
+                  std::find(loops.begin(),loops.end(),a)==loops.end(),"Unique decoded map atmosphere loop");
+            loops.push_back(a);
+            check(Mix_Playing(indoor) && Mix_Volume(outdoor,-1)>Mix_Volume(indoor,-1) &&
+                  Mix_Volume(outdoor,-1)<MIX_MAX_VOLUME/2,"Outdoor space uses subtle outdoor-dominant bed");
+        }
+        audio.UpdateEnvironmentAudio(E::Industrial,true,1.f);
+        check(Mix_Volume(indoor,-1)>Mix_Volume(outdoor,-1) &&
+              Mix_Volume(indoor,-1)<MIX_MAX_VOLUME/2,"Interior crossfades to subdued room bed");
+        audio.SetMuted(true);
+        check(Mix_Volume(outdoor,-1)==0 && Mix_Volume(indoor,-1)==0,"Master mute silences both loops");
+        audio.SetMuted(false);
+        check(Mix_Volume(indoor,-1)>0 && Mix_Volume(indoor,-1)<MIX_MAX_VOLUME/2,"Unmute restores subtle gain");
+        audio.PauseEnvironmentAudio(true);
+        check(Mix_Paused(outdoor) && Mix_Paused(indoor),"Pause freezes both ambience loops");
+        audio.PauseEnvironmentAudio(false);
+        check(!Mix_Paused(outdoor) && !Mix_Paused(indoor),"Resume unpauses ambience");
+        audio.StopEffects();
+        check(Mix_Playing(outdoor)==0 && Mix_Playing(indoor)==0,"Leaving match stops both loops");
+        audio.Clean();
+        std::printf("Environment audio: %d passed, %d failed\n",g_pass,g_fail);
+        return g_fail?1:0;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--footstep-audio") {
+        SDL_setenv("SDL_AUDIODRIVER","dummy",1);
+        AudioManager audio;
+        const bool initialized = audio.Initialize();
+        check(initialized, "Footstep audio mixer initializes");
+        if (!initialized) return 1;
+        int rate=0, channels=0;
+        Uint16 format=0;
+        check(Mix_QuerySpec(&rate,&format,&channels)!=0 && rate==44100 &&
+              channels==2 && SDL_AUDIO_BITSIZE(format)==16, "Mixer is 44.1 kHz stereo PCM");
+        std::vector<Mix_Chunk*> clips;
+        audio.SetMasterVolume(100);
+        audio.SetEffectsVolume(100);
+        for (int i=0;i<4;++i) {
+            Mix_HaltChannel(-1);
+            const int ch = (i%2==0) ? audio.PlaySoundTracked(SoundEffect::FOOTSTEP) :
+                audio.PlaySoundTrackedAt(SoundEffect::FOOTSTEP, 100,0,0,0);
+            auto* chunk = ch<0 ? nullptr : Mix_GetChunk(ch);
+            check(chunk && Mix_Playing(ch), "Local and spatial footsteps both play");
+            if (!chunk) continue;
+            const float duration = chunk->alen / (44100.0f*2*2);
+            check(duration>=.18f && duration<=.28f, "Footstep has a defined single-step body and tail");
+            bool unique=true;
+            for (const auto* prior : clips)
+                if (prior==chunk || (prior->alen==chunk->alen &&
+                    std::memcmp(prior->abuf,chunk->abuf,chunk->alen)==0)) unique=false;
+            check(unique,"Four distinct decoded footstep variations");
+            clips.push_back(chunk);
+            check(i%2==0 ? Mix_Volume(ch,-1)==MIX_MAX_VOLUME :
+                  Mix_Volume(ch,-1)<MIX_MAX_VOLUME && Mix_Volume(ch,-1)>0,
+                  "Spatial footsteps retain distance attenuation");
+        }
+        Mix_HaltChannel(-1);
+        check(audio.PlaySoundTrackedAt(SoundEffect::FOOTSTEP,
+              Tuning::FootstepHearRadius*.90f,0,0,0)<0 && Mix_Playing(-1)==0,
+              "Footsteps beyond the configured hearing radius stay silent");
+        const int next=audio.PlaySoundTracked(SoundEffect::FOOTSTEP);
+        check(clips.size()==4 && next>=0 && Mix_GetChunk(next)==clips.front(),
+              "Footstep rotation wraps without advancing for inaudible distant events");
+        audio.Clean();
+        std::printf("Footstep audio: %d passed, %d failed\n",g_pass,g_fail);
+        return g_fail?1:0;
+    }
     if (argc > 1 && std::string(argv[1]) == "--audio-balance") {
         SDL_setenv("SDL_AUDIODRIVER","dummy",1);
         AudioManager audio;
         check(audio.Initialize(),"balanced audio mixer initializes");
-        check(audio.HasRoundVoice(true) && audio.HasRoundVoice(false),"Both result voice files loaded");
+        check(audio.HasRoundVoice(Team::T) && audio.HasRoundVoice(Team::CT),"Both result voice files loaded");
         for (const auto cue : {SoundEffect::RADIO_HE, SoundEffect::RADIO_FLASH, SoundEffect::RADIO_SMOKE,
                                SoundEffect::RADIO_FIRE, SoundEffect::RADIO_DECOY,
-                               SoundEffect::ROUND_WIN, SoundEffect::ROUND_LOSS}) {
+                               SoundEffect::ROUND_T_WIN, SoundEffect::ROUND_CT_WIN}) {
             Mix_HaltChannel(-1);
             const int channel = audio.PlaySoundTracked(cue);
             check(channel == kObjectiveVoiceChannel && Mix_Playing(channel) && Mix_GetChunk(channel),

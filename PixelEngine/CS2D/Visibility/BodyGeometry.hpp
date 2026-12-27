@@ -8,24 +8,36 @@
 #include <vector>
 
 namespace BodyGeometry {
+// Coarse samples are only for visibility fraction / AI perception. The actual
+// rendered silhouette and all hit tests use the native 512x512 atlas pixels.
 constexpr int Resolution = 64;
+constexpr int HitResolution = CharacterFrames::Width;
+constexpr unsigned char AlphaCutoff = 25; // original outline's inner boundary (alpha > 24)
 
 struct Pose {
     std::array<unsigned char, Resolution * Resolution> alpha{};
     std::vector<Vec2> samples;
+    std::vector<unsigned char> bodyAlpha;
     std::vector<unsigned char> headAlpha;
     Vec2 headCenter{};
+    int bodyLeft = HitResolution, bodyTop = HitResolution;
+    int bodyRight = 0, bodyBottom = 0;
     int headLeft = CharacterFrames::Width, headTop = CharacterFrames::Width;
     int headRight = 0, headBottom = 0;
 
+    bool BodyAt(int x, int y) const {
+        return x >= bodyLeft && x < bodyRight && y >= bodyTop && y < bodyBottom &&
+               !bodyAlpha.empty() && bodyAlpha[y * HitResolution + x] >= AlphaCutoff;
+    }
     bool HeadAt(int x, int y) const {
         return x >= headLeft && x < headRight && y >= headTop && y < headBottom &&
-               headAlpha[y * CharacterFrames::Width + x] >= 32;
+               !headAlpha.empty() && headAlpha[y * HitResolution + x] >= AlphaCutoff && BodyAt(x,y);
     }
     bool HeadAt(Vec2 local) const {
         const float u = (local.x + .5f) * CharacterFrames::Width;
         const float v = (local.y + .5f) * CharacterFrames::Width;
-        return u >= 0 && v >= 0 && HeadAt(static_cast<int>(u), static_cast<int>(v));
+        return u >= 0 && v >= 0 && u < HitResolution && v < HitResolution &&
+               HeadAt(static_cast<int>(u), static_cast<int>(v));
     }
 };
 
@@ -50,6 +62,8 @@ inline Vec2 ToLocal(Vec2 point, Vec2 center, float size, float aim) {
 
 std::optional<float> HeadIntersection(const Pose& pose, Vec2 start, Vec2 end, Vec2 center,
                                       float size, float aim);
+std::optional<float> BodyIntersection(const Pose& pose, Vec2 start, Vec2 end, Vec2 center,
+                                      float size, float aim);
 
 struct FastSampler {
     const Pose* pose = nullptr;
@@ -71,14 +85,15 @@ struct FastSampler {
     }
 
     bool Contains(float px, float py) const {
+        if (!pose || invSize <= 0.f) return false;
         const float dx = (px - center.x) * invSize;
         const float dy = (py - center.y) * invSize;
         const float lx = dx * cosA + dy * sinA;
         const float ly = -dx * sinA + dy * cosA;
-        const float u = (lx + .5f) * Resolution;
-        const float v = (ly + .5f) * Resolution;
-        return u >= 0 && v >= 0 && u < Resolution && v < Resolution &&
-               pose->alpha[static_cast<int>(v) * Resolution + static_cast<int>(u)] >= 32;
+        const float u = (lx + .5f) * HitResolution;
+        const float v = (ly + .5f) * HitResolution;
+        return u >= 0 && v >= 0 && u < HitResolution && v < HitResolution &&
+               pose->BodyAt(static_cast<int>(u), static_cast<int>(v));
     }
 };
 

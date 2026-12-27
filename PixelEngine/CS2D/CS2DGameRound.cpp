@@ -174,6 +174,9 @@ void CS2DSimulation::RespawnAllForRound(bool carryWeapons) {
     lineupCooldowns_.assign(tactics_.lineups.size(), 0.0f);
     for (auto& actor : actors_) {
         actor.fireStates = {};
+        // A queued old-round equip must not play during the staged respawn.
+        actor.switchSoundPending = false;
+        actor.switchSoundWeapon = WeaponId::None;
         actor.scopeLevel = 0;
         actor.scopeEngagement = 0.0f;
         actor.scoped = false;
@@ -799,6 +802,13 @@ void CS2DSimulation::ApplyRoundResult(Team winner, Verdict reason) {
     activeDefuser_ = kInvalidActorId;
     defuseProgress_ = 0.0f;
     defuseRemaining_ = 0.0f;
+    // Keep the historical plant and its position for round reports/spectators,
+    // but cancel a still-armed objective as soon as the outcome is settled.
+    roundBombWasPlanted_ = roundBombWasPlanted_ || bombPlanted_;
+    bombPlanted_ = false;
+    bombTimer_ = 0.0f;
+    bombBeepTimer_ = 0.0f;
+    bombWaveAge_ = -1.0f;
     SimEvent stopObj{};
     stopObj.type = SimEventType::BombEvent;
     stopObj.bombKind = BombEventKind::StopAllObjectiveAudio;

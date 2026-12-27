@@ -8,6 +8,7 @@
 // ============================================================================
 
 #include <cstddef>
+#include "../Core/MenuSceneCatalog.hpp"
 
 struct MapEntry {
     const char* id;         // 内部标识
@@ -40,7 +41,7 @@ inline const MapEntry kMapCatalog[] = {
         "经典沙漠 · 长枪对枪 · 转点路线多",
         "assets/cs2d/maps/dust_2.tmj",
         "assets/cs2d/tilesets/dust_2.png",
-        2, 35
+        2, 36
     },
     {
         "mirage",
@@ -48,7 +49,55 @@ inline const MapEntry kMapCatalog[] = {
         "中路控制 · 双包点 · 转点节奏快",
         "assets/cs2d/maps/mirage.tmj",
         "assets/cs2d/tilesets/mirage.png",
-        2, 32
+        2, 33
+    },
+    {
+        "inferno",
+        "炼狱小镇",
+        "意式古镇 · 石板街巷",
+        "assets/cs2d/maps/inferno.tmj",
+        "assets/cs2d/tilesets/inferno_preview.png",
+        2, 53
+    },
+    {
+        "cache",
+        "死城之谜",
+        "工业厂区 · 混凝土仓库",
+        "assets/cs2d/maps/cache.tmj",
+        "assets/cs2d/tilesets/cache_preview.png",
+        2, 44
+    },
+    {
+        "cobblestone",
+        "古堡激战",
+        "中世纪古堡 · 石墙庭院",
+        "assets/cs2d/maps/cobblestone.tmj",
+        "assets/cs2d/tilesets/cobblestone_preview.png",
+        2, 54
+    },
+    {
+        "reactor",
+        "裂变基地",
+        "双厂房 · 冷却通廊",
+        "assets/cs2d/maps/reactor.tmj",
+        "assets/cs2d/tilesets/reactor_preview.png",
+        2, 42
+    },
+    {
+        "riverside",
+        "河滨高架",
+        "公园长道 · 河堤包夹",
+        "assets/cs2d/maps/riverside.tmj",
+        "assets/cs2d/tilesets/riverside_preview.png",
+        2, 45
+    },
+    {
+        "freight",
+        "北环货场",
+        "错位车厢 · 横穿铁轨",
+        "assets/cs2d/maps/freight.tmj",
+        "assets/cs2d/tilesets/freight_preview.png",
+        2, 48
     },
 };
 

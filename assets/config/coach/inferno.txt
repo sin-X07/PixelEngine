@@ -1,0 +1,252 @@
+# PixelEngine 主教练战术库 · 炼狱小镇
+[areas]
+A_Site B_Site CT_Spawn T_Spawn Garden Ruins B_Back Church Construction CT_Bridge Coffins B_Entrance Speedway CT_Arch B_Rotation Banana Car Library CT_Cross Banana_Base Logs Arch Moto T_Ramp Mid_Bottom Mid_Entry Long A_Back Graveyard T_Exit T_Alley Courtyard Underpass Mexico Mid Short Boiler Balcony T_Stairs Second_Entry Second_Mid Bridge Apartments Halls Pit Mini_Pit Back_Alley Kitchen Top_Mid Sandbags B_Fountain Porch A_Cross
+
+【地图分工】
+T　香蕉道先拿木堆再清沙袋。A 侧二中路穿公寓到大坑，中路从锅炉口同步进场。B 夹击须先占拱门和回防通道，否则收回香蕉道。
+CT　香蕉道失守只报压力，等多人进车位再封入口。拱门队员听见公寓交火先守长道，确认包再离开。
+经济　半起保留一组公寓近战，穷局别在香蕉道连续交道具。
+
+[card] id=inferno_T_default
+when: 开局未下包，敌方分布未知
+intent: default
+target:
+tempo: normal
+ttl: 18
+slots:
+0 Entry Logs | look=Banana
+1 Support Apartments | look=Halls
+2 Awper Mid_Entry | look=Mid | hold=offangle
+3 Support Second_Mid | look=Bridge
+4 Lurk Banana_Base | look=Logs | hold=passive
+fallback: default
+
+[card] id=inferno_T_mid
+when: 未下包，中路可争且两翼有人断后
+intent: default
+target: MID
+tempo: normal
+ttl: 16
+slots:
+0 Entry Mid | look=Top_Mid | rotate
+1 Support Mid_Entry | look=Mid | rotate
+2 Awper Top_Mid | look=Short | hold=offangle
+3 Lurk Short | look=Boiler | hold=passive
+4 Anchor Sandbags | look=Car | hold=anchor
+fallback: default
+
+[card] id=inferno_T_rush_a
+when: 未下包，强起或时间紧，Boiler 已清且敌A侧单防
+intent: rush_a
+target: A
+tempo: fast
+ttl: 12
+slots:
+0 Entry Porch | look=A_Site | util=flash:A_Site
+1 Support Boiler | look=Porch | util=smoke:Graveyard
+2 Entry A_Site | look=A_Cross | hold=anchor
+3 Support Pit | look=A_Site | hold=offangle
+4 Lurk Short | look=Boiler | hold=passive
+fallback: default
+
+[card] id=inferno_T_split_a
+when: 未下包，满起，Boiler 与 Halls 已控
+intent: split_a
+target: A
+tempo: normal
+ttl: 17
+slots:
+0 Entry Porch | look=A_Site | util=flash:A_Site
+1 Support Boiler | look=Porch | util=smoke:Graveyard
+2 Entry Pit | look=A_Site
+3 Support A_Site | look=Graveyard | hold=anchor
+4 Lurk Halls | look=Pit | hold=offangle
+fallback: default
+
+[card] id=inferno_T_fake_to_a
+when: 未下包，时间充足，Car 已接触且敌人向B增援
+intent: fake
+target: A
+tempo: normal
+ttl: 18
+slots:
+0 Entry Car | look=B_Entrance | util=he:B_Entrance
+1 Lurk Construction | look=Coffins | hold=passive
+2 Entry Porch | look=A_Site | util=flash:A_Site
+3 Support Pit | look=A_Site
+4 Support A_Site | look=Graveyard | hold=anchor
+fallback: default
+
+[card] id=inferno_T_postplant_a
+when: 已下包@A，保留交叉视线
+intent: stack_a
+target: A
+tempo: slow
+ttl: 15
+slots:
+0 Anchor A_Cross | look=A_Site | hold=anchor
+1 Support Porch | look=A_Site | hold=offangle
+2 Support Pit | look=A_Site | hold=offangle
+3 Lurk Boiler | look=A_Site | hold=passive
+4 Support Graveyard | look=A_Site | hold=passive
+fallback: default
+
+[card] id=inferno_T_rush_b
+when: 未下包，强起或时间紧，Car 已清且敌B侧单防
+intent: rush_b
+target: B
+tempo: fast
+ttl: 12
+slots:
+0 Entry B_Entrance | look=B_Site | util=flash:B_Site
+1 Support Car | look=B_Entrance | util=smoke:Church
+2 Entry B_Site | look=B_Back | hold=anchor
+3 Support Coffins | look=B_Site | hold=offangle
+4 Lurk Sandbags | look=Car | hold=passive
+fallback: default
+
+[card] id=inferno_T_split_b
+when: 未下包，满起，Arch 和 Speedway 都已控
+intent: split_b
+target: B
+tempo: normal
+ttl: 17
+slots:
+0 Entry B_Entrance | look=B_Site | util=flash:B_Site
+1 Support Car | look=B_Entrance | util=smoke:Church
+2 Entry Coffins | look=B_Site
+3 Support B_Site | look=Church | hold=anchor
+4 Lurk Construction | look=Coffins | hold=offangle
+fallback: default
+
+[card] id=inferno_T_fake_to_b
+when: 未下包，时间充足，Boiler 已接触且敌人向A增援
+intent: fake
+target: B
+tempo: normal
+ttl: 18
+slots:
+0 Entry Boiler | look=Porch | util=he:Porch
+1 Lurk Halls | look=Pit | hold=passive
+2 Entry B_Entrance | look=B_Site | util=flash:B_Site
+3 Support Coffins | look=B_Site
+4 Support B_Site | look=Church | hold=anchor
+fallback: default
+
+[card] id=inferno_T_postplant_b
+when: 已下包@B，保留交叉视线
+intent: stack_b
+target: B
+tempo: slow
+ttl: 15
+slots:
+0 Anchor B_Back | look=B_Site | hold=anchor
+1 Support B_Entrance | look=B_Site | hold=offangle
+2 Support Coffins | look=B_Site | hold=offangle
+3 Lurk Car | look=B_Site | hold=passive
+4 Support Church | look=B_Site | hold=passive
+fallback: default
+
+[card] id=inferno_T_save
+when: 开局经济崩且未占点、未下包、人数无优，不强起
+intent: save
+target:
+tempo: slow
+ttl: 20
+slots:
+0 Anchor T_Ramp | look=Mid_Bottom | hold=passive
+1 Support Kitchen | look=Halls | hold=passive
+2 Lurk T_Ramp | look=Mid_Bottom | hold=passive
+3 Support Kitchen | look=Halls | hold=passive
+4 Anchor T_Ramp | look=Mid_Bottom | hold=passive
+fallback: default
+
+[card] id=inferno_CT_default
+when: 开局未下包，敌方分布未知
+intent: default
+target:
+tempo: normal
+ttl: 18
+slots:
+0 Anchor Pit | look=Halls | hold=anchor
+1 Support Graveyard | look=A_Site | hold=offangle
+2 Awper Arch | look=Long | hold=offangle
+3 Anchor Coffins | look=B_Entrance | hold=anchor
+4 Support Car | look=Sandbags | hold=offangle
+fallback: default
+
+[card] id=inferno_CT_stack_a
+when: 未下包，Boiler 多人接触或连续两次主攻A
+intent: stack_a
+target: A
+tempo: normal
+ttl: 16
+slots:
+0 Anchor A_Site | look=Porch | hold=anchor
+1 Support Porch | look=Boiler | hold=offangle | util=smoke:Boiler
+2 Awper Graveyard | look=A_Site | hold=offangle
+3 Support Pit | look=Halls | hold=passive
+4 Anchor B_Site | look=B_Entrance | hold=anchor
+fallback: default
+
+[card] id=inferno_CT_retake_a
+when: 已下包@A，队友到位且时间足够
+intent: retake_a
+target: A
+tempo: fast
+ttl: 12
+slots:
+0 Entry Graveyard | look=A_Site | util=flash:A_Site
+1 Entry A_Cross | look=A_Site
+2 Support A_Site | look=Porch | hold=anchor
+3 Support Porch | look=Boiler | hold=offangle | util=smoke:Boiler
+4 Lurk Pit | look=Halls | hold=offangle | util=molotov:Halls
+fallback: default
+
+[card] id=inferno_CT_stack_b
+when: 未下包，Car 多人接触或连续两次主攻B
+intent: stack_b
+target: B
+tempo: normal
+ttl: 16
+slots:
+0 Anchor B_Site | look=B_Entrance | hold=anchor
+1 Support B_Entrance | look=Car | hold=offangle | util=smoke:Car
+2 Awper Church | look=B_Site | hold=offangle
+3 Support Coffins | look=Construction | hold=passive
+4 Anchor A_Site | look=Porch | hold=anchor
+fallback: default
+
+[card] id=inferno_CT_retake_b
+when: 已下包@B，队友到位且时间足够
+intent: retake_b
+target: B
+tempo: fast
+ttl: 12
+slots:
+0 Entry Church | look=B_Site | util=flash:B_Site
+1 Entry B_Back | look=B_Site
+2 Support B_Site | look=B_Entrance | hold=anchor
+3 Support B_Entrance | look=Car | hold=offangle | util=smoke:Car
+4 Lurk Coffins | look=Construction | hold=offangle | util=molotov:Construction
+fallback: default
+
+[card] id=inferno_CT_save
+when: 开局经济崩且未占点、未下包、人数无优，不强起
+intent: save
+target:
+tempo: slow
+ttl: 20
+slots:
+0 Anchor CT_Cross | look=Arch | hold=passive
+1 Support A_Cross | look=A_Site | hold=passive
+2 Lurk Church | look=B_Site | hold=passive
+3 Support A_Cross | look=A_Site | hold=passive
+4 Anchor Church | look=B_Site | hold=passive
+fallback: default
+
+【决策示例】
+未下包，满起，Boiler 与 Halls 已控
+{"intent":"split_a","target":"A","tempo":"normal","ttl_s":17,"reason":"两路夹A","slots":[{"slot":0,"role":"entry","area":"Porch","look":"A_Site","util":"flash:A_Site"},{"slot":1,"role":"support","area":"Boiler","look":"Porch","util":"smoke:Graveyard"},{"slot":2,"role":"entry","area":"Pit","look":"A_Site"},{"slot":3,"role":"support","area":"A_Site","look":"Graveyard","hold":"anchor"},{"slot":4,"role":"lurk","area":"Halls","look":"Pit","hold":"offangle"}]}
+已下包@B，队友到位且时间足够
+{"intent":"retake_b","target":"B","tempo":"fast","ttl_s":12,"reason":"多人回防B","slots":[{"slot":0,"role":"entry","area":"Church","look":"B_Site","util":"flash:B_Site"},{"slot":1,"role":"entry","area":"B_Back","look":"B_Site"},{"slot":2,"role":"support","area":"B_Site","look":"B_Entrance","hold":"anchor"},{"slot":3,"role":"support","area":"B_Entrance","look":"Car","hold":"offangle","util":"smoke:Car"},{"slot":4,"role":"lurk","area":"Coffins","look":"Construction","hold":"offangle","util":"molotov:Construction"}]}

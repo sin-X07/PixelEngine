@@ -64,6 +64,8 @@ public:
     const std::vector<std::vector<int>>& GetVisibleLayerData()  const { return visibleLayerData_; }
 
     const std::vector<SpawnPoint>&  GetSpawnPoints()  const { return spawnPoints_; }
+    // Deathmatch-only points are separate from team and generic round spawns.
+    const std::vector<SpawnPoint>& GetDeathmatchSpawnPoints() const { return deathmatchSpawnPoints_; }
 
     // ---- 目标物 / 购买区（来自 Entities 层对象，Phase 4/5 使用）----
     // 一个包点（A/B）可以由多个矩形组成；按 Tiled 的 bomb_site 对象层聚合。
@@ -204,6 +206,7 @@ private:
 
     // 实体出生点
     std::vector<SpawnPoint>  spawnPoints_;
+    std::vector<SpawnPoint>  deathmatchSpawnPoints_;
 
     // 目标物 / 购买区
     std::vector<BombSiteDef> bombSites_;

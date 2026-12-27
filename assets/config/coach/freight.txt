@@ -1,0 +1,252 @@
+# PixelEngine 主教练战术库 · 北环货场
+[areas]
+CT_Spawn T_Spawn A_Site B_Site Mid Ivy_Long A_Lane Service_Hall Crosscut Siding Signal Switch Junction Crane Fence A_Main A_Rear Station Gantry Depot Depot_Back B_Main B_Rear Ramp Stack Shed Workshop Boiler Outer_Track Inner_Track Rear_Track Office Hall Crossover Red_Car Blue_Car A_Gate Outer Yellow_Car B_Cross Oil Service Ivy Boxcar Popdog Freight_Door South_Gate North_Link
+
+【地图分工】
+T　北线绕常青藤长道，主厅由红车切入 A。南仓走黄车，维修通道从货门压坡道。横穿轨道前先让同伴盯住车尾。
+CT　外轨盯红车与横道，内轨卡坡道。蓝车失守从车站夹回，B 回防用维修间绕后轨，别顺着两排车厢直追。
+经济　手枪局优先仓库近点，满起留长枪断车站回防。
+
+[card] id=freight_T_default
+when: 开局未下包，敌方分布未知
+intent: default
+target:
+tempo: normal
+ttl: 18
+slots:
+0 Entry Ivy | look=Ivy_Long
+1 Support Hall | look=A_Lane
+2 Awper Depot | look=Mid | hold=offangle
+3 Support Stack | look=B_Main
+4 Lurk Service_Hall | look=Freight_Door | hold=passive
+fallback: default
+
+[card] id=freight_T_mid
+when: 未下包，中路可争且两翼有人断后
+intent: default
+target: MID
+tempo: normal
+ttl: 16
+slots:
+0 Entry Mid | look=Boxcar | rotate
+1 Support Depot | look=Mid | rotate
+2 Awper Boxcar | look=Crosscut | hold=offangle
+3 Lurk Ivy_Long | look=Outer | hold=passive
+4 Anchor Stack | look=B_Main | hold=anchor
+fallback: default
+
+[card] id=freight_T_rush_a
+when: 未下包，强起或时间紧，Outer 已清且敌A侧单防
+intent: rush_a
+target: A
+tempo: fast
+ttl: 12
+slots:
+0 Entry A_Gate | look=A_Site | util=flash:A_Site
+1 Support Outer | look=A_Gate | util=smoke:Blue_Car
+2 Entry A_Site | look=A_Rear | hold=anchor
+3 Support Red_Car | look=A_Site | hold=offangle
+4 Lurk Ivy_Long | look=Outer | hold=passive
+fallback: default
+
+[card] id=freight_T_split_a
+when: 未下包，满起，Outer 与 A_Lane 已控
+intent: split_a
+target: A
+tempo: normal
+ttl: 17
+slots:
+0 Entry A_Gate | look=A_Site | util=flash:A_Site
+1 Support Outer | look=A_Gate | util=smoke:Blue_Car
+2 Entry Red_Car | look=A_Site
+3 Support A_Site | look=Blue_Car | hold=anchor
+4 Lurk A_Lane | look=Red_Car | hold=offangle
+fallback: default
+
+[card] id=freight_T_fake_to_a
+when: 未下包，时间充足，B_Main 已接触且敌人向B增援
+intent: fake
+target: A
+tempo: normal
+ttl: 18
+slots:
+0 Entry B_Main | look=Yellow_Car | util=he:Yellow_Car
+1 Lurk Freight_Door | look=Ramp | hold=passive
+2 Entry A_Gate | look=A_Site | util=flash:A_Site
+3 Support Red_Car | look=A_Site
+4 Support A_Site | look=Blue_Car | hold=anchor
+fallback: default
+
+[card] id=freight_T_postplant_a
+when: 已下包@A，保留交叉视线
+intent: stack_a
+target: A
+tempo: slow
+ttl: 15
+slots:
+0 Anchor A_Rear | look=A_Site | hold=anchor
+1 Support A_Gate | look=A_Site | hold=offangle
+2 Support Red_Car | look=A_Site | hold=offangle
+3 Lurk Outer | look=A_Site | hold=passive
+4 Support Blue_Car | look=A_Site | hold=passive
+fallback: default
+
+[card] id=freight_T_rush_b
+when: 未下包，强起或时间紧，B_Main 已清且敌B侧单防
+intent: rush_b
+target: B
+tempo: fast
+ttl: 12
+slots:
+0 Entry Yellow_Car | look=B_Site | util=flash:B_Site
+1 Support B_Main | look=Yellow_Car | util=smoke:B_Cross
+2 Entry B_Site | look=Inner_Track | hold=anchor
+3 Support Ramp | look=B_Site | hold=offangle
+4 Lurk Stack | look=B_Main | hold=passive
+fallback: default
+
+[card] id=freight_T_split_b
+when: 未下包，满起，Freight_Door 已清且黄车有接触
+intent: split_b
+target: B
+tempo: normal
+ttl: 17
+slots:
+0 Entry Yellow_Car | look=B_Site | util=flash:B_Site
+1 Support B_Main | look=Yellow_Car | util=smoke:B_Cross
+2 Entry Ramp | look=B_Site
+3 Support B_Site | look=B_Cross | hold=anchor
+4 Lurk Freight_Door | look=Ramp | hold=offangle
+fallback: default
+
+[card] id=freight_T_fake_to_b
+when: 未下包，时间充足，Outer 已接触且敌人向A增援
+intent: fake
+target: B
+tempo: normal
+ttl: 18
+slots:
+0 Entry Outer | look=A_Gate | util=he:A_Gate
+1 Lurk A_Lane | look=Red_Car | hold=passive
+2 Entry Yellow_Car | look=B_Site | util=flash:B_Site
+3 Support Ramp | look=B_Site
+4 Support B_Site | look=B_Cross | hold=anchor
+fallback: default
+
+[card] id=freight_T_postplant_b
+when: 已下包@B，保留交叉视线
+intent: stack_b
+target: B
+tempo: slow
+ttl: 15
+slots:
+0 Anchor Inner_Track | look=B_Site | hold=anchor
+1 Support Yellow_Car | look=B_Site | hold=offangle
+2 Support Ramp | look=B_Site | hold=offangle
+3 Lurk B_Main | look=B_Site | hold=passive
+4 Support B_Cross | look=B_Site | hold=passive
+fallback: default
+
+[card] id=freight_T_save
+when: 开局经济崩且未占点、未下包、人数无优，不强起
+intent: save
+target:
+tempo: slow
+ttl: 20
+slots:
+0 Anchor Crane | look=Ivy_Long | hold=passive
+1 Support Shed | look=South_Gate | hold=passive
+2 Lurk Crane | look=Ivy_Long | hold=passive
+3 Support Shed | look=South_Gate | hold=passive
+4 Anchor Crane | look=Ivy_Long | hold=passive
+fallback: default
+
+[card] id=freight_CT_default
+when: 开局未下包，敌方分布未知
+intent: default
+target:
+tempo: normal
+ttl: 18
+slots:
+0 Anchor A_Rear | look=A_Site | hold=anchor
+1 Support Blue_Car | look=Outer_Track | hold=offangle
+2 Awper Siding | look=Boxcar | hold=offangle
+3 Anchor Inner_Track | look=Ramp | hold=anchor
+4 Support B_Cross | look=Yellow_Car | hold=offangle
+fallback: default
+
+[card] id=freight_CT_stack_a
+when: 未下包，Outer 多人接触或连续两次主攻A
+intent: stack_a
+target: A
+tempo: normal
+ttl: 16
+slots:
+0 Anchor A_Site | look=A_Gate | hold=anchor
+1 Support A_Gate | look=Outer | hold=offangle | util=smoke:Outer
+2 Awper Blue_Car | look=A_Site | hold=offangle
+3 Support Red_Car | look=A_Lane | hold=passive
+4 Anchor B_Site | look=Yellow_Car | hold=anchor
+fallback: default
+
+[card] id=freight_CT_retake_a
+when: 已下包@A，队友到位且时间足够
+intent: retake_a
+target: A
+tempo: fast
+ttl: 12
+slots:
+0 Entry Blue_Car | look=A_Site | util=flash:A_Site
+1 Entry A_Rear | look=A_Site
+2 Support A_Site | look=A_Gate | hold=anchor
+3 Support A_Gate | look=Outer | hold=offangle | util=smoke:Outer
+4 Lurk Red_Car | look=A_Lane | hold=offangle | util=molotov:A_Lane
+fallback: default
+
+[card] id=freight_CT_stack_b
+when: 未下包，B_Main 多人接触或连续两次主攻B
+intent: stack_b
+target: B
+tempo: normal
+ttl: 16
+slots:
+0 Anchor B_Site | look=Yellow_Car | hold=anchor
+1 Support Yellow_Car | look=B_Main | hold=offangle | util=smoke:B_Main
+2 Awper B_Cross | look=B_Site | hold=offangle
+3 Support Ramp | look=Freight_Door | hold=passive
+4 Anchor A_Site | look=A_Gate | hold=anchor
+fallback: default
+
+[card] id=freight_CT_retake_b
+when: 已下包@B，队友到位且时间足够
+intent: retake_b
+target: B
+tempo: fast
+ttl: 12
+slots:
+0 Entry B_Cross | look=B_Site | util=flash:B_Site
+1 Entry Inner_Track | look=B_Site
+2 Support B_Site | look=Yellow_Car | hold=anchor
+3 Support Yellow_Car | look=B_Main | hold=offangle | util=smoke:B_Main
+4 Lurk Ramp | look=Freight_Door | hold=offangle | util=molotov:Freight_Door
+fallback: default
+
+[card] id=freight_CT_save
+when: 开局经济崩且未占点、未下包、人数无优，不强起
+intent: save
+target:
+tempo: slow
+ttl: 20
+slots:
+0 Anchor Workshop | look=B_Rear | hold=passive
+1 Support A_Rear | look=A_Site | hold=passive
+2 Lurk B_Cross | look=B_Site | hold=passive
+3 Support A_Rear | look=A_Site | hold=passive
+4 Anchor B_Cross | look=B_Site | hold=passive
+fallback: default
+
+【决策示例】
+未下包，满起，Outer 与 A_Lane 已控
+{"intent":"split_a","target":"A","tempo":"normal","ttl_s":17,"reason":"两路夹A","slots":[{"slot":0,"role":"entry","area":"A_Gate","look":"A_Site","util":"flash:A_Site"},{"slot":1,"role":"support","area":"Outer","look":"A_Gate","util":"smoke:Blue_Car"},{"slot":2,"role":"entry","area":"Red_Car","look":"A_Site"},{"slot":3,"role":"support","area":"A_Site","look":"Blue_Car","hold":"anchor"},{"slot":4,"role":"lurk","area":"A_Lane","look":"Red_Car","hold":"offangle"}]}
+已下包@B，队友到位且时间足够
+{"intent":"retake_b","target":"B","tempo":"fast","ttl_s":12,"reason":"多人回防B","slots":[{"slot":0,"role":"entry","area":"B_Cross","look":"B_Site","util":"flash:B_Site"},{"slot":1,"role":"entry","area":"Inner_Track","look":"B_Site"},{"slot":2,"role":"support","area":"B_Site","look":"Yellow_Car","hold":"anchor"},{"slot":3,"role":"support","area":"Yellow_Car","look":"B_Main","hold":"offangle","util":"smoke:B_Main"},{"slot":4,"role":"lurk","area":"Ramp","look":"Freight_Door","hold":"offangle","util":"molotov:Freight_Door"}]}

@@ -3,6 +3,7 @@
 #include "CS2DClientView.hpp"
 #include "../Core/IAudioSink.hpp"
 #include "../Core/PresentationContract.hpp"
+#include "../Core/MatchLoading.hpp"
 
 #include <array>
 #include <cstddef>
@@ -47,7 +48,7 @@ public:
     bool LoadMapHeadless(const std::string& resolvedTMJPath, bool resetMatch = true,
                          float visionRadius = Tuning::VisionRadius);
     bool LoadMap(const std::string& resolvedTMJPath, CS2DRenderer* renderer,
-                 bool resetMatch = true);
+                 bool resetMatch = true, const MatchLoading::Progress& progress = {});
     void Reset();
     void RestartMatchWithTeam(Team t);
 
@@ -76,7 +77,7 @@ public:
     void RenderMapPreview(int viewW, int viewH, float centerX, float centerY, float zoom,
                           bool clampToMap = false);
     void PrepareCamera(int viewW, int viewH, float interpolation = 1.0f);
-    void Render(int viewW = 800, int viewH = 600);
+    void Render(int viewW = 800, int viewH = 600, bool hudVisible = true);
     CS2DRenderer* GetRenderer() const { return renderer_; }
 
     void DebugKillPlayerForTest();
@@ -226,7 +227,7 @@ public:
 protected:
     friend struct CS2DGameTestAccess;
 
-    void DrawWorldPass(bool lens = false);
+    void DrawWorldPass(bool lens = false, bool hudVisible = true);
     SpriteDrawParams MakeActorDrawParams(const Player& actor) const;
 
     // 兼容现有白盒测试的包装方法（内部委托 CS2DSimulation 并刷新 SimEvent 到 view_）

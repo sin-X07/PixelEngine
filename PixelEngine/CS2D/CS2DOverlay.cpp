@@ -148,11 +148,12 @@ std::vector<CS2DRenderer::RadarDot> CS2DOverlay::CollectRadarDots(const CS2DGame
     using Shape = CS2DRenderer::RadarDot::Shape;
     std::vector<CS2DRenderer::RadarDot> dots;
     if (game.IsDeathMatch()) return dots;
-    const Team myTeam = game.GetPlayer().team;
-    const ActorId localId = game.GetLocalActorId();
+    const auto* followed = game.GetSpectatedPlayer();
+    const Team myTeam = followed ? followed->team : game.GetPlayer().team;
+    const ActorId localId = followed ? followed->id : game.GetLocalActorId();
     const ActorId carrier = game.GetBombCarrierId();
     for (const auto& actor : game.GetActors()) {
-        if (!actor.IsActive() || !actor.alive || actor.team != myTeam || actor.id == localId) continue;
+        if (!actor.IsActive() || !actor.alive || !actor.netVisible || actor.team != myTeam || actor.id == localId) continue;
         if (actor.id != carrier)
             dots.push_back({actor.x, actor.y, 90, 220, 130});
     }
@@ -178,7 +179,7 @@ std::vector<CS2DRenderer::RadarDot> CS2DOverlay::CollectRadarDots(const CS2DGame
 // ============================================================================
 // 渲染
 // ============================================================================
-void CS2DOverlay::Render(CS2DRenderer* renderer, CS2DGame* game, int viewW, int viewH) {
+void CS2DOverlay::Render(CS2DRenderer* renderer, CS2DGame* game, int viewW, int viewH, bool hudVisible) {
     if (!renderer || !game) return;
 
     // 准星
@@ -190,6 +191,8 @@ void CS2DOverlay::Render(CS2DRenderer* renderer, CS2DGame* game, int viewW, int 
     SetVisibleAimPoint(game->GetRenderAimX(), game->GetRenderAimY());
     virtCursorX = reticleX;
     virtCursorY = reticleY;
+    // Gameplay uses a virtual relative-motion cursor, not the system pointer.
+    // Keep the configurable aiming reticle visible in immersive mode.
     // 准星尺寸随 UI 缩放（设置里的数值是 1920x1080 基准）
     float crosshairGap = crosshair.gap * g_uiScale;
     if (crosshair.dynamic) {
@@ -219,6 +222,9 @@ void CS2DOverlay::Render(CS2DRenderer* renderer, CS2DGame* game, int viewW, int 
                                 crosshair.thickness * g_uiScale, crosshair.centerDot,
                                 crosshair.length * g_uiScale, crosshairGap);
     }
+
+    // Aiming is an essential control indicator; everything below is HUD.
+    if (!hudVisible) return;
 
     // 顶部计分板已由 GameUI（ImGui）统一绘制，此处不再重复绘制
 
@@ -253,11 +259,21 @@ void CS2DOverlay::Render(CS2DRenderer* renderer, CS2DGame* game, int viewW, int 
     // Tab 期间以全图替换小雷达。整图缩入圆形内接区域，避免裁掉地图角落。
     const float fullMapZoom = 0.90f * std::max(mapPixelW, mapPixelH) /
         std::max(1.0f, std::hypot(mapPixelW, mapPixelH));
+    const auto* followed = game->GetSpectatedPlayer();
+    float radarX = followed ? followed->x : game->GetPlayer().x;
+    float radarY = followed ? followed->y : game->GetPlayer().y;
+    float radarAngle = followed ? followed->EffectiveAim() : game->GetAimAngle();
+    const bool roaming = game->IsSpectating() && !followed;
+    if (roaming) {
+        radarX = renderer->GetCameraX() + .5f * viewW / renderer->GetZoom();
+        radarY = renderer->GetCameraY() + .5f * viewH / renderer->GetZoom();
+        radarAngle = 0.0f;
+    }
     renderer->DrawRadarHUD(
-        game->GetPlayer().x, game->GetPlayer().y, game->GetAimAngle(), dots,
+        radarX, radarY, radarAngle, dots,
         mapPixelW, mapPixelH,
         showScoreboard ? false : radar.playerCentered,
-        showScoreboard ? false : radar.rotateWithPlayer,
+        showScoreboard || roaming ? false : radar.rotateWithPlayer,
         showScoreboard ? true : radar.blendBg,
         showScoreboard ? 225 : radar.bgAlpha,
         static_cast<int>(std::lround(showScoreboard ? ScoreboardMapSize(viewW, viewH) : radar.hudSize * g_uiScale)),

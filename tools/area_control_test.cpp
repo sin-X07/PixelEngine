@@ -12,6 +12,8 @@
 // ============================================================================
 
 #include "../PixelEngine/CS2D/AreaControlMap.hpp"
+#include "../PixelEngine/CS2D/MapCatalog.hpp"
+#include "../PixelEngine/CS2D/Navigation/PathFinder.hpp"
 #include "../PixelEngine/CS2D/CS2DSimulation.hpp"
 #include "../PixelEngine/CS2D/CS2DWorld.hpp"
 #include "../PixelEngine/CS2D/TMJParser.hpp"
@@ -48,13 +50,9 @@ CS2DWorld LoadRealWorld(const std::string& relPath) {
 }
 
 void TestRealMapsBuildAndAdjacency() {
-    std::printf("\n===== 1. 三张真实地图邻接图构建与包点绑定 =====\n");
-    const char* maps[3] = {
-        "assets/cs2d/maps/dust_2.tmj",
-        "assets/cs2d/maps/mirage.tmj",
-        "assets/cs2d/maps/ancient_ruins.tmj",
-    };
-    for (const char* path : maps) {
+    std::printf("\n===== 1. 地图池邻接图构建与包点绑定 =====\n");
+    for (const auto& entry : kMapCatalog) {
+        const char* path = entry.tmj;
         CS2DWorld w = LoadRealWorld(path);
         AreaControlMap ac;
         ac.Build(&w);
@@ -68,6 +66,81 @@ void TestRealMapsBuildAndAdjacency() {
     }
 }
 
+void TestExpansionMapRuntime() {
+    for (const auto& entry : kMapCatalog) {
+        if (std::string(entry.id) == "ancient_ruins" || std::string(entry.id) == "dust_2" ||
+            std::string(entry.id) == "mirage") continue;
+        CS2DWorld w = LoadRealWorld(entry.tmj);
+        Check(w.HasBackgroundImage(), "expansion map has background");
+        Check(w.GetMapPixelW() == w.GetImageW() && w.GetMapPixelH() == w.GetImageH(),
+              "expansion map image coordinates match world");
+        Check(w.SpawnsForTeam(true).size() >= 5 && w.SpawnsForTeam(false).size() >= 5,
+              "expansion map supports both full teams");
+        bool spawnsClear = true;
+        for (const auto& spawn : w.GetSpawnPoints())
+            spawnsClear = spawnsClear && !w.CheckRectCollision(spawn.x - 3.5f, spawn.y - 3.5f, 7.f, 7.f);
+        Check(spawnsClear, "all expansion map spawns have player clearance");
+        bool a = false, b = false, sitesClear = true;
+        for (const auto& site : w.GetBombSites()) {
+            a |= site.name == "A"; b |= site.name == "B";
+            sitesClear &= site.Contains(site.cx, site.cy) && !w.CheckRectCollision(site.cx - 3.5f, site.cy - 3.5f, 7.f, 7.f);
+        }
+        Check(w.GetBombSites().size() == 2 && a && b && sitesClear, "two distinct reachable objective regions");
+        // Test the actual paths, not just the two ends. A second, wider box
+        // leaves room to turn and rules out connections through narrow seams.
+        for (float radius : {Tuning::PathAgentRadius, 8.f}) {
+            PathFinder nav;
+            nav.Build(w, radius);
+            std::vector<PathFinder::Point> route;
+            auto reaches = [&](float x, float y, float tx, float ty) {
+                return nav.IsWalkableWorld(x, y) && nav.IsWalkableWorld(tx, ty) &&
+                       nav.FindPath(x, y, tx, ty, route);
+            };
+            bool allReachable = true;
+            for (const auto& spawn : w.GetSpawnPoints())
+                for (const auto& site : w.GetBombSites())
+                    allReachable &= reaches(spawn.x, spawn.y, site.cx, site.cy);
+            Check(allReachable, "every T and CT spawn has a route to both sites without endpoint snapping");
+            const auto& sites = w.GetBombSites();
+            Check(sites.size() == 2 && reaches(sites[0].cx, sites[0].cy, sites[1].cx, sites[1].cy),
+                  "A to B rotation is possible at floor level");
+        }
+        Check(!w.GetBuyZones().empty() && static_cast<int>(w.GetAreas().size()) == entry.areas,
+              "expansion map metadata matches catalog");
+        CS2DSimulation sim;
+        Check(sim.LoadMapHeadless(PathUtils::ResolveAppPath(entry.tmj), true), "expansion map starts headless match");
+        const auto& table = sim.Tactics();
+        bool anchorsOK = true, slotsOK = true;
+        PathFinder nav;
+        nav.Build(w, 8.f);
+        for (const auto& area : w.GetAreas()) {
+            for (const char* prefix : {"T.", "CT."}) {
+                const auto key = prefix + area.name;
+                const auto* pos = table.Anchor(key);
+                const auto* look = table.Look(key);
+                anchorsOK &= pos && look && !look->empty() &&
+                    w.FindAreaAt(pos->first, pos->second) == area.name &&
+                    nav.IsWalkableWorld(pos->first, pos->second);
+            }
+        }
+        Check(anchorsOK, "both teams have walkable anchors and facing angles in every area");
+        const auto exists = [&](const std::string& name) {
+            const auto resolved = table.ResolveArea(name);
+            return std::any_of(w.GetAreas().begin(), w.GetAreas().end(),
+                [&](const auto& area) { return area.name == resolved; });
+        };
+        for (const auto& [key, formation] : table.slots) {
+            for (const auto& order : formation) {
+                slotsOK &= exists(order.area) && exists(order.lookArea) &&
+                           (!order.util || exists(order.utilArea));
+            }
+        }
+        Check(slotsOK && table.useMapDefaults && table.Slots("T", "Default@-") &&
+              table.Slots("CT", "Default@-") && table.Slots("T", "StackA@A") &&
+              table.Slots("T", "StackB@B") && table.Slots("CT", "RetakeA@A") &&
+              table.Slots("CT", "RetakeB@B"), "map formations resolve all five slots and utility targets");
+    }
+}
 void TestStateMachineAndCreepAndQueries() {
     std::printf("\n===== 2. 五态流转、邻区威胁回潮、高层查询与性能基准 =====\n");
     CS2DWorld w = LoadRealWorld("assets/cs2d/maps/dust_2.tmj");
@@ -214,6 +287,7 @@ void TestSimulationEndToEndAndIsolation() {
 
 int main() {
     TestRealMapsBuildAndAdjacency();
+    TestExpansionMapRuntime();
     TestStateMachineAndCreepAndQueries();
     TestSimulationEndToEndAndIsolation();
 

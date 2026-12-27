@@ -1,4 +1,5 @@
 #pragma once
+#include "CS2D/MapCatalog.hpp"
 #include "Core/Types.hpp"
 #include "Audio/AudioManager.hpp"
 #include "Input/InputManager.hpp"
@@ -70,6 +71,7 @@ private:
     bool  buyMenuOpen_ = false;   // 买枪菜单开关
     bool  buyMenuOpenedThisFrame_ = false; // 开盘当帧抑制同键导航
     bool  showScoreboard_ = false; // Tab 按住显示记分板
+    bool hudHidden_ = false; // Presentation only; gameplay input remains unchanged.
     // 契约 v1 第 4 节：右键 down 边沿在 HandleInput 采集，Engine::Update 只消费一次
     bool  scopeRightClickPending_ = false;
     // 武器图标缓存：GameUI 借用，Engine 负责生命周期（必须早于 SDL_DestroyRenderer）
@@ -136,14 +138,14 @@ private:
     }
 
     // ---- 地图选择 → 加载 → 进入对局 ----
-    // 以地图卡预览图为起点放大到全屏，压黑；LLM 就绪/至少一帧黑屏后再淡入游戏。
+    // 放大地图卡时复用上一张场景快照；加载阶段在真实资源里程碑间呈现进度。
     enum class MatchLoadPhase { None, Zoom, Loading, FadeIn };
     MatchLoadPhase matchLoadPhase_ = MatchLoadPhase::None;
     float        matchLoadElapsed_ = 0.0f;
     float        matchLoadZoomDuration_ = 0.55f;
     float        matchLoadFadeDuration_ = 0.35f;
-    float        matchLoadMinHold_ = 0.30f;
     bool         matchLoadMapStarted_ = false;
+    MatchLoading::Step matchLoadStep_ = MatchLoading::Step::Prepare;
     SDL_Texture* matchZoomTex_ = nullptr;
     float        matchZoomRect_[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     bool         matchZoomRectValid_ = false;
@@ -218,17 +220,18 @@ private:
     MatchMode    mapOverlayMode_ = MatchMode::BombDefusal;
     int          mapOverlaySelected_ = 0;
     int          mapOverlayCount_ = 0;
-    std::array<std::string, 8> mapOverlayNames_;
-    std::array<std::string, 8> mapOverlayTaglines_;
-    std::array<std::string, 8> mapOverlayPaths_;
-    std::array<void*, 8> mapOverlayPreviews_{};
-    std::array<int, 8> mapOverlayCatalogIndex_{};
+    std::array<std::string, kMapCatalogCount> mapOverlayNames_;
+    std::array<std::string, kMapCatalogCount> mapOverlayTaglines_;
+    std::array<std::string, kMapCatalogCount> mapOverlayPaths_;
+    std::array<void*, kMapCatalogCount> mapOverlayPreviews_{};
+    std::array<int, kMapCatalogCount> mapOverlayCatalogIndex_{};
     SDL_Texture* pendingZoomPreviewTex_ = nullptr;
     void OpenMapOverlay(MatchMode mode);
     void FinalizeSideChoice();
     void UpdateSidePopupFade(float dt);
     void BeginMatchLoad(MatchMode mode, const std::string& mapRel, Team team);
     void DrawMatchZoomOverlay();
+    void PresentMatchLoadProgress(MatchLoading::Step step);
 
     // 内部方法
     void HandleInput();
@@ -238,7 +241,7 @@ private:
     bool cachedActionsReady_ = false;
     void StartMatch(MatchMode mode);   // 按模式加载对应地图并开局
     void RestartCurrentMatch();        // 暂停菜单“重新开始”：沿用地图，重置回合
-    void StartMatchWithMap(MatchMode mode, const std::string& mapRel,
+    bool StartMatchWithMap(MatchMode mode, const std::string& mapRel,
                            Team playerTeam = Team::CT);  // 指定地图开局
     // 对局历史
     std::vector<MatchRecord> history_;
@@ -257,8 +260,7 @@ private:
     int   menuBgW_ = 0, menuBgH_ = 0;
     void EnsureMapPreviews();
     bool mapPreviewsAttempted_ = false;
-    void* mapPreviewTex_[8] = {nullptr, nullptr, nullptr, nullptr,
-                             nullptr, nullptr, nullptr, nullptr};  // 地图预览图
+    void* mapPreviewTex_[kMapCatalogCount]{};  // 地图预览图
     void LoadAudioConfig();
     void SaveAudioConfig();
     bool audioConfigLoaded_ = false;

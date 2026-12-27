@@ -44,9 +44,15 @@ default | target="" | tempo=normal | ttl=18~25
 `"area":"X"` 的引用也会一起校验。该清单只用于校验，不会原样送进模型
 （送模型的是 prompt 里的「可选区域」）。
 
-当前三张图的 system prompt 约 3.3k~3.6k tokens；llama-server 以
+首批三张图的 system prompt 约 3.3k~3.6k tokens；llama-server 以
 `-c 8192 --parallel 2` 启动，每槽约 4096 tokens。新增内容时优先精简
 few-shot 和重复描述，别把单图文件堆到超过上下文。
+
+## 扩展地图
+
+六张扩展图各有 17 张五人卡，包含双方默认分兵、保枪、T 中路控制、双点快攻、夹击、假打、守包和 CT 重防、回防。假打卡的 target 指最终目标。下包后 T 使用 StackA 或 StackB，CT 使用 RetakeA 或 RetakeB。资料和单层适配说明见 [SOURCES.md](SOURCES.md)。
+
+修改后运行 `python tools/check_coach_playbooks.py` 和 `python tools/coach/lint_playbook.py --all`，再运行 `area_control_test` 核对引擎加载的站位与目标。修改卡片时同步更新对应 INI 中的槽位。
 
 ## 新增地图
 

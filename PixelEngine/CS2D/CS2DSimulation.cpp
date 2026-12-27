@@ -688,7 +688,18 @@ bool CS2DSimulation::TryPlaceAtSpawn(Player& actor, Team team, bool preferSafe) 
 
     std::vector<Vec2> origins;
     const auto candidates = world_->SpawnsForTeam(team == Team::CT);
-    if (!candidates.empty()) {
+    if (mode_ == MatchMode::DeathMatch && !world_->GetDeathmatchSpawnPoints().empty()) {
+        const auto& points = world_->GetDeathmatchSpawnPoints();
+        origins.reserve(points.size());
+        for (const auto& point : points) origins.push_back({point.x, point.y});
+        // Independent of the player's nominal team. Each spawn uses a fresh
+        // random ordering, preserving the existing terrain/actor safety checks.
+        std::shuffle(origins.begin(), origins.end(), rng_);
+    } else if (mode_ == MatchMode::DeathMatch && !world_->GetSpawnPoints().empty()) {
+        // Compatibility for user-authored maps without a deathmatch layer.
+        for (const auto& point : world_->GetSpawnPoints()) origins.push_back({point.x, point.y});
+        std::shuffle(origins.begin(), origins.end(), rng_);
+    } else if (!candidates.empty()) {
         const auto first = std::uniform_int_distribution<size_t>(0, candidates.size() - 1)(rng_);
         for (size_t i = 0; i < candidates.size(); ++i) {
             const auto& spawn = *candidates[(first + i) % candidates.size()];
@@ -1030,7 +1041,7 @@ void CS2DSimulation::CycleWeaponFor(ActorId actorId, int steps) {
 }
 
 void CS2DSimulation::SwitchWeaponSlotFor(ActorId actorId, int slot, int grenadeIndex) {
-    if (slot < 0 || slot > 4) return;
+    if (slot < 0 || slot > 4 || round_.IsHalftime()) return;
     Player* actorPtr = FindActor(actorId);
     if (!actorPtr || !actorPtr->alive) return;
     Player& actor = *actorPtr;
@@ -1298,7 +1309,9 @@ void CS2DSimulation::StepActors(float dt, const std::vector<std::pair<ActorId, A
 
     UpdateBombItem(dt);
 
-    if (canMove) {
+    if (canMove && IsPractice()) {
+        UpdatePracticeBots(dt);
+    } else if (canMove) {
         UpdateBOTs(dt);
     } else {
         for (auto& actor : actors_) {
@@ -1317,8 +1330,10 @@ void CS2DSimulation::StepActors(float dt, const std::vector<std::pair<ActorId, A
         AccumulateFootstep(actor, positional);
     }
 
-    CoachUpdate(dt);
-    UpdateBotBuy(dt);
+    if (!IsPractice()) {
+        CoachUpdate(dt);
+        UpdateBotBuy(dt);
+    }
 
     if (IsPractice()) UpdatePractice(dt);
     UpdateBullets(dt);

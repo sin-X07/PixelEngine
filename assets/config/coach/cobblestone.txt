@@ -1,0 +1,252 @@
+# PixelEngine 主教练战术库 · 古堡激战
+[areas]
+A_Site B_Site CT_Spawn T_Spawn T_Arch Tower T_Back Outside_Long T_Court T_Fork Long_Entry Statue Fountain_Path Battlements Upper_Court Stable Mid_Entry B_Halls Cliff A_Arch Short Mid_West Mid Broken_Wall Long_Bend A_Side A_Ramp Drop B_Long B_Bend B_Gate Long A_Main A_Courtyard Connector Window Electric Rock Platform Chicken A_Door Truck CT_Alley CT_Link B_Door B_Entrance B_Back Tree Van A_Retreat A_Back Silo B_Arch Bridge
+
+【地图分工】
+T　A 大与短道先后压庭院，先清车位再进后场。主力从 B 长到平台，另一组从落差口经电房到石头，两个入口在喷泉边会合。
+CT　电房盯落差口，石头补枪。丢电房先防窗口切断连接，平台撤到树位。A 回防从车位经出生区入点。
+经济　强起优先在石头和电房打交叉，少人时留一人看连接。
+
+[card] id=cobblestone_T_default
+when: 开局未下包，敌方分布未知
+intent: default
+target:
+tempo: normal
+ttl: 18
+slots:
+0 Entry Long_Entry | look=Battlements
+1 Support Stable | look=Upper_Court
+2 Awper Mid_Entry | look=Mid | hold=offangle
+3 Support B_Halls | look=B_Arch
+4 Lurk Silo | look=B_Halls | hold=passive
+fallback: default
+
+[card] id=cobblestone_T_mid
+when: 未下包，中路可争且两翼有人断后
+intent: default
+target: MID
+tempo: normal
+ttl: 16
+slots:
+0 Entry Mid | look=Broken_Wall | rotate
+1 Support Mid_Entry | look=Mid | rotate
+2 Awper Broken_Wall | look=B_Arch | hold=offangle
+3 Lurk A_Main | look=A_Door | hold=passive
+4 Anchor B_Long | look=B_Bend | hold=anchor
+fallback: default
+
+[card] id=cobblestone_T_rush_a
+when: 未下包，强起或时间紧，A_Door 已清且敌A侧单防
+intent: rush_a
+target: A
+tempo: fast
+ttl: 12
+slots:
+0 Entry A_Back | look=A_Site | util=flash:A_Site
+1 Support A_Door | look=A_Back | util=smoke:Truck
+2 Entry A_Site | look=A_Door | hold=anchor
+3 Support CT_Spawn | look=A_Site | hold=offangle
+4 Lurk A_Main | look=A_Door | hold=passive
+fallback: default
+
+[card] id=cobblestone_T_split_a
+when: 未下包，满起，A_Door 与 Truck 已控
+intent: split_a
+target: A
+tempo: normal
+ttl: 17
+slots:
+0 Entry A_Back | look=A_Site | util=flash:A_Site
+1 Support A_Door | look=A_Back | util=smoke:Truck
+2 Entry CT_Spawn | look=A_Site
+3 Support A_Site | look=Truck | hold=anchor
+4 Lurk Truck | look=CT_Spawn | hold=offangle
+fallback: default
+
+[card] id=cobblestone_T_fake_to_a
+when: 未下包，时间充足，B_Bend 已接触且敌人向B增援
+intent: fake
+target: A
+tempo: normal
+ttl: 18
+slots:
+0 Entry B_Bend | look=Platform | util=he:Platform
+1 Lurk Electric | look=Rock | hold=passive
+2 Entry A_Back | look=A_Site | util=flash:A_Site
+3 Support CT_Spawn | look=A_Site
+4 Support A_Site | look=Truck | hold=anchor
+fallback: default
+
+[card] id=cobblestone_T_postplant_a
+when: 已下包@A，保留交叉视线
+intent: stack_a
+target: A
+tempo: slow
+ttl: 15
+slots:
+0 Anchor A_Door | look=A_Site | hold=anchor
+1 Support A_Back | look=A_Site | hold=offangle
+2 Support CT_Spawn | look=A_Site | hold=offangle
+3 Lurk A_Door | look=A_Site | hold=passive
+4 Support Truck | look=A_Site | hold=passive
+fallback: default
+
+[card] id=cobblestone_T_rush_b
+when: 未下包，强起或时间紧，B_Bend 已清且敌B侧单防
+intent: rush_b
+target: B
+tempo: fast
+ttl: 12
+slots:
+0 Entry Platform | look=B_Site | util=flash:B_Site
+1 Support B_Bend | look=Platform | util=smoke:Tree
+2 Entry B_Site | look=B_Entrance | hold=anchor
+3 Support Rock | look=B_Site | hold=offangle
+4 Lurk B_Long | look=B_Bend | hold=passive
+fallback: default
+
+[card] id=cobblestone_T_split_b
+when: 未下包，满起，Broken_Wall 与 Drop 已控
+intent: split_b
+target: B
+tempo: normal
+ttl: 17
+slots:
+0 Entry Platform | look=B_Site | util=flash:B_Site
+1 Support B_Bend | look=Platform | util=smoke:Tree
+2 Entry Rock | look=B_Site
+3 Support B_Site | look=Tree | hold=anchor
+4 Lurk Electric | look=Rock | hold=offangle
+fallback: default
+
+[card] id=cobblestone_T_fake_to_b
+when: 未下包，时间充足，A_Door 已接触且敌人向A增援
+intent: fake
+target: B
+tempo: normal
+ttl: 18
+slots:
+0 Entry A_Door | look=A_Back | util=he:A_Back
+1 Lurk Truck | look=CT_Spawn | hold=passive
+2 Entry Platform | look=B_Site | util=flash:B_Site
+3 Support Rock | look=B_Site
+4 Support B_Site | look=Tree | hold=anchor
+fallback: default
+
+[card] id=cobblestone_T_postplant_b
+when: 已下包@B，保留交叉视线
+intent: stack_b
+target: B
+tempo: slow
+ttl: 15
+slots:
+0 Anchor B_Entrance | look=B_Site | hold=anchor
+1 Support Platform | look=B_Site | hold=offangle
+2 Support Rock | look=B_Site | hold=offangle
+3 Lurk B_Bend | look=B_Site | hold=passive
+4 Support Tree | look=B_Site | hold=passive
+fallback: default
+
+[card] id=cobblestone_T_save
+when: 开局经济崩且未占点、未下包、人数无优，不强起
+intent: save
+target:
+tempo: slow
+ttl: 20
+slots:
+0 Anchor Cliff | look=A_Arch | hold=passive
+1 Support Tower | look=T_Fork | hold=passive
+2 Lurk Cliff | look=A_Arch | hold=passive
+3 Support Tower | look=T_Fork | hold=passive
+4 Anchor Cliff | look=A_Arch | hold=passive
+fallback: default
+
+[card] id=cobblestone_CT_default
+when: 开局未下包，敌方分布未知
+intent: default
+target:
+tempo: normal
+ttl: 18
+slots:
+0 Anchor A_Back | look=A_Door | hold=anchor
+1 Support A_Ramp | look=Short | hold=offangle
+2 Awper Electric | look=Drop | hold=offangle
+3 Anchor Platform | look=B_Bend | hold=anchor
+4 Support Rock | look=B_Entrance | hold=offangle
+fallback: default
+
+[card] id=cobblestone_CT_stack_a
+when: 未下包，A_Door 多人接触或连续两次主攻A
+intent: stack_a
+target: A
+tempo: normal
+ttl: 16
+slots:
+0 Anchor A_Site | look=A_Back | hold=anchor
+1 Support A_Back | look=A_Door | hold=offangle | util=smoke:A_Door
+2 Awper Truck | look=A_Site | hold=offangle
+3 Support CT_Spawn | look=Truck | hold=passive
+4 Anchor B_Site | look=Platform | hold=anchor
+fallback: default
+
+[card] id=cobblestone_CT_retake_a
+when: 已下包@A，队友到位且时间足够
+intent: retake_a
+target: A
+tempo: fast
+ttl: 12
+slots:
+0 Entry Truck | look=A_Site | util=flash:A_Site
+1 Entry A_Door | look=A_Site
+2 Support A_Site | look=A_Back | hold=anchor
+3 Support A_Back | look=A_Door | hold=offangle | util=smoke:A_Door
+4 Lurk CT_Spawn | look=Truck | hold=offangle | util=molotov:Truck
+fallback: default
+
+[card] id=cobblestone_CT_stack_b
+when: 未下包，B_Bend 多人接触或连续两次主攻B
+intent: stack_b
+target: B
+tempo: normal
+ttl: 16
+slots:
+0 Anchor B_Site | look=Platform | hold=anchor
+1 Support Platform | look=B_Bend | hold=offangle | util=smoke:B_Bend
+2 Awper Tree | look=B_Site | hold=offangle
+3 Support Rock | look=Electric | hold=passive
+4 Anchor A_Site | look=A_Back | hold=anchor
+fallback: default
+
+[card] id=cobblestone_CT_retake_b
+when: 已下包@B，队友到位且时间足够
+intent: retake_b
+target: B
+tempo: fast
+ttl: 12
+slots:
+0 Entry Tree | look=B_Site | util=flash:B_Site
+1 Entry B_Entrance | look=B_Site
+2 Support B_Site | look=Platform | hold=anchor
+3 Support Platform | look=B_Bend | hold=offangle | util=smoke:B_Bend
+4 Lurk Rock | look=Electric | hold=offangle | util=molotov:Electric
+fallback: default
+
+[card] id=cobblestone_CT_save
+when: 开局经济崩且未占点、未下包、人数无优，不强起
+intent: save
+target:
+tempo: slow
+ttl: 20
+slots:
+0 Anchor CT_Alley | look=Connector | hold=passive
+1 Support A_Door | look=A_Site | hold=passive
+2 Lurk Tree | look=B_Site | hold=passive
+3 Support A_Door | look=A_Site | hold=passive
+4 Anchor Tree | look=B_Site | hold=passive
+fallback: default
+
+【决策示例】
+未下包，满起，A_Door 与 Truck 已控
+{"intent":"split_a","target":"A","tempo":"normal","ttl_s":17,"reason":"两路夹A","slots":[{"slot":0,"role":"entry","area":"A_Back","look":"A_Site","util":"flash:A_Site"},{"slot":1,"role":"support","area":"A_Door","look":"A_Back","util":"smoke:Truck"},{"slot":2,"role":"entry","area":"CT_Spawn","look":"A_Site"},{"slot":3,"role":"support","area":"A_Site","look":"Truck","hold":"anchor"},{"slot":4,"role":"lurk","area":"Truck","look":"CT_Spawn","hold":"offangle"}]}
+已下包@B，队友到位且时间足够
+{"intent":"retake_b","target":"B","tempo":"fast","ttl_s":12,"reason":"多人回防B","slots":[{"slot":0,"role":"entry","area":"Tree","look":"B_Site","util":"flash:B_Site"},{"slot":1,"role":"entry","area":"B_Entrance","look":"B_Site"},{"slot":2,"role":"support","area":"B_Site","look":"Platform","hold":"anchor"},{"slot":3,"role":"support","area":"Platform","look":"B_Bend","hold":"offangle","util":"smoke:B_Bend"},{"slot":4,"role":"lurk","area":"Rock","look":"Electric","hold":"offangle","util":"molotov:Electric"}]}

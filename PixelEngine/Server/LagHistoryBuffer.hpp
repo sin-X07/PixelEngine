@@ -65,7 +65,7 @@ public:
             ActorSample s;
             s.id = a.id;
             s.team = a.team;
-            s.spriteKey = a.spriteKey;
+            s.spriteKey = a.AppearanceKey();
             s.weaponSlot = a.weaponSlot;
             s.poseSlot = (a.plantProgress > 0.0f && sim.ActorHasC4(a)) ? 4 : a.weaponSlot;
             s.x = a.x;

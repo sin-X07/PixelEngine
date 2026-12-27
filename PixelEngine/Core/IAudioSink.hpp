@@ -76,10 +76,14 @@ enum class SoundEffect {
     SNIPER_BOLT,
     HEADSHOT,
     HEADSHOT_HELMET,
-    ROUND_WIN,
-    ROUND_LOSS,
+    ROUND_T_WIN,
+    ROUND_CT_WIN,
     RADIO_HE, RADIO_FLASH, RADIO_SMOKE, RADIO_FIRE, RADIO_DECOY,
 };
+
+// Presentation-only environment audio; no network or simulation RNG changes.
+enum class FootstepSurface { Stone, Dirt, Grass, Metal, Wood, Count };
+enum class AmbientProfile { Dry, StoneTown, Green, Industrial, Count };
 
 // 自动武器专用通道：新枪声覆盖上一发，避免通道耗尽后失声
 constexpr int CHANNEL_AUTO_FIRE = 0;
@@ -102,6 +106,14 @@ public:
                                       float listenerX, float listenerY) = 0;
     virtual void PlaySoundAt(SoundEffect effect, float sourceX, float sourceY,
                              float listenerX, float listenerY) = 0;
+    virtual void PlaySurfaceFootstep(FootstepSurface, bool, float x, float y,
+                                    float lx, float ly, bool spatial) {
+        if (spatial) PlaySoundAt(SoundEffect::FOOTSTEP, x, y, lx, ly);
+        else PlaySound(SoundEffect::FOOTSTEP);
+    }
+    virtual void UpdateEnvironmentAudio(AmbientProfile, bool, float) {}
+    virtual void PauseEnvironmentAudio(bool) {}
+    virtual void StopEnvironmentAudio() {}
     virtual void PlayWeaponFire(WeaponId id) = 0;
     virtual void PlayWeaponFireAt(WeaponId id, float sourceX, float sourceY,
                                   float listenerX, float listenerY) = 0;

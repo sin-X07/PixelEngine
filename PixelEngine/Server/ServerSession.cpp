@@ -143,6 +143,8 @@ bool ServerSession::Init(const ServerConfig& config) {
                 p.collisionAngle = s.collisionAngle;
                 p.animState = s.animState;
                 p.animTimer = s.animTimer;
+                p.spriteKey = s.spriteKey;
+                p.poseSlot = s.poseSlot;
                 out.push_back(p);
             }
             return true;
@@ -303,6 +305,8 @@ void ServerSession::Tick(float dt) {
                 p.collisionAngle = s.collisionAngle;
                 p.animState = s.animState;
                 p.animTimer = s.animTimer;
+                p.spriteKey = s.spriteKey;
+                p.poseSlot = s.poseSlot;
                 out.push_back(p);
             }
             return true;

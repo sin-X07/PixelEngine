@@ -207,6 +207,14 @@ void CS2DSimulation::UpdateObjective(float dt) {
         return;
     }
 
+    // Combat is resolved earlier in this simulation tick. If the last CT has
+    // died, elimination wins immediately even if the planted objective's
+    // countdown would also expire during this tick.
+    if (bombPlanted_ && AliveCount(Team::CT) == 0) {
+        CheckWinConditions();
+        return;
+    }
+
     if (!bombPlanted_) {
         for (size_t i = 0; i < actorAi_.size(); ++i) actorAi_[i].defusing = false;
 
@@ -465,6 +473,9 @@ void CS2DSimulation::PlantBomb(float x, float y) {
 }
 
 void CS2DSimulation::DetonateBomb() {
+    // A settled round has no live objective, including the result-display
+    // interval. Never emit a second explosion or begin a new damage wave.
+    if (!bombPlanted_ || round_.IsDecided() || teams_.MatchOver()) return;
     for (size_t i = 0; i < actors_.size(); ++i) {
         actors_[i].defuseProgress = 0.0f;
         actors_[i].plantProgress = 0.0f;

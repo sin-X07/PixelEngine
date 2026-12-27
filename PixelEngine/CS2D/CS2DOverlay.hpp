@@ -68,7 +68,7 @@ public:
     static std::vector<CS2DRenderer::RadarDot> CollectRadarDots(const CS2DGame& game);
 
     // ---- 渲染 ----
-    void Render(CS2DRenderer* renderer, CS2DGame* game, int viewW, int viewH);
+    void Render(CS2DRenderer* renderer, CS2DGame* game, int viewW, int viewH, bool hudVisible = true);
 
     // ---- 供 BuildActions 的 setter ----
     std::function<void(Uint8,Uint8,Uint8,Uint8)> MakeSetCrosshairColor();

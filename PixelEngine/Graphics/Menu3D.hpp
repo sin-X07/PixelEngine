@@ -1,5 +1,6 @@
 #pragma once
 #include "../Core/MenuChickenLimits.hpp"
+#include "../Core/MenuSceneCatalog.hpp"
 #include <SDL2/SDL.h>
 #include <algorithm>
 #include <array>
@@ -36,7 +37,7 @@ public:
     void SetScene(int index, bool immediate = false);
     void SetChickenCount(int count);
     int SceneIndex() const { return sceneIndex_; }
-    SDL_Texture* ScenePreview(int index) const { return scenePreviews_[std::clamp(index, 0, 2)]; }
+    SDL_Texture* ScenePreview(int index) const { return scenePreviews_[std::clamp(index, 0, kMenuSceneCount-1)]; }
     void SetPresentationAspect(float aspect) { presentationAspect_ = std::clamp(aspect, 1.0f, 4.0f); }
 
     // ---- 主菜单 3D 交互 ----
@@ -187,8 +188,8 @@ private:
     float pendingAnimationTime_ = 0.0f;
     std::string lastError_;
 
-    std::array<std::unique_ptr<Menu3DModel>, 3> environments_;
-    std::array<SDL_Texture*, 3> scenePreviews_{};
+    std::array<std::unique_ptr<Menu3DModel>, kMenuSceneCount> environments_;
+    std::array<SDL_Texture*, kMenuSceneCount> scenePreviews_{};
     int sceneIndex_ = 1;
     int displayedScene_ = 1;
     float sceneTransition_ = .5f;

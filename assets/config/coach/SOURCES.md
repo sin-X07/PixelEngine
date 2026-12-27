@@ -1,5 +1,20 @@
 # 战术库来源说明
 
+## 六张单层地图的补充资料（2026-12-27）
+
+参考公开攻略中的分工、控图和转点思路，再按实际入口和掩体编排五人卡。原版上下层动作、烟线和跑图时间未沿用。
+
+| 地图 | 查阅资料 | 在 PixelEngine 中的应用 |
+|---|---|---|
+| 炼狱小镇 | [Dignitas 的 Inferno 指南](https://dignitas.gg/articles/the-weekly-team-dignitas-map-guide-inferno) | 香蕉道前点退到沙袋，听到多人再封口。A 从锅炉口和公寓大坑同步入场。 |
+| 死城之谜 | [Dignitas 的 Cache 中路控制](https://dignitas.gg/articles/conquering-cache-taking-mid-control) 和 [防守配置](https://dignitas.gg/articles/the-weekly-team-dignitas-map-guide-cache) | 白箱经卡车配合 A 厅，通风道经棋盘接 B。防守让白箱和 B 连接分担中路压力。 |
+| 古堡激战 | [Dignitas 的古堡防守](https://dignitas.gg/articles/blogs/CSGO/10531/a-ct-side-guide-to-cobblestone) 和 [PC Gamer 的回防建议](https://www.pcgamer.com/csgo-cobblestone-ct-guide/) | 落差口按平层通路处理，电房与石头交叉。A 大、庭院分别经后场和出生区进入 A。 |
+| 裂变基地 | [Dignitas 的 Nuke 指南](https://dignitas.gg/articles/the-weekly-team-dignitas-map-guide-nuke) | 外场牵制配合内门进 A。冷却廊和红箱通往并列的 B 厂房。 |
+| 河滨高架 | [BoostRoom 的 Overpass 控图与进点](https://boostroom.com/blog/overpass-guide-cs2-b-holds-a-takes-and-connector-control) | 花园、公园分进 A，桥头、排水口分进 B。涵洞末端只用于藏身。 |
+| 北环货场 | [Dignitas 的 Train 指南](https://dignitas.gg/articles/the-weekly-team-dignitas-map-guide-train) | 用常青藤长道和主厅分压 A，维修通道与南仓分压 B。车厢尾端交替掩护。 |
+
+## 首批三张地图与通用规则
+
 本目录下 `_common.txt` 与各 `<mapId>.txt` 均由公开 CS/CS2 IGL 与地图指南**改写**为 PixelEngine intent 枚举（非原文粘贴）。  
 `_common.txt` 只保留与地图无关的总规则；各图文件只写区域别名、T/CT/经济模板与 few-shot。  
 引擎不执行烟雾线，道具细节已压缩为「时机/意图」。查阅日期：2026-10-27（Asia/Shanghai）。

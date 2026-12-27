@@ -26,6 +26,16 @@ public:
     };
     static constexpr float DeathFreezeSeconds = 1.8f;
 
+    // Presentation-only, based on ordered authoritative kill/spawn events.
+    // A streak is an uninterrupted chain of kills in one life.
+    struct DeathmatchStreakView {
+        int current = 0;
+        int best = 0;
+        float feedbackRemaining = 0.0f;
+    };
+    static constexpr float DeathmatchStreakSeconds = 2.0f;
+    const DeathmatchStreakView& GetDeathmatchStreak() const { return deathmatchStreak_; }
+
     struct ActorView {
         float x = 0.0f, y = 0.0f;
         bool alive = false;
@@ -134,6 +144,7 @@ public:
     }
     SpectateMode GetSpectateMode() const { return specMode_; }
     ActorId      GetSpectateTarget() const { return specTarget_; }
+    // Both offline and online live-match spectators are teammate-only.
     void         RequestSpectateToggle() { spectateTogglePending_ = true; }
     const CS2DSimulation::Player* GetSpectatedPlayer(const CS2DSimulation& sim) const;
     std::string GetSpectatedName(const CS2DSimulation& sim) const;
@@ -162,7 +173,8 @@ private:
     friend class CS2DGame;
     friend struct CS2DGameTestAccess;
 
-    ActorId NextTeammateBot(const CS2DSimulation& sim, ActorId from, int dir) const;
+    ActorId NextSpectatableActor(const CS2DSimulation& sim, ActorId from, int dir) const;
+    const CS2DSimulation::Player& FreeSpectatorListener(const CS2DSimulation& sim) const;
 
     struct PendingBolt {
         WeaponId weapon = WeaponId::None;
@@ -187,6 +199,9 @@ private:
     Vec2 shotDirection_{};
     float recoilShake_ = 0.0f;
     bool hitMarkerHeadshot_ = false;
+    DeathmatchStreakView deathmatchStreak_{};
+    std::uint64_t lastDeathmatchKillEvent_ = 0;
+    bool deathmatchLifeEnded_ = false;
     unsigned playerSpawnVersion_ = 0;
     bool  cameraPrepared_ = false, cameraScopeSettled_ = false;
     bool  pendingCameraReset_ = false;

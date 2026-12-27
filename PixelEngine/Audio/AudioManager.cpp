@@ -9,6 +9,11 @@
 
 namespace {
 
+constexpr int kOutdoorAmbienceChannel = kReservedChannels;
+constexpr int kIndoorAmbienceChannel = kReservedChannels + 1;
+constexpr std::array<const char*, 5> kSurfaceNames{"stone", "dirt", "grass", "metal", "wood"};
+constexpr std::array<const char*, 4> kAmbienceNames{"dry", "stone_town", "green", "industrial"};
+
 // 武器 → 枪声素材。每把可射击武器一段「单发」录音：
 // 每颗子弹都会触发一次，素材里若含连发会被听成多打了一枪。
 struct WeaponFireAsset {
@@ -85,6 +90,55 @@ const WeaponSwitchAsset kWeaponSwitchAssets[] = {
     { WeaponClass::ZeusGun,    "assets/audio/switch_pistol.wav" },
 };
 
+// Every equipable weapon has a separate asset (42 distinct recordings).
+// The former category recordings are assigned exclusively where a named take is absent.
+const WeaponFireAsset kWeaponEquipAssets[] = {
+    { WeaponId::Knife,            "assets/audio/switch_knife_v2.wav" },
+    { WeaponId::Glock18,          "assets/audio/switch_pistol.wav" },
+    { WeaponId::USP_S,            "assets/audio/switch_usp.wav" },
+    { WeaponId::P2000,            "assets/audio/switch_p2000.wav" },
+    { WeaponId::DualBerettas,     "assets/audio/switch_dualberettas.wav" },
+    { WeaponId::P250,             "assets/audio/switch_p250.wav" },
+    { WeaponId::FiveSeven,        "assets/audio/switch_fn57.wav" },
+    { WeaponId::Tec9,             "assets/audio/switch_tec9.wav" },
+    { WeaponId::CZ75,             "assets/audio/switch_cz75.wav" },
+    { WeaponId::Deagle,           "assets/audio/switch_deagle.wav" },
+    { WeaponId::R8Revolver,       "assets/audio/switch_r8.wav" },
+    { WeaponId::Zeus,             "assets/audio/switch_zeus.wav" },
+    { WeaponId::MAC10,            "assets/audio/switch_mac10.wav" },
+    { WeaponId::MP9,              "assets/audio/switch_mp9.wav" },
+    { WeaponId::MP7,              "assets/audio/switch_mp7.wav" },
+    { WeaponId::MP5SD,            "assets/audio/switch_smg.wav" },
+    { WeaponId::UMP45,            "assets/audio/switch_ump45.wav" },
+    { WeaponId::P90,              "assets/audio/switch_p90.wav" },
+    { WeaponId::GalilAR,          "assets/audio/switch_galil.wav" },
+    { WeaponId::FAMAS,            "assets/audio/switch_famas.wav" },
+    { WeaponId::AK47,             "assets/audio/switch_ak47.wav" },
+    { WeaponId::M4A4,             "assets/audio/switch_m4a4.wav" },
+    { WeaponId::M4A1S,            "assets/audio/switch_m4a1.wav" },
+    { WeaponId::SG553,            "assets/audio/switch_sg553.wav" },
+    { WeaponId::AUG,              "assets/audio/switch_aug.wav" },
+    { WeaponId::SSG08,            "assets/audio/switch_ssg08.wav" },
+    { WeaponId::AWP,              "assets/audio/switch_awp.wav" },
+    { WeaponId::SCAR20,           "assets/audio/switch_scar20.wav" },
+    { WeaponId::G3SG1,            "assets/audio/switch_g3sg1.wav" },
+    { WeaponId::Nova,             "assets/audio/switch_shotgun.wav" },
+    { WeaponId::XM1014,           "assets/audio/switch_xm1014.wav" },
+    { WeaponId::SawedOff,         "assets/audio/switch_sawedoff.wav" },
+    { WeaponId::MAG7,             "assets/audio/switch_mag7.wav" },
+    { WeaponId::M249,             "assets/audio/switch_mg.wav" },
+    { WeaponId::Negev,            "assets/audio/switch_negev.wav" },
+    { WeaponId::GrenadeHE,        "assets/audio/switch_grenade.wav" },
+    { WeaponId::GrenadeFlash,     "assets/audio/switch_grenade_flash.wav" },
+    { WeaponId::GrenadeSmoke,     "assets/audio/switch_grenade_smoke.wav" },
+    { WeaponId::GrenadeMolotov,   "assets/audio/switch_grenade_molotov.wav" },
+    { WeaponId::GrenadeIncendiary,"assets/audio/switch_grenade_incendiary.wav" },
+    { WeaponId::GrenadeDecoy,     "assets/audio/switch_grenade_decoy.wav" },
+    { WeaponId::C4,               "assets/audio/switch_c4.wav" },
+};
+static_assert(std::size(kWeaponEquipAssets) == static_cast<size_t>(WeaponId::Count) - 1,
+              "Every weapon needs an equip cue");
+
 } // namespace
 
 bool AudioManager::Initialize() {
@@ -101,10 +155,10 @@ bool AudioManager::Initialize() {
         return false;
     }
 
-    Mix_AllocateChannels(kReservedChannels+48);
+    Mix_AllocateChannels(kReservedChannels+2+48);
     // 0 为自动开火，1 为下包，2 为玩家拆包，3–11 为九名 BOT 拆包。
     // 过程音结束后保留通道归属，取消操作时不会停止其他新播放的声音。
-    Mix_ReserveChannels(kReservedChannels);
+    Mix_ReserveChannels(kReservedChannels+2);
     audioInitialized = true;
     IAudioSink::SetActive(this);
 
@@ -157,31 +211,31 @@ bool AudioManager::Initialize() {
         "assets/audio/bomb_planting.wav",
         "assets/audio/bomb_defusing_pliers.wav",
         "assets/audio/bomb_defusing_nopliers.wav",
-        "assets/audio/reload_p2000.mp3",
-        "assets/audio/reload_dualberettas.mp3",
-        "assets/audio/reload_p250.mp3",
-        "assets/audio/reload_fn57.mp3",
-        "assets/audio/reload_tec9.mp3",
-        "assets/audio/reload_cz75.mp3",
-        "assets/audio/reload_r8.mp3",
-        "assets/audio/reload_mac10.mp3",
-        "assets/audio/reload_mp9.mp3",
-        "assets/audio/reload_mp7.mp3",
-        "assets/audio/reload_mp5sd.mp3",
-        "assets/audio/reload_ump45.mp3",
-        "assets/audio/reload_p90.mp3",
-        "assets/audio/reload_famas.mp3",
-        "assets/audio/reload_m4a4.mp3",
-        "assets/audio/reload_sg553.mp3",
-        "assets/audio/reload_aug.mp3",
-        "assets/audio/reload_ssg08.mp3",
-        "assets/audio/reload_scar20.mp3",
-        "assets/audio/reload_g3sg1.mp3",
-        "assets/audio/reload_xm1014.mp3",
-        "assets/audio/reload_sawedoff.mp3",
-        "assets/audio/reload_mag7.mp3",
-        "assets/audio/reload_m249.mp3",
-        "assets/audio/reload_negev.mp3",
+        "assets/audio/reload_p2000_timed.wav",
+        "assets/audio/reload_dualberettas_timed.wav",
+        "assets/audio/reload_p250_timed.wav",
+        "assets/audio/reload_fn57_timed.wav",
+        "assets/audio/reload_tec9_timed.wav",
+        "assets/audio/reload_cz75_timed.wav",
+        "assets/audio/reload_r8_timed.wav",
+        "assets/audio/reload_mac10_timed.wav",
+        "assets/audio/reload_mp9_timed.wav",
+        "assets/audio/reload_mp7_timed.wav",
+        "assets/audio/reload_mp5sd_timed.wav",
+        "assets/audio/reload_ump45_timed.wav",
+        "assets/audio/reload_p90_timed.wav",
+        "assets/audio/reload_famas_timed.wav",
+        "assets/audio/reload_m4a4_timed.wav",
+        "assets/audio/reload_sg553_timed.wav",
+        "assets/audio/reload_aug_timed.wav",
+        "assets/audio/reload_ssg08_timed.wav",
+        "assets/audio/reload_scar20_timed.wav",
+        "assets/audio/reload_g3sg1_timed.wav",
+        "assets/audio/reload_xm1014_timed.wav",
+        "assets/audio/reload_sawedoff_timed.wav",
+        "assets/audio/reload_mag7_timed.wav",
+        "assets/audio/reload_m249_timed.wav",
+        "assets/audio/reload_negev_timed.wav",
     };
     for (size_t i = 0; i < std::size(additionalPaths); ++i) {
         const auto effect = static_cast<SoundEffect>(static_cast<int>(SoundEffect::DEATH) + i);
@@ -213,6 +267,26 @@ bool AudioManager::Initialize() {
     armorHitSound = loadChunk("assets/audio/sfx_armor_hit.wav", "护甲受击");
     dryFireSound = loadChunk("assets/audio/sfx_dryfire.wav", "空仓");
     footstepSound = loadChunk("assets/audio/sfx_footstep.mp3", "脚步");
+    for (std::size_t i = 0; i < footstepVariations_.size(); ++i) {
+        footstepVariations_[i] = loadChunk("assets/audio/sfx_footstep_" +
+            std::to_string(i + 1) + ".wav", "footstep variation", .16, true);
+    }
+    footstepVariationIndex_ = 0;
+    for (size_t surface = 0; surface < surfaceSteps_.size(); ++surface)
+        for (size_t space = 0; space < 2; ++space) {
+            // Outdoor stone deliberately keeps the standard source set.
+            if (surface == 0 && space == 0) continue;
+            for (size_t take = 0; take < 4; ++take)
+                surfaceSteps_[surface][space][take] = loadChunk(
+                    std::string("assets/audio/environment/step_") + kSurfaceNames[surface] +
+                    (space ? "_inside_" : "_outside_") + std::to_string(take + 1) + ".wav",
+                    "surface footstep", .16, true);
+        }
+    surfaceStepIndex_ = {};
+    for (size_t i = 0; i < outdoorAmbience_.size(); ++i)
+        outdoorAmbience_[i] = loadChunk(std::string("assets/audio/environment/ambient_") +
+            kAmbienceNames[i] + ".wav", "outdoor ambience", .045);
+    indoorAmbience_ = loadChunk("assets/audio/environment/ambient_inside.wav", "indoor ambience", .045);
     equipSound = loadChunk("assets/audio/sfx_equip.mp3", "购买装备");
 
     // ---- 战局事件 ----
@@ -237,21 +311,26 @@ bool AudioManager::Initialize() {
     const char* calls[] = {"he", "flash", "smoke", "fire", "decoy"};
     for (int i = 0; i < 5; ++i)
         radio_[i] = loadVoice((std::string("assets/audio/voice_radio_") + calls[i] + ".wav").c_str());
-    roundWinSound = loadVoice("assets/audio/voice_round_win.wav");
-    roundLossSound = loadVoice("assets/audio/voice_round_loss.wav");
+    roundTWinSound = loadVoice("assets/audio/voice_round_t_win.wav");
+    roundCTWinSound = loadVoice("assets/audio/voice_round_ct_win.wav");
     bombPlantSound      = loadChunk("assets/audio/bomb_planted.mp3", "下包");
     bombDefuseSound     = loadChunk("assets/audio/bomb_defused.mp3", "拆包");
     bombBeepSound       = loadChunk("assets/audio/bomb_beep.wav", "C4 滴答");
     daggerSound         = loadChunk("assets/audio/melee_knife.wav", "匕首攻击");
+    for (std::size_t i = 0; i < daggerVariations_.size(); ++i) {
+        daggerVariations_[i] = loadChunk("assets/audio/melee_knife_" +
+            std::to_string(i + 1) + ".wav", "knife attack variation", .16, true);
+    }
+    daggerVariationIndex_ = 0;
 
     // ---- 换弹音效 ----
     reloadGlockSound   = loadChunk("assets/audio/reload_glock.mp3",   "Glock 换弹");
-    reloadUspSound     = loadChunk("assets/audio/reload_usp.mp3",     "USP 换弹");
+    reloadUspSound     = loadChunk("assets/audio/reload_usp_timed.wav",     "USP 换弹");
     reloadDeagleSound  = loadChunk("assets/audio/reload_deagle.mp3",  "Deagle 换弹");
-    reloadGalilSound   = loadChunk("assets/audio/reload_galil.mp3",   "Galil 换弹");
+    reloadGalilSound   = loadChunk("assets/audio/reload_galil_timed.wav",   "Galil 换弹");
     reloadAk47Sound    = loadChunk("assets/audio/reload_ak47.mp3",    "AK47 换弹");
     reloadM4a1Sound    = loadChunk("assets/audio/reload_m4a1.mp3",    "M4A1 换弹");
-    reloadShotgunSound = loadChunk("assets/audio/reload_shotgun.mp3", "霰弹枪换弹");
+    reloadShotgunSound = loadChunk("assets/audio/reload_shotgun_timed.wav", "霰弹枪换弹");
     reloadAwpSound     = loadChunk("assets/audio/reload_awp.mp3",     "AWP 换弹");
 
     // ---- 分武器枪声（单发）----
@@ -261,7 +340,10 @@ bool AudioManager::Initialize() {
         weaponFire_[static_cast<size_t>(asset.id)] = loadChunk(asset.path, asset.path, target);
     }
 
-    // ---- 切枪音效（按武器类别）----
+    // ---- 独立切枪素材；保留类别兜底与原独立拉栓提示 ----
+    for (const auto& asset : kWeaponEquipAssets) {
+        weaponSwitchById_[static_cast<size_t>(asset.id)] = loadChunk(asset.path, asset.path, .16, true);
+    }
     for (const auto& asset : kWeaponSwitchAssets) {
         const size_t idx = static_cast<size_t>(asset.cls);
         if (idx < weaponSwitch_.size()) {
@@ -294,6 +376,10 @@ void AudioManager::Clean() {
         if (c) { Mix_FreeChunk(c); c = nullptr; }
     }
     if (daggerSound) { Mix_FreeChunk(daggerSound); daggerSound = nullptr; }
+    for (auto& clip : daggerVariations_) {
+        if (clip) { Mix_FreeChunk(clip); clip = nullptr; }
+    }
+    daggerVariationIndex_ = 0;
     if (hitSound) { Mix_FreeChunk(hitSound); hitSound = nullptr; }
     if (headshotSound) { Mix_FreeChunk(headshotSound); headshotSound = nullptr; }
     if (headshotHelmetSound) { Mix_FreeChunk(headshotHelmetSound); headshotHelmetSound = nullptr; }
@@ -320,12 +406,24 @@ void AudioManager::Clean() {
     if (fireIgniteSound)     { Mix_FreeChunk(fireIgniteSound);     fireIgniteSound = nullptr; }
     if (decoyExplodeSound)   { Mix_FreeChunk(decoyExplodeSound);   decoyExplodeSound = nullptr; }
     for (auto& clip : radio_) if (clip) { Mix_FreeChunk(clip); clip = nullptr; }
-    if (roundWinSound) { Mix_FreeChunk(roundWinSound); roundWinSound = nullptr; }
-    if (roundLossSound) { Mix_FreeChunk(roundLossSound); roundLossSound = nullptr; }
+    if (roundTWinSound) { Mix_FreeChunk(roundTWinSound); roundTWinSound = nullptr; }
+    if (roundCTWinSound) { Mix_FreeChunk(roundCTWinSound); roundCTWinSound = nullptr; }
     if (bombPlantSound)      { Mix_FreeChunk(bombPlantSound);      bombPlantSound = nullptr; }
     if (bombDefuseSound)     { Mix_FreeChunk(bombDefuseSound);     bombDefuseSound = nullptr; }
     if (bombBeepSound)       { Mix_FreeChunk(bombBeepSound);       bombBeepSound = nullptr; }
     if (footstepSound)       { Mix_FreeChunk(footstepSound);       footstepSound = nullptr; }
+    for (auto& clip : footstepVariations_) {
+        if (clip) { Mix_FreeChunk(clip); clip = nullptr; }
+    }
+    footstepVariationIndex_ = 0;
+    for (auto& surface : surfaceSteps_) for (auto& space : surface)
+        for (auto*& clip : space) if (clip) { Mix_FreeChunk(clip); clip = nullptr; }
+    for (auto*& clip : outdoorAmbience_) if (clip) { Mix_FreeChunk(clip); clip = nullptr; }
+    if (indoorAmbience_) { Mix_FreeChunk(indoorAmbience_); indoorAmbience_ = nullptr; }
+    surfaceStepIndex_ = {};
+    activeAmbience_ = AmbientProfile::Count;
+    outdoorGain_ = indoorGain_ = 0.0f;
+    ambiencePaused_ = false;
     if (armorHitSound)       { Mix_FreeChunk(armorHitSound);       armorHitSound = nullptr; }
     if (dryFireSound) { Mix_FreeChunk(dryFireSound); dryFireSound = nullptr; }
 
@@ -343,6 +441,9 @@ void AudioManager::Clean() {
     for (auto& chunk : weaponFire_) {
         if (chunk) { Mix_FreeChunk(chunk); chunk = nullptr; }
     }
+    for (auto& chunk : weaponSwitchById_) {
+        if (chunk) { Mix_FreeChunk(chunk); chunk = nullptr; }
+    }
     for (auto& chunk : weaponSwitch_) {
         if (chunk) { Mix_FreeChunk(chunk); chunk = nullptr; }
     }
@@ -357,6 +458,7 @@ void AudioManager::Clean() {
 
 void AudioManager::PlayMusic(const std::string& filename) {
     if (!audioInitialized) return;
+    StopEnvironmentAudio();
 
     if (backgroundMusic) {
         Mix_HaltMusic();
@@ -464,8 +566,8 @@ Mix_Chunk* AudioManager::ChunkFor(SoundEffect effect) const {
         case SoundEffect::SMOKE:            return smokeSound;
         case SoundEffect::FIRE_IGNITE:      return fireIgniteSound;
         case SoundEffect::DECOY_EXPLODE:    return decoyExplodeSound;
-        case SoundEffect::ROUND_WIN:        return roundWinSound;
-        case SoundEffect::ROUND_LOSS:       return roundLossSound;
+        case SoundEffect::ROUND_T_WIN:        return roundTWinSound;
+        case SoundEffect::ROUND_CT_WIN:       return roundCTWinSound;
         case SoundEffect::BOMB_PLANT:       return bombPlantSound;
         case SoundEffect::BOMB_DEFUSE:      return bombDefuseSound;
         case SoundEffect::BOMB_BEEP:        return bombBeepSound;
@@ -491,7 +593,110 @@ Mix_Chunk* AudioManager::WeaponFireChunk(WeaponId id) const {
     return weaponFire_[static_cast<size_t>(idx)];
 }
 
+Mix_Chunk* AudioManager::NextFootstepChunk() {
+    // Rotate takes, keeping playback independent of the simulation RNG.
+    // Old asset remains a fallback if a new take is absent.
+    for (std::size_t i = 0; i < footstepVariations_.size(); ++i) {
+        const auto idx = footstepVariationIndex_++ % footstepVariations_.size();
+        if (footstepVariations_[idx]) return footstepVariations_[idx];
+    }
+    return footstepSound;
+}
+
+Mix_Chunk* AudioManager::NextSurfaceStep(FootstepSurface surface, bool enclosed) {
+    const size_t s = static_cast<size_t>(surface), space = enclosed ? 1 : 0;
+    if (s >= surfaceSteps_.size() || (s == 0 && space == 0)) return NextFootstepChunk();
+    auto& takes = surfaceSteps_[s][space];
+    auto& index = surfaceStepIndex_[s][space];
+    for (size_t i = 0; i < takes.size(); ++i)
+        if (auto* chunk = takes[index++ % takes.size()]) return chunk;
+    return NextFootstepChunk();
+}
+
+void AudioManager::PlaySurfaceFootstep(FootstepSurface surface, bool enclosed, float x, float y,
+                                      float lx, float ly, bool spatial) {
+    if (!audioInitialized) return;
+    if (spatial && std::hypot(x-lx, y-ly) >= Tuning::FootstepHearRadius * Tuning::SpatialAudioRangeScale)
+        return;
+    auto* chunk = NextSurfaceStep(surface, enclosed);
+    if (!chunk) return;
+    if (spatial) {
+        PlayChunkAt(chunk, x, y, lx, ly, Tuning::FootstepHearRadius);
+    } else {
+        int channel = Mix_PlayChannel(-1, chunk, 0);
+        if (channel >= 0) {
+            Mix_Volume(channel, effectsLevel_);
+            Mix_SetPanning(channel, 255, 255);
+        }
+    }
+}
+
+void AudioManager::ApplyEnvironmentVolumes() {
+    if (!audioInitialized) return;
+    Mix_Volume(kOutdoorAmbienceChannel, static_cast<int>(std::lround(effectsLevel_ * outdoorGain_)));
+    Mix_Volume(kIndoorAmbienceChannel, static_cast<int>(std::lround(effectsLevel_ * indoorGain_)));
+}
+
+void AudioManager::UpdateEnvironmentAudio(AmbientProfile profile, bool enclosed, float dt) {
+    if (!audioInitialized || ambiencePaused_) return;
+    size_t index = static_cast<size_t>(profile);
+    if (index >= outdoorAmbience_.size()) return;
+    if (activeAmbience_ != profile) {
+        Mix_HaltChannel(kOutdoorAmbienceChannel);
+        outdoorGain_ = 0.0f;
+        activeAmbience_ = profile;
+    }
+    auto startLoop = [](int channel, Mix_Chunk* chunk) {
+        if (!chunk || Mix_Playing(channel)) return;
+        Mix_Volume(channel, 0);
+        Mix_SetPanning(channel, 255, 255);
+        Mix_PlayChannel(channel, chunk, -1);
+    };
+    startLoop(kOutdoorAmbienceChannel, outdoorAmbience_[index]);
+    startLoop(kIndoorAmbienceChannel, indoorAmbience_);
+    const float smooth = 1.0f - std::exp(-std::max(0.0f, dt) * 3.5f);
+    // Keep the atmospheric bed subtle and below intermittent directional cues.
+    outdoorGain_ += ((enclosed ? .06f : .42f) - outdoorGain_) * smooth;
+    indoorGain_ += ((enclosed ? .35f : .015f) - indoorGain_) * smooth;
+    ApplyEnvironmentVolumes();
+}
+
+void AudioManager::PauseEnvironmentAudio(bool paused) {
+    ambiencePaused_ = paused;
+    if (!audioInitialized) return;
+    if (paused) {
+        Mix_Pause(kOutdoorAmbienceChannel);
+        Mix_Pause(kIndoorAmbienceChannel);
+    } else {
+        Mix_Resume(kOutdoorAmbienceChannel);
+        Mix_Resume(kIndoorAmbienceChannel);
+    }
+}
+
+void AudioManager::StopEnvironmentAudio() {
+    if (audioInitialized) {
+        Mix_HaltChannel(kOutdoorAmbienceChannel);
+        Mix_HaltChannel(kIndoorAmbienceChannel);
+    }
+    activeAmbience_ = AmbientProfile::Count;
+    outdoorGain_ = indoorGain_ = 0.0f;
+    ambiencePaused_ = false;
+}
+
+Mix_Chunk* AudioManager::NextDaggerChunk() {
+    // Rotate the short game foley variations independently of gameplay RNG.
+    // Keep the original sound as a fallback for a missing replacement.
+    for (std::size_t i = 0; i < daggerVariations_.size(); ++i) {
+        const auto idx = daggerVariationIndex_++ % daggerVariations_.size();
+        if (daggerVariations_[idx]) return daggerVariations_[idx];
+    }
+    return daggerSound;
+}
+
 Mix_Chunk* AudioManager::WeaponSwitchChunk(WeaponId id) const {
+    const auto weaponIdx = static_cast<size_t>(id);
+    if (id == WeaponId::None || weaponIdx >= weaponSwitchById_.size()) return nullptr;
+    if (weaponSwitchById_[weaponIdx]) return weaponSwitchById_[weaponIdx];
     const size_t idx = static_cast<size_t>(WeaponDB::Get(id).cls);
     if (idx >= weaponSwitch_.size()) return nullptr;
     return weaponSwitch_[idx];
@@ -535,6 +740,7 @@ void AudioManager::PlaySwitchOnChannel(WeaponId id,float x,float y,float lx,floa
 
 int AudioManager::PlayChunkAt(Mix_Chunk* chunk, float sourceX, float sourceY,
                              float listenerX, float listenerY, float range, int channel) {
+    range *= Tuning::SpatialAudioRangeScale;
     if (!audioInitialized || !chunk || (channel < 0 && std::hypot(sourceX-listenerX,sourceY-listenerY)>=range)) return -1;
 
     const int chan = Mix_PlayChannel(channel, chunk, 0);
@@ -621,6 +827,7 @@ void AudioManager::UpdateVolumes() {
     } else {
         Mix_Volume(-1, newEffectsLevel);
     }
+    ApplyEnvironmentVolumes();
 }
 
 void AudioManager::SetMasterVolume(int vol) {
@@ -649,7 +856,10 @@ void AudioManager::SetMuted(bool mute) {
     UpdateVolumes();
 }
 
-void AudioManager::StopEffects() { if (audioInitialized) Mix_HaltChannel(-1); }
+void AudioManager::StopEffects() {
+    if (audioInitialized) Mix_HaltChannel(-1);
+    StopEnvironmentAudio();
+}
 
 void AudioManager::StopChannel(int& channel) {
     if (channel < 0) return;
@@ -665,14 +875,16 @@ void AudioManager::SetChannelPaused(int channel, bool paused) {
 
 int AudioManager::PlaySoundTracked(SoundEffect effect, int channel) {
     if (!audioInitialized) return -1;
-    Mix_Chunk* chunk = ChunkFor(effect);
+    Mix_Chunk* chunk = effect == SoundEffect::FOOTSTEP ? NextFootstepChunk() :
+        (effect == SoundEffect::DAGGER_FIRE || effect == SoundEffect::KATANA_SWING)
+            ? NextDaggerChunk() : ChunkFor(effect);
     if (!chunk) return -1;
     if (effect >= SoundEffect::RADIO_HE && effect <= SoundEffect::RADIO_DECOY) {
         if (ObjectiveVoicePlaying()) return -1;
         channel = kObjectiveVoiceChannel;
     }
     if (channel < 0 && (effect == SoundEffect::BOMB_DEFUSE || effect == SoundEffect::BOMB_PLANT ||
-                        effect == SoundEffect::ROUND_WIN || effect == SoundEffect::ROUND_LOSS))
+                        effect == SoundEffect::ROUND_T_WIN || effect == SoundEffect::ROUND_CT_WIN))
         channel = kObjectiveVoiceChannel;
     const int playingChannel = Mix_PlayChannel(channel, chunk, 0);
     if (playingChannel >= 0) {
@@ -706,10 +918,19 @@ static float SoundRange(SoundEffect effect) {
 
 int AudioManager::PlaySoundTrackedAt(SoundEffect effect, float x, float y,
                                      float listenerX, float listenerY, int channel) {
+    if (effect == SoundEffect::FOOTSTEP || effect == SoundEffect::DAGGER_FIRE ||
+        effect == SoundEffect::KATANA_SWING) {
+        if (!audioInitialized || (channel < 0 && std::hypot(x-listenerX,y-listenerY) >=
+            SoundRange(effect) * Tuning::SpatialAudioRangeScale))
+            return -1;
+        return PlayChunkAt(effect == SoundEffect::FOOTSTEP ? NextFootstepChunk() : NextDaggerChunk(),
+                           x,y,listenerX,listenerY,SoundRange(effect),channel);
+    }
     return PlayChunkAt(ChunkFor(effect),x,y,listenerX,listenerY,SoundRange(effect),channel);
 }
 
 void AudioManager::UpdateTrackedSoundAt(int channel, SoundEffect effect, float x, float y,
                                       float listenerX, float listenerY) {
-    PositionChannel(channel, x, y, listenerX, listenerY, 24.0f, SoundRange(effect));
+    PositionChannel(channel, x, y, listenerX, listenerY, 24.0f,
+                    SoundRange(effect) * Tuning::SpatialAudioRangeScale);
 }

@@ -632,6 +632,7 @@ public:
     struct Training {
         struct Spot { Vec2 position{}, aim{}; bool valid = false; };
         struct Target { Vec2 pos{}, base{}; int hits = 0; };
+        struct BotTarget { ActorId id = kInvalidActorId; Vec2 anchor{}, lateral{0,1}; float angle = 0; };
         struct Mark { int target; float offset; };
         struct Group {
             WeaponId gun = WeaponId::None;
@@ -647,6 +648,8 @@ public:
         WeaponId landingType = WeaponId::None;
         Vec2 landing{}, forward{1,0};
         std::array<Target,3> targets{};
+        std::vector<BotTarget> bots;
+        bool botsMoving = false, infiniteAmmo = false;
         Group group, previous;
         std::vector<Vec2> path;
         std::string hint;
@@ -655,6 +658,14 @@ public:
     const Training& PracticeData() const { return training_; }
     enum class Drill { Save, Restore, Repeat, Clear, Range, Armor, Move, Marks };
     bool PracticeCommand(Drill cmd);
+    static constexpr int MaxPracticeBots = 9;
+    bool AddPracticeBotAt(Vec2 position);
+    bool AddPracticeBotNearby();
+    bool MovePracticeBot(ActorId id, Vec2 position);
+    bool RemovePracticeBot(ActorId id);
+    bool SetPracticeBotsMoving(bool on);
+    bool SetPracticeInfiniteAmmo(bool on);
+    bool ResetPractice();
 
     struct Decoy {
         float x = 0, y = 0, life = 15, nextShot = 0;
@@ -773,6 +784,10 @@ public:
         float collisionAngle = 0.0f;
         int animState = 0;
         float animTimer = 0.0f;
+        // -1 keeps synthetic/legacy lag samplers compatible. The server's
+        // recorded samples carry the exact live sprite row and pose slot.
+        int spriteKey = -1;
+        int poseSlot = -1;
     };
     using LagSampleFn = std::function<bool(float targetTick, std::vector<LagActorPose>& outPoses)>;
 
@@ -828,6 +843,7 @@ public:
     // ---- 世界与几何访问器 ----
     CS2DWorld&             GetWorld()       { return *world_; }
     const CS2DWorld&       GetWorld() const { return *world_; }
+    bool HasWorld() const { return world_ != nullptr; }
     VisibilityQuery&       Visibility()       { return visibility_; }
     const VisibilityQuery& Visibility() const { return visibility_; }
 
@@ -1270,6 +1286,10 @@ protected:
     Training training_;
     void StepGrenade(Grenade& g, float dt, bool preview);
     void UpdatePractice(float dt);
+    void UpdatePracticeBots(float dt);
+    bool PlacePracticeBot(const Training::BotTarget& target);
+    bool PracticeBotPositionValid(const Player& actor, Vec2 position, float angle) const;
+    void ClearPracticeBots();
     bool HitPracticeTarget(Bullet& bullet, float x, float y, float wall);
     void ArchiveGroup();
     bool OpenRange();

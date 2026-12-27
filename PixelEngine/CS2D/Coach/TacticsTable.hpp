@@ -54,6 +54,7 @@ struct TacticsTable {
     int botProfile = 4;
     bool closerHoldShort = false;
     bool closerHoldStandard = false;
+    bool useMapDefaults = false;
     bool loaded = false;
     std::string mapId;
     std::map<std::string,std::string> saveAreas;
@@ -80,6 +81,7 @@ struct TacticsTable {
         loaded = false;
         botProfile = 4;
         closerHoldShort = closerHoldStandard = false;
+        useMapDefaults = false;
         mapId  = id;
         areas.clear();
         slots.clear();
@@ -96,6 +98,7 @@ struct TacticsTable {
 
         closerHoldShort = ini.GetBool("postplant", "CloserHoldShort", false);
         closerHoldStandard = ini.GetBool("postplant", "CloserHoldStandard", false);
+        useMapDefaults = ini.GetBool("formations", "UseMapDefaults", false);
         botProfile = std::clamp(ini.GetInt("perception", "Profile", botProfile), 0, 7);
         for (int d = 0; d < 4; ++d) {
             const std::string section = "perception." + std::to_string(d);

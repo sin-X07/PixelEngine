@@ -1,0 +1,252 @@
+# PixelEngine 主教练战术库 · 河滨高架
+[areas]
+CT_Spawn T_Spawn A_Site B_Site Mid Park_Long Garden_Short Canal_Tunnel Bank Park Fountain Garden Terrace Steps Arcade Plaza Kiosk Benches Market Piers Pump Bridge Drain Bend Quay Depot Riverwalk Plinth Ramp Gate Museum Alley A_Truck A_Park A_Short B_Pillar B_Entry B_Back Water Underpass Sandbags Playground Park_Bend Connector Canal
+
+【地图分工】
+T　公园队等庭院短道到位再进 A。打 B 时一组沿河堤经积水区到排水口，另一组过中路走桥。涵洞尽头无出口，只可藏人。
+CT　连接位负责听庭院和中路，泵房补桥头。排水口被突破时柱后架枪，后场等队友再反清。
+经济　半起可守花坛近角，反经济先排查涵洞和喷泉两侧。
+
+[card] id=riverside_T_default
+when: 开局未下包，敌方分布未知
+intent: default
+target:
+tempo: normal
+ttl: 18
+slots:
+0 Entry Park_Bend | look=Park_Long
+1 Support Terrace | look=Garden_Short
+2 Awper Plaza | look=Mid | hold=offangle
+3 Support Quay | look=Bend
+4 Lurk Kiosk | look=Sandbags | hold=passive
+fallback: default
+
+[card] id=riverside_T_mid
+when: 未下包，中路可争且两翼有人断后
+intent: default
+target: MID
+tempo: normal
+ttl: 16
+slots:
+0 Entry Mid | look=Connector | rotate
+1 Support Plaza | look=Mid | rotate
+2 Awper Connector | look=Steps | hold=offangle
+3 Lurk Park_Long | look=Park | hold=passive
+4 Anchor Bend | look=Water | hold=anchor
+fallback: default
+
+[card] id=riverside_T_rush_a
+when: 未下包，强起或时间紧，Park 已清且敌A侧单防
+intent: rush_a
+target: A
+tempo: fast
+ttl: 12
+slots:
+0 Entry A_Park | look=A_Site | util=flash:A_Site
+1 Support Park | look=A_Park | util=smoke:Bank
+2 Entry A_Site | look=A_Short | hold=anchor
+3 Support Plinth | look=A_Site | hold=offangle
+4 Lurk Park_Long | look=Park | hold=passive
+fallback: default
+
+[card] id=riverside_T_split_a
+when: 未下包，满起，Park 与 Garden_Short 已控
+intent: split_a
+target: A
+tempo: normal
+ttl: 17
+slots:
+0 Entry A_Park | look=A_Site | util=flash:A_Site
+1 Support Park | look=A_Park | util=smoke:Bank
+2 Entry Plinth | look=A_Site
+3 Support A_Site | look=Bank | hold=anchor
+4 Lurk Garden_Short | look=Plinth | hold=offangle
+fallback: default
+
+[card] id=riverside_T_fake_to_a
+when: 未下包，时间充足，Water 已接触且敌人向B增援
+intent: fake
+target: A
+tempo: normal
+ttl: 18
+slots:
+0 Entry Water | look=Drain | util=he:Drain
+1 Lurk Canal | look=Bridge | hold=passive
+2 Entry A_Park | look=A_Site | util=flash:A_Site
+3 Support Plinth | look=A_Site
+4 Support A_Site | look=Bank | hold=anchor
+fallback: default
+
+[card] id=riverside_T_postplant_a
+when: 已下包@A，保留交叉视线
+intent: stack_a
+target: A
+tempo: slow
+ttl: 15
+slots:
+0 Anchor A_Short | look=A_Site | hold=anchor
+1 Support A_Park | look=A_Site | hold=offangle
+2 Support Plinth | look=A_Site | hold=offangle
+3 Lurk Park | look=A_Site | hold=passive
+4 Support Bank | look=A_Site | hold=passive
+fallback: default
+
+[card] id=riverside_T_rush_b
+when: 未下包，强起或时间紧，Water 已清且敌B侧单防
+intent: rush_b
+target: B
+tempo: fast
+ttl: 12
+slots:
+0 Entry Drain | look=B_Site | util=flash:B_Site
+1 Support Water | look=Drain | util=smoke:Pump
+2 Entry B_Site | look=B_Back | hold=anchor
+3 Support Bridge | look=B_Site | hold=offangle
+4 Lurk Bend | look=Water | hold=passive
+fallback: default
+
+[card] id=riverside_T_split_b
+when: 未下包，满起，Mid 可过桥且 Water 已控
+intent: split_b
+target: B
+tempo: normal
+ttl: 17
+slots:
+0 Entry Drain | look=B_Site | util=flash:B_Site
+1 Support Water | look=Drain | util=smoke:Pump
+2 Entry Bridge | look=B_Site
+3 Support B_Site | look=Pump | hold=anchor
+4 Lurk Canal | look=Bridge | hold=offangle
+fallback: default
+
+[card] id=riverside_T_fake_to_b
+when: 未下包，时间充足，Park 已接触且敌人向A增援
+intent: fake
+target: B
+tempo: normal
+ttl: 18
+slots:
+0 Entry Park | look=A_Park | util=he:A_Park
+1 Lurk Garden_Short | look=Plinth | hold=passive
+2 Entry Drain | look=B_Site | util=flash:B_Site
+3 Support Bridge | look=B_Site
+4 Support B_Site | look=Pump | hold=anchor
+fallback: default
+
+[card] id=riverside_T_postplant_b
+when: 已下包@B，保留交叉视线
+intent: stack_b
+target: B
+tempo: slow
+ttl: 15
+slots:
+0 Anchor B_Back | look=B_Site | hold=anchor
+1 Support Drain | look=B_Site | hold=offangle
+2 Support Bridge | look=B_Site | hold=offangle
+3 Lurk Water | look=B_Site | hold=passive
+4 Support Pump | look=B_Site | hold=passive
+fallback: default
+
+[card] id=riverside_T_save
+when: 开局经济崩且未占点、未下包、人数无优，不强起
+intent: save
+target:
+tempo: slow
+ttl: 20
+slots:
+0 Anchor Fountain | look=Park_Bend | hold=passive
+1 Support Underpass | look=Canal_Tunnel | hold=passive
+2 Lurk Fountain | look=Park_Bend | hold=passive
+3 Support Underpass | look=Canal_Tunnel | hold=passive
+4 Anchor Fountain | look=Park_Bend | hold=passive
+fallback: default
+
+[card] id=riverside_CT_default
+when: 开局未下包，敌方分布未知
+intent: default
+target:
+tempo: normal
+ttl: 18
+slots:
+0 Anchor A_Truck | look=A_Site | hold=anchor
+1 Support Plinth | look=Garden_Short | hold=offangle
+2 Awper Connector | look=Ramp | hold=offangle
+3 Anchor B_Pillar | look=Bridge | hold=anchor
+4 Support B_Entry | look=Drain | hold=offangle
+fallback: default
+
+[card] id=riverside_CT_stack_a
+when: 未下包，Park 多人接触或连续两次主攻A
+intent: stack_a
+target: A
+tempo: normal
+ttl: 16
+slots:
+0 Anchor A_Site | look=A_Park | hold=anchor
+1 Support A_Park | look=Park | hold=offangle | util=smoke:Park
+2 Awper Bank | look=A_Site | hold=offangle
+3 Support Plinth | look=Garden_Short | hold=passive
+4 Anchor B_Site | look=Drain | hold=anchor
+fallback: default
+
+[card] id=riverside_CT_retake_a
+when: 已下包@A，队友到位且时间足够
+intent: retake_a
+target: A
+tempo: fast
+ttl: 12
+slots:
+0 Entry Bank | look=A_Site | util=flash:A_Site
+1 Entry A_Short | look=A_Site
+2 Support A_Site | look=A_Park | hold=anchor
+3 Support A_Park | look=Park | hold=offangle | util=smoke:Park
+4 Lurk Plinth | look=Garden_Short | hold=offangle | util=molotov:Garden_Short
+fallback: default
+
+[card] id=riverside_CT_stack_b
+when: 未下包，Water 多人接触或连续两次主攻B
+intent: stack_b
+target: B
+tempo: normal
+ttl: 16
+slots:
+0 Anchor B_Site | look=Drain | hold=anchor
+1 Support Drain | look=Water | hold=offangle | util=smoke:Water
+2 Awper Pump | look=B_Site | hold=offangle
+3 Support Bridge | look=Canal | hold=passive
+4 Anchor A_Site | look=A_Park | hold=anchor
+fallback: default
+
+[card] id=riverside_CT_retake_b
+when: 已下包@B，队友到位且时间足够
+intent: retake_b
+target: B
+tempo: fast
+ttl: 12
+slots:
+0 Entry Pump | look=B_Site | util=flash:B_Site
+1 Entry B_Back | look=B_Site
+2 Support B_Site | look=Drain | hold=anchor
+3 Support Drain | look=Water | hold=offangle | util=smoke:Water
+4 Lurk Bridge | look=Canal | hold=offangle | util=molotov:Canal
+fallback: default
+
+[card] id=riverside_CT_save
+when: 开局经济崩且未占点、未下包、人数无优，不强起
+intent: save
+target:
+tempo: slow
+ttl: 20
+slots:
+0 Anchor Museum | look=Bank | hold=passive
+1 Support A_Short | look=A_Site | hold=passive
+2 Lurk Pump | look=B_Site | hold=passive
+3 Support A_Short | look=A_Site | hold=passive
+4 Anchor Pump | look=B_Site | hold=passive
+fallback: default
+
+【决策示例】
+未下包，满起，Park 与 Garden_Short 已控
+{"intent":"split_a","target":"A","tempo":"normal","ttl_s":17,"reason":"两路夹A","slots":[{"slot":0,"role":"entry","area":"A_Park","look":"A_Site","util":"flash:A_Site"},{"slot":1,"role":"support","area":"Park","look":"A_Park","util":"smoke:Bank"},{"slot":2,"role":"entry","area":"Plinth","look":"A_Site"},{"slot":3,"role":"support","area":"A_Site","look":"Bank","hold":"anchor"},{"slot":4,"role":"lurk","area":"Garden_Short","look":"Plinth","hold":"offangle"}]}
+已下包@B，队友到位且时间足够
+{"intent":"retake_b","target":"B","tempo":"fast","ttl_s":12,"reason":"多人回防B","slots":[{"slot":0,"role":"entry","area":"Pump","look":"B_Site","util":"flash:B_Site"},{"slot":1,"role":"entry","area":"B_Back","look":"B_Site"},{"slot":2,"role":"support","area":"B_Site","look":"Drain","hold":"anchor"},{"slot":3,"role":"support","area":"Drain","look":"Water","hold":"offangle","util":"smoke:Water"},{"slot":4,"role":"lurk","area":"Bridge","look":"Canal","hold":"offangle","util":"molotov:Canal"}]}

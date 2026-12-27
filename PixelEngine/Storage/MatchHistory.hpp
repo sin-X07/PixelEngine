@@ -38,8 +38,10 @@ namespace MatchHistory {
 
 struct PersonalBest {
     int shortKills = 0, longKills = 0, bestDamage = 0;
+    int deathmatchStreak = 0;
     bool defuse = false, clutch = false, lineup = false;
     bool Update(const MatchRecord& record);
+    bool UpdateDeathmatchStreak(int streak);
     void Save(const std::string& path) const;
     void Load(const std::string& path);
 };

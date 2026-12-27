@@ -16,12 +16,14 @@
 | `voice_radio_smoke.wav` | Smoke out! | `tSPFI9E6Oyd9GljROTgk` |
 | `voice_radio_fire.wav` | Incendiary out! | `O8SDOKbFzRrBIk3H32tg` |
 | `voice_radio_decoy.wav` | Decoy out! | `pdTQcnjb30U9xk2pf1ED` |
+| `voice_round_t_win.wav` | Terrorists win. | `JtZpu83TR0Q7Tu0YlpXe` |
+| `voice_round_ct_win.wav` | Counter-terrorists win. | `P1q6Xlv10ce49Y2SfPIY` |
 | `voice_round_win.wav` | Round won. | `G7BJJGnrdLlz6PFTwWkp` |
 | `voice_round_loss.wav` | Round lost. | `tgtHliJ5nR7JoksJwqx6` |
 
 运行 `py tools/import_elevenlabs_radio.py --help` 查看输入约定。导入器用 FFmpeg 裁剪首尾、微调语速、带通滤波、压缩和统一响度。
 
-配音接口使用同目录的 `voice_round_win.wav` 和 `voice_round_loss.wav`，分别按本地玩家所在队伍的胜负播放。
+回合结算按实际获胜阵营播放。T 方和 CT 方各使用一条 Daniel 的独立录音。旧版 `voice_round_win.wav` 和 `voice_round_loss.wav` 仅保留为历史素材。使用 `py tools/import_elevenlabs_radio.py <takes> --round-only` 可单独导入两条结算音频。
 建议使用 44.1 kHz、16 位 PCM，单句控制在 1 秒左右。重新启动时载入，未提供的音频保持静音。
 下包或拆包提示仍在播放时，回合播报会稍后响起。
 
@@ -92,7 +94,7 @@ CC BY 4.0 素材在使用时需保留署名。本项目通过本文件与
 
 ## 切枪音效（`switch_*.wav`）
 
-按武器类别取段，素材来自 **Freesound**，全部为 **CC0 1.0（公共领域）**，
+下表为原类别兜底素材，来自 **Freesound**，按原项目记录为 **CC0 1.0（公共领域）**。
 裁剪为 44.1kHz / 16bit / 单声道、峰值 -1 dBFS。原始下载与候选素材见
 `prev_assets/weapon_switch_sounds/`。
 
@@ -107,6 +109,8 @@ CC BY 4.0 素材在使用时需保留署名。本项目通过本文件与
 | `switch_knife.wav` | Knife Draw by neilsher | https://freesound.org/s/411741/ |
 | `switch_grenade.wav` | Equip Item, Weapon or Armor (metallic) by harrisonlace | https://freesound.org/s/829499/ |
 | `switch_c4.wav` | Equip Item, Weapon or Armor (metallic) by harrisonlace | https://freesound.org/s/829499/ |
+
+现已接入仓库中 42 段不同的切换录音，每个可装备武器/道具使用独立素材。6 项尚无同名取样的武器分别独占既有手枪、冲锋枪、步枪、霰弹枪、机枪及手雷拟音（Glock、MP5SD、AK、Nova、M249、HE），不再与其他武器共用。其余按已有文件名对应，加载时统一短时响度；原狙击拉栓声保持独立。未重新核实每段命名录音的录制型号和许可，公开发行前应核对来源。
 
 ## 主菜单音乐（`music_menu*.ogg`）
 
@@ -151,3 +155,26 @@ CC BY 4.0 素材在使用时需保留署名。本项目通过本文件与
 
 `reload_*`、`throw_*`、`fx_flash`、`fx_smoke`、`bomb_*`、`round_*`、`sfx_*`
 为项目原有素材，本次只做了统一重命名，未改变内容。
+
+## Footstep variants (interim)
+
+`sfx_footstep_1.wav` through `sfx_footstep_4.wav` are edited variations of the existing project asset `sfx_footstep.mp3` made with `tools/prepare_footstep_variants.py`. They are single footfalls with an extended recorded tail; no new external source or AI model was used. The original asset is unchanged. ElevenLabs generation remains pending until the existing service connection is available.
+
+## Surface footsteps and atmosphere (2026-12-27)
+
+`environment/step_*.wav` are 36 single-footfall material/room variants (0.260 s, 44.1 kHz PCM), derived from the existing four `sfx_footstep_N.wav` takes with original synthesized contact textures and short room reflections. Outdoor stone keeps the existing four takes unchanged. The five `environment/ambient_*.wav` files are original procedural non-musical environmental noise loops (12 s, 44.1 kHz PCM) for dry wind, stone-town air, green rustle, industrial rumble and interior room tone. No recording download, third-party model, musical work or paid service was used. Regenerate all derived takes after the planned ElevenLabs source update with `tools/prepare_environment_audio.py`.
+
+## AK-specific switch foley (2026-12-27)
+
+`switch_ak47.wav` is a 0.335-second edit using the project's existing `sfx_equip.mp3` and `sfx_pickup.wav` recordings. The original generic rifle clip `switch_rifle.wav` remains unchanged as the class fallback; the AK47-specific route uses only this new composite. No externally downloaded content or third-party generation was used. The source recordings remain unchanged, and the edit script and prior clip are backed up in `build-evidence/ak-switch-refine-20261227`.
+
+## 2026-12-27 游戏音效重制（SSG08 / 匕首）
+
+- `fire_ssg08.wav`：从项目现有已署名的 `fire_g3sg1.wav`、`fire_famas.wav`、`fire_awp.wav` 混音制作的独立 0.375 秒游戏音效，非新实录或 ElevenLabs 输出。来源文件未修改，旧版及流程备份见 `build-evidence/ssg08-audio-refine-20261227/`。
+- `switch_knife_v2.wav`：项目现有 `switch_knife.wav`（Knife Draw / neilsher）、`sfx_equip.mp3` 与 `sfx_pickup.wav` 的短促处理组合，新版 0.300 秒；原素材保留。
+- `melee_knife_1.wav`、`melee_knife_2.wav`、`melee_knife_3.wav`：原有 `melee_knife.wav`（knife_slice）剪辑和原创非音乐程序化宽带拟音组合，各 0.240 / 0.270 / 0.290 秒，作为游戏的三种独立挥刀音效，不含命中提示音。源素材保留；工具 `tools/prepare_knife_audio.py`，备份和 PCM 审计见 `build-evidence/knife-audio-20261227/`。
+- 本轮未使用第三方音频生成服务或下载外部音源。
+
+### 换弹音效游戏时长重制（2026-12-27）
+
+28 个 `reload_*_timed.wav` 由项目现有已署名 `reload_*.mp3` 进行保留音高的时间调整或保留瞬态的拟音重剪；长而稀疏的音效增加少量项目原有 `sfx_equip.mp3` / `sfx_pickup.wav` 的纹理。非 ElevenLabs 新生成。44.1 kHz 单声道 PCM，长度按 WeaponDB 的游戏 `reloadTime` 匹配至单采样精度；实际尾音结束距目标不超过 50ms。原 MP3 全部未修改，5 个原本匹配的路由不替换。复现工具 `tools/retime_reload_sfx.py`、审计及源/输出 SHA256：`build-evidence/reload-audio-20261227/audit.csv`。

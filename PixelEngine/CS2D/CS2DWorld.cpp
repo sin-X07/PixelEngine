@@ -13,6 +13,7 @@ bool CS2DWorld::Build(const CS2DMapData& data) {
 
     // 同一个 CS2DWorld 可能在换图时复用，先清空上一张图的所有运行时数据。
     spawnPoints_.clear();
+    deathmatchSpawnPoints_.clear();
     bombSites_.clear();
     areas_.clear();
     buyZones_.clear();
@@ -137,6 +138,7 @@ bool CS2DWorld::Build(const CS2DMapData& data) {
     };
 
     auto kindFromName = [](const std::string& n) -> std::string {
+        if (n == "spawn_dm" || n == "spawn_deathmatch" || n == "deathmatch_spawn") return "spawn_dm";
         if (n == "spawn_t" || n == "spawnt" || n == "spawn_terrorist") return "spawn_t";
         if (n == "spawn_ct"  || n == "spawnct")                        return "spawn_ct";
         if (n == "spawn" || n == "spawns" || n == "spawnpoint" ||
@@ -161,9 +163,13 @@ bool CS2DWorld::Build(const CS2DMapData& data) {
         for (const auto& obj : ol.objects) {
             std::string kind = toLower(obj.type);
             if (kind.empty()) kind = layerKind;
+            if (layerKind == "spawn_dm" || kind == "spawn_deathmatch" || kind == "deathmatch_spawn")
+                kind = "spawn_dm";
             if (kind.empty()) continue;
 
-            if (kind == "spawnpoint" || kind == "spawn" ||
+            if (kind == "spawn_dm") {
+                deathmatchSpawnPoints_.push_back({obj.x, obj.y, false, false});
+            } else if (kind == "spawnpoint" || kind == "spawn" ||
                 kind == "spawn_t" || kind == "spawn_ct") {
                 SpawnPoint sp;
                 sp.x = obj.x;

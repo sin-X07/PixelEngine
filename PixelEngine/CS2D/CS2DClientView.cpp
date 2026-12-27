@@ -1,5 +1,6 @@
 #include "CS2DClientView.hpp"
 #include "Tuning.hpp"
+#include "EnvironmentAudio.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -9,6 +10,7 @@ CS2DClientView::CS2DClientView() {
 }
 
 void CS2DClientView::OnNewMatchReset(const CS2DSimulation& sim, IAudioSink* audio) {
+    if (auto* sink = audio ? audio : audioSink_) sink->StopEnvironmentAudio();
     StopObjectiveAudio(audio);
     StopActionAudio(audio);
     pendingBolts_ = {};
@@ -21,6 +23,9 @@ void CS2DClientView::OnNewMatchReset(const CS2DSimulation& sim, IAudioSink* audi
     recoilShake_ = 0;
     announcement_.clear();
     announcementTimer_ = 0.0f;
+    deathmatchStreak_ = {};
+    lastDeathmatchKillEvent_ = 0;
+    deathmatchLifeEnded_ = false;
     radioVoiceCooldown_ = 0; radioMessages_.clear();
     objectiveVoiceRemaining_ = 0.0f;
     pendingRoundWinner_ = Team::None;
@@ -33,6 +38,7 @@ void CS2DClientView::OnNewMatchReset(const CS2DSimulation& sim, IAudioSink* audi
 
 void CS2DClientView::OnLocalActorSpawned(const CS2DSimulation& sim) {
     ++playerSpawnVersion_;
+    deathmatchLifeEnded_ = false;
     recoilShake_ = 0.0f;
     shotDirection_ = {};
     aimFollowsPlayer_ = false;
@@ -55,6 +61,7 @@ void CS2DClientView::OnLocalActorSpawned(const CS2DSimulation& sim) {
 }
 
 void CS2DClientView::BeginTick(float dt, CS2DSimulation& sim, const ActorInput* localInput) {
+    deathmatchStreak_.feedbackRemaining = std::max(0.0f, deathmatchStreak_.feedbackRemaining - dt);
     if (!sim.LocalActor().alive)
         deathPresentation_.remaining = std::max(0.0f, deathPresentation_.remaining - dt);
     radioVoiceCooldown_ = std::max(0.f, radioVoiceCooldown_ - dt);
@@ -64,8 +71,8 @@ void CS2DClientView::BeginTick(float dt, CS2DSimulation& sim, const ActorInput* 
     objectiveVoiceRemaining_ = std::max(0.0f, objectiveVoiceRemaining_ - dt);
     if (pendingRoundWinner_ != Team::None && objectiveVoiceRemaining_ <= 0.0f &&
         (!audioSink_ || !audioSink_->ObjectiveVoicePlaying())) {
-        if (audioSink_) audioSink_->PlaySound(pendingRoundWinner_ == sim.LocalActor().team
-            ? SoundEffect::ROUND_WIN : SoundEffect::ROUND_LOSS);
+        if (audioSink_) audioSink_->PlaySound(pendingRoundWinner_ == Team::T
+            ? SoundEffect::ROUND_T_WIN : SoundEffect::ROUND_CT_WIN);
         pendingRoundWinner_ = Team::None;
     }
     dryFireHintTimer_ = std::max(0.0f, dryFireHintTimer_ - dt);
@@ -125,6 +132,13 @@ void CS2DClientView::BeginTick(float dt, CS2DSimulation& sim, const ActorInput* 
 
 void CS2DClientView::EndTick(float dt, const CS2DSimulation& sim, bool canMove) {
     UpdateSpectatorState(sim);
+    if (audioSink_ && sim.HasWorld()) {
+        if (sim.IsMatchOver()) audioSink_->StopEnvironmentAudio();
+        else {
+            const auto environment = EnvironmentAudio::At(sim.GetWorld(), ListenerX(sim), ListenerY(sim));
+            audioSink_->UpdateEnvironmentAudio(environment.profile, environment.enclosed, dt);
+        }
+    }
     for (int id=0;id<kMaxActors;++id) {
         if (!playingReload_[id]) continue;
         const auto* actor=sim.FindActor(id);
@@ -246,7 +260,9 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                     int ch=kActionChannelBase+ev.actorId;
                     if (sink) sink->StopChannel(ch);
                 }
-                if (audio && ev.weapon != WeaponId::None) {
+                // Network events can arrive while the halftime presentation
+                // is still on screen. Don't leak hidden equip sounds into it.
+                if (audio && !sim.IsHalftime() && ev.weapon != WeaponId::None) {
                     if (ev.actorId >= 0 && ev.actorId < kMaxActors)
                         audio->PlaySwitchOnChannel(ev.weapon,ev.x,ev.y,lx,ly,isLocalActor,kActionChannelBase+ev.actorId);
                 }
@@ -330,6 +346,22 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 break;
             }
             case SimEventType::KillFeed: {
+                if (sim.IsDeathMatch() && localId != kInvalidActorId &&
+                    (isLocalActor || ev.targetId == localId) &&
+                    (ev.killEventId == 0 || ev.killEventId > lastDeathmatchKillEvent_)) {
+                    lastDeathmatchKillEvent_ = std::max(lastDeathmatchKillEvent_, ev.killEventId);
+                    // Death (including self/environment) ends the streak. A posthumous
+                    // kill is still a scoreboard kill, but cannot extend a life streak.
+                    if (ev.targetId == localId) {
+                        deathmatchStreak_.current = 0;
+                        deathmatchStreak_.feedbackRemaining = 0.0f;
+                        deathmatchLifeEnded_ = true;
+                    } else if (isLocalActor && ev.targetId != kInvalidActorId && !deathmatchLifeEnded_) {
+                        const int streak = ++deathmatchStreak_.current;
+                        deathmatchStreak_.best = std::max(deathmatchStreak_.best, streak);
+                        if (streak >= 2) deathmatchStreak_.feedbackRemaining = DeathmatchStreakSeconds;
+                    }
+                }
                 if (ev.targetId >=0 && ev.targetId < kMaxActors) {
                     int ch=kActionChannelBase+ev.targetId;
                     if (sink) sink->StopChannel(ch);
@@ -508,9 +540,10 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 if (!audio) break;
                 const int steps = std::max(0, ev.intParam);
                 const bool spatial = (ev.actorId != kInvalidActorId) ? !isLocalActor : ev.flagA;
+                const auto ground = sim.HasWorld()
+                    ? EnvironmentAudio::At(sim.GetWorld(), ev.x, ev.y) : EnvironmentAudio::Sample{};
                 for (int i = 0; i < steps; ++i) {
-                    if (spatial) audio->PlaySoundAt(SoundEffect::FOOTSTEP, ev.x, ev.y, lx, ly);
-                    else audio->PlaySound(SoundEffect::FOOTSTEP);
+                    audio->PlaySurfaceFootstep(ground.surface, ground.enclosed, ev.x, ev.y, lx, ly, spatial);
                 }
                 break;
             }
@@ -549,10 +582,9 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                         radioVoiceCooldown_ = 0; radioMessages_.clear();
                         const Team viewerTeam = sim.LocalActor().team;
                         if (ev.team != Team::None) {
-                            const bool won = ev.team == viewerTeam;
                             if (audio && viewerTeam != Team::None && !sim.IsPractice()) {
                                 if (objectiveVoiceRemaining_ > 0.0f || audio->ObjectiveVoicePlaying()) pendingRoundWinner_ = ev.team;
-                                else audio->PlaySound(won ? SoundEffect::ROUND_WIN : SoundEffect::ROUND_LOSS);
+                                else audio->PlaySound(ev.team == Team::T ? SoundEffect::ROUND_T_WIN : SoundEffect::ROUND_CT_WIN);
                             }
                             announcement_ = ev.team == Team::T ? "Terrorists Win" : "Counter-Terrorists Win";
                             announcementTimer_ = 2.4f;
@@ -596,6 +628,7 @@ void CS2DClientView::SetObjectiveAudioPaused(bool paused, IAudioSink* audio) {
     if (audio) audioSink_ = audio;
     IAudioSink* sink = audio ? audio : (audioSink_ ? audioSink_ : IAudioSink::Active());
     if (!sink) return;
+    sink->PauseEnvironmentAudio(paused);
     for (int id=0;id<kMaxActors;++id) sink->SetChannelPaused(kActionChannelBase+id,paused);
     for (int ch : plantingChannels_) {
         if (ch >= 0) sink->SetChannelPaused(ch, paused);
@@ -893,17 +926,20 @@ float CS2DClientView::ScopeCameraShiftForZoom(float zoom) {
 // 观察者子系统
 // ============================================================================
 
-ActorId CS2DClientView::NextTeammateBot(const CS2DSimulation& sim, ActorId from, int dir) const {
+ActorId CS2DClientView::NextSpectatableActor(const CS2DSimulation& sim, ActorId from, int dir) const {
     const auto& actors = sim.GetActors();
     const int n = static_cast<int>(actors.size());
     if (n <= 0) return kInvalidActorId;
     const Team myTeam = sim.LocalActor().team;
     const ActorId localId = sim.GetLocalActorId();
-    const int start = (from >= 0 && from < n) ? from : -1;
+    if (dir == 0) return kInvalidActorId;
+    dir = dir < 0 ? -1 : 1;
+    const int start = (from >= 0 && from < n) ? from : (dir < 0 ? n : -1);
     for (int step = 1; step <= n; ++step) {
         const ActorId idx = ((start + dir * step) % n + n) % n;
         const auto& a = actors[static_cast<size_t>(idx)];
-        if (idx != localId && a.IsActive() && a.alive && a.team == myTeam) {
+        if (idx != localId && a.IsActive() && a.alive && a.netVisible &&
+            myTeam != Team::None && a.team == myTeam) {
             return idx;
         }
     }
@@ -913,7 +949,8 @@ ActorId CS2DClientView::NextTeammateBot(const CS2DSimulation& sim, ActorId from,
 const CS2DSimulation::Player* CS2DClientView::GetSpectatedPlayer(const CS2DSimulation& sim) const {
     if (specMode_ == SpectateMode::Follow && !IsDeathFreeze(sim)) {
         const auto* p = sim.FindActor(specTarget_);
-        if (p && p->IsActive() && p->alive && p->id != sim.GetLocalActorId()) return p;
+        if (p && p->IsActive() && p->alive && p->netVisible && p->id != sim.GetLocalActorId() &&
+            p->team != Team::None && p->team == sim.LocalActor().team) return p;
     }
     return nullptr;
 }
@@ -924,7 +961,6 @@ std::string CS2DClientView::GetSpectatedName(const CS2DSimulation& sim) const {
         if (!p->name.empty()) return p->name;
         return (p->IsHuman() ? "P" : "BOT#") + std::to_string(p->id);
     }
-    if (specTarget_ != kInvalidActorId) return "BOT#" + std::to_string(specTarget_);
     return "-";
 }
 
@@ -934,7 +970,7 @@ void CS2DClientView::SpectatorBegin(const CS2DSimulation& sim) {
     const auto& local = sim.LocalActor();
     specFreeX_ = local.x;
     specFreeY_ = local.y;
-    specTarget_ = NextTeammateBot(sim, kInvalidActorId, +1);
+    specTarget_ = NextSpectatableActor(sim, kInvalidActorId, +1);
     UpdateSpectatorState(sim);
 }
 
@@ -953,10 +989,9 @@ void CS2DClientView::UpdateSpectatorState(const CS2DSimulation& sim) {
         return;
     }
     if (specMode_ == SpectateMode::Bomb) {
-        if (sim.AliveCount(local.team) == 0 &&
-            (sim.IsBombPlanted() || sim.IsBombWaveActive() || sim.IsRoundDecided())) {
-            return;
-        }
+        // Keep the last objective camera during explosion/defuse and the result interval.
+        // Spawn/round-reset events explicitly leave the view.
+        if (sim.AliveCount(local.team) == 0) return;
         specMode_ = SpectateMode::None;
     }
     if (specMode_ == SpectateMode::None) {
@@ -965,18 +1000,20 @@ void CS2DClientView::UpdateSpectatorState(const CS2DSimulation& sim) {
         specMode_ = SpectateMode::Follow;
     }
     if (specMode_ == SpectateMode::Follow && !GetSpectatedPlayer(sim)) {
-        specTarget_ = NextTeammateBot(sim, specTarget_, 1);
+        specTarget_ = NextSpectatableActor(sim, specTarget_, 1);
         if (specTarget_ == kInvalidActorId) specMode_ = SpectateMode::Free;
+        pendingCameraReset_ = true;
     }
 }
 
 void CS2DClientView::SpectatorEnd() {
     specMode_ = SpectateMode::None;
     specTarget_ = kInvalidActorId;
+    spectateTogglePending_ = false;
 }
 
 void CS2DClientView::SpectatorToggle(const CS2DSimulation& sim) {
-    if (IsDeathFreeze(sim) || specMode_ == SpectateMode::Bomb) return;
+    if (!IsSpectating(sim) || IsDeathFreeze(sim) || specMode_ == SpectateMode::Bomb) return;
     if (sim.GetMatchMode() == MatchMode::DeathMatch) return;
     if (specMode_ == SpectateMode::Follow) {
         if (const auto* target = sim.FindActor(specTarget_)) {
@@ -986,25 +1023,31 @@ void CS2DClientView::SpectatorToggle(const CS2DSimulation& sim) {
         specMode_ = SpectateMode::Free;
     } else {
         specMode_ = SpectateMode::Follow;
-        const auto* target = sim.FindActor(specTarget_);
-        if (!target || !target->IsActive() || !target->alive || target->id == sim.GetLocalActorId()) {
-            specTarget_ = NextTeammateBot(sim, kInvalidActorId, +1);
-        }
+        if (!GetSpectatedPlayer(sim))
+            specTarget_ = NextSpectatableActor(sim, kInvalidActorId, +1);
+        if (specTarget_ == kInvalidActorId) specMode_ = SpectateMode::Free;
     }
 }
 
 void CS2DClientView::SpectatorCycle(const CS2DSimulation& sim, int dir) {
-    if (sim.GetMatchMode() == MatchMode::DeathMatch) return;
-    if (specMode_ != SpectateMode::Follow) return;
-    const ActorId found = NextTeammateBot(sim, specTarget_, dir);
-    if (found != kInvalidActorId) specTarget_ = found;
+    if (sim.GetMatchMode() == MatchMode::DeathMatch || !IsSpectating(sim) || IsDeathFreeze(sim)) return;
+    if (specMode_ != SpectateMode::Follow && specMode_ != SpectateMode::Free) return;
+    const ActorId found = NextSpectatableActor(sim, specTarget_, dir);
+    if (found != kInvalidActorId) {
+        if (found != specTarget_ || specMode_ != SpectateMode::Follow) pendingCameraReset_ = true;
+        specTarget_ = found;
+        specMode_ = SpectateMode::Follow;
+    }
 }
 
 void CS2DClientView::SpectatorMoveFree(const CS2DSimulation& sim, float dx, float dy, float dt) {
-    if (sim.GetMatchMode() == MatchMode::DeathMatch) return;
-    if (specMode_ != SpectateMode::Free) return;
+    if (sim.GetMatchMode() == MatchMode::DeathMatch || !IsSpectating(sim)) return;
+    if (specMode_ != SpectateMode::Free || !std::isfinite(dx) || !std::isfinite(dy) ||
+        !std::isfinite(dt) || dt <= 0.0f) return;
 
     const float speed = 840.0f;
+    const float axisLen = std::hypot(dx, dy);
+    if (axisLen > 1.0f) { dx /= axisLen; dy /= axisLen; }
     specFreeX_ += dx * speed * dt;
     specFreeY_ += dy * speed * dt;
     specFreeX_ = std::clamp(specFreeX_, 0.0f, sim.GetWorld().GetMapPixelW());
@@ -1020,27 +1063,40 @@ std::size_t CS2DClientView::CollectFreeSpectateObservers(const CS2DSimulation& s
     const ActorId localId = sim.GetLocalActorId();
     for (const auto& actor : sim.GetActors()) {
         if (count >= capacity) break;
-        if (!actor.IsActive() || !actor.alive || actor.id == localId || actor.team != myTeam) continue;
+        if (!actor.IsActive() || !actor.alive || !actor.netVisible || actor.id == localId || actor.team != myTeam) continue;
         const auto view = GetActorView(sim, actor);
         out[count++] = {view.x, view.y, view.aimAngle};
     }
     return count;
 }
 
+const CS2DSimulation::Player& CS2DClientView::FreeSpectatorListener(const CS2DSimulation& sim) const {
+    // Free panning must not become a remote listening post in hidden territory.
+    const auto* nearest = &sim.LocalActor();
+    float distance = -1.0f;
+    for (const auto& actor : sim.GetActors()) {
+        if (!actor.IsActive() || !actor.alive || !actor.netVisible || actor.id == sim.GetLocalActorId() ||
+            actor.team != sim.LocalActor().team) continue;
+        const float d = std::hypot(actor.x - specFreeX_, actor.y - specFreeY_);
+        if (distance < 0.0f || d < distance) { nearest = &actor; distance = d; }
+    }
+    return *nearest;
+}
+
 float CS2DClientView::ListenerX(const CS2DSimulation& sim) const {
     if (specMode_ == SpectateMode::Bomb) return sim.GetBombX();
     if (specMode_ == SpectateMode::Follow) {
-        if (const auto* target = sim.FindActor(specTarget_)) return target->x;
+        if (const auto* target = GetSpectatedPlayer(sim)) return target->x;
     }
-    if (specMode_ == SpectateMode::Free) return specFreeX_;
+    if (specMode_ == SpectateMode::Free) return FreeSpectatorListener(sim).x;
     return sim.LocalActor().x;
 }
 
 float CS2DClientView::ListenerY(const CS2DSimulation& sim) const {
     if (specMode_ == SpectateMode::Bomb) return sim.GetBombY();
     if (specMode_ == SpectateMode::Follow) {
-        if (const auto* target = sim.FindActor(specTarget_)) return target->y;
+        if (const auto* target = GetSpectatedPlayer(sim)) return target->y;
     }
-    if (specMode_ == SpectateMode::Free) return specFreeY_;
+    if (specMode_ == SpectateMode::Free) return FreeSpectatorListener(sim).y;
     return sim.LocalActor().y;
 }

@@ -9,6 +9,7 @@
 #include "Weapons/WeaponDef.hpp"
 #include "../Core/Types.hpp"
 #include "../Core/PresentationContract.hpp"
+#include "../Core/MatchLoading.hpp"
 #include <SDL2/SDL.h>
 #include <SDL_image.h>
 #include <vector>
@@ -62,7 +63,8 @@ public:
     bool Initialize(SDL_Renderer* ren, const std::string& mapDir, int viewW = 800, int viewH = 600);
     void Clean();
 
-    void SetWorld(const CS2DWorld* world, bool radarOnly = false);
+    void SetWorld(const CS2DWorld* world, bool radarOnly = false,
+                  const MatchLoading::Progress& progress = {});
 
     // zoomMultiplier 控制主场景距离档。镜内倍率由 BeginScopeScene 独立应用。
     void ResetCamera() { cameraInitialized_ = false; appliedShake_ = {}; }
@@ -93,6 +95,12 @@ public:
     void DrawScopeOverlay(const Presentation::ScopeOverlayParams& p);
     // 飞行中的投掷物：按类型画对应的旋转图标（替代原来的 bullet 占位）
     void DrawThrownGrenade(int weaponId, float worldX, float worldY, float spinDeg);
+    // Presentation-only world-space effects, clipped to the current visibility filter.
+    void DrawEffectSegment(float ax, float ay, float bx, float by, float width,
+                           SDL_Color tail, SDL_Color head);
+    void DrawEffectGlow(float x, float y, float radius, SDL_Color color);
+    void DrawEffectRing(float x, float y, float radius, float width, SDL_Color color);
+    void DrawGrenadeRibbon(float x, float y, float vx, float vy);
     // 掉在地上的武器：使用主视图，与购买菜单和 HUD 共用图标
     // angleDeg：平铺朝向（不浮动）
     void DrawDroppedWeapon(int weaponId, float worldX, float worldY, float angleDeg);
@@ -144,7 +152,7 @@ public:
     // 视野遮罩（多观察者并集：观战自由视角 = 存活队友视锥并集）。
     // 与单观察者版本共用同一套像素循环，逐像素取并集最大值，软边/雾色完全一致。
     void DrawVisionFogUnion(const VisibilityQuery::Observer* observers, std::size_t count,
-                            const std::vector<SmokeField::Volume>& smoke = {});
+                            const std::vector<SmokeField::Volume>& smoke = {}, bool restrictToSharedVision = false);
 
     // Continuous procedural fire, clipped to the active simulation cells.
     void DrawFireCells(const std::vector<Vec2>& cells,float x,float y,float radius,float age,float life,float seed, WeaponId weapon = WeaponId::GrenadeMolotov);
@@ -271,7 +279,7 @@ private:
     int  failedLoads_ = 0;   // 本次 SetWorld 期间加载失败的贴图数（启动期素材审计用）
     void DrawTileLayer(const std::vector<int>& data, int layerWidth, int layerHeight);
     void DrawImageBackground();
-    void LoadPerimeter(const std::string& imagePath);
+    void LoadPerimeter(const std::string& imagePath, SDL_Surface* background);
     void DrawPerimeterGround();
     void DrawPerimeterDust();
     void DrawTileFallback(int gid, const SDL_Rect& dst) const;

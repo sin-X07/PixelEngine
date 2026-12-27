@@ -1,5 +1,6 @@
 #include "CS2DGame.hpp"
 #include "CS2DRenderer.hpp"
+#include "BattlefieldVfx.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -8,14 +9,15 @@
 // ============================================================================
 
 bool CS2DGame::LoadMap(const std::string& resolvedTMJPath, CS2DRenderer* renderer,
-                       bool resetMatch) {
+                       bool resetMatch, const MatchLoading::Progress& progress) {
     renderer_ = renderer;
     const float visionRadius = renderer_ ? renderer_->GetVisionRadius() : Tuning::VisionRadius;
     if (!LoadMapHeadless(resolvedTMJPath, resetMatch, visionRadius)) {
         return false;
     }
     if (renderer_) {
-        renderer_->SetWorld(world_.get());
+        MatchLoading::Report(progress, MatchLoading::Step::Background);
+        renderer_->SetWorld(world_.get(), false, progress);
         visibility_.SetVisionRadius(renderer_->GetVisionRadius());
     }
     return true;
@@ -60,7 +62,15 @@ void CS2DGame::PrepareCamera(int viewW, int viewH, float interpolation) {
         const auto targetView = target ? GetActorView(*target) : playerView;
         const float x = bombView ? bombX_ : view_.specMode_ == SpectateMode::Free ? view_.specFreeX_ : targetView.x;
         const float y = bombView ? bombY_ : view_.specMode_ == SpectateMode::Free ? view_.specFreeY_ : targetView.y;
-        renderer_->UpdateCamera(x,y,viewW,viewH,edgeFactor);
+        // Follow the observed actor's own view direction, rather than the dead local player's input.
+        if (target && view_.specMode_ == SpectateMode::Follow) {
+            const float aimDistance = std::clamp(target->aimDistance, 0.0f, 240.0f);
+            const float shift = aimDistance * Tuning::CameraLookShift;
+            renderer_->UpdateCamera(x + std::cos(targetView.aimAngle) * shift,
+                                    y + std::sin(targetView.aimAngle) * shift, viewW, viewH, edgeFactor);
+        } else {
+            renderer_->UpdateCamera(x,y,viewW,viewH,edgeFactor);
+        }
     } else {
         const float lensRadius = Presentation::kScopeCircleRadiusFrac * std::min(viewW,viewH) * scope.transition;
         // A short kick along the firing axis leaves lateral counter-steering readable.
@@ -77,7 +87,7 @@ void CS2DGame::PrepareCamera(int viewW, int viewH, float interpolation) {
         renderer_->CameraSettled();
 }
 
-void CS2DGame::Render(int viewW, int viewH) {
+void CS2DGame::Render(int viewW, int viewH, bool hudVisible) {
     if (!renderer_ || !world_)
         return;
     if (!view_.cameraPrepared_)
@@ -89,7 +99,7 @@ void CS2DGame::Render(int viewW, int viewH) {
     const float scopeRadiusPx =
         Presentation::kScopeCircleRadiusFrac * static_cast<float>(std::min(viewW, viewH));
 
-    DrawWorldPass();
+    DrawWorldPass(false, hudVisible);
 
     // 开镜覆盖层：世界雾之后、闪光覆盖之前（契约 v1.3）
     // 圆心用「准星世界点投影到屏幕」而不是虚拟光标，避免相机被地图边界钳制时镜筒错位。
@@ -105,7 +115,7 @@ void CS2DGame::Render(int viewW, int viewH) {
         op.crossThickness = view_.scopeCrossThickness_;
         op.crossGap = Presentation::ComputeScopeCrossGap(GetCrosshairBloom(), view_.scopeCrossDynamic_);
         if (renderer_->BeginScopeScene(GetRenderAimX(),GetRenderAimY(),op.centerX,op.centerY,scope.zoomMultiplier)) {
-            DrawWorldPass(true);
+            DrawWorldPass(true, hudVisible);
             renderer_->EndScopeScene();
             const float aperture = op.radiusPx * scope.transition;
             renderer_->DrawScopeScene(op.centerX,op.centerY,aperture,scope.transition);
@@ -127,9 +137,11 @@ void CS2DGame::Render(int viewW, int viewH) {
     }
 
     // 闪光致盲（最上层）：致盲期间完全丧失视野，最后 0.4s 快速淡出
-    if (local.flashTimer > 0.0f && !IsDeathFreeze()) {
-        const float fade = std::clamp(local.flashTimer / 0.4f, 0.0f, 1.0f);
-        const float peak = std::clamp(local.flashPeak > 0.0f ? local.flashPeak : 1.0f, 0.0f, 1.0f);
+    const auto* observed = GetSpectatedPlayer();
+    const auto& flashViewer = observed ? *observed : local;
+    if (flashViewer.flashTimer > 0.0f && !IsDeathFreeze() && (!IsSpectating() || observed)) {
+        const float fade = std::clamp(flashViewer.flashTimer / 0.4f, 0.0f, 1.0f);
+        const float peak = std::clamp(flashViewer.flashPeak > 0.0f ? flashViewer.flashPeak : 1.0f, 0.0f, 1.0f);
         renderer_->DrawFlashOverlay(static_cast<Uint8>(255.0f * fade * peak), dimFlash);
     }
 }
@@ -154,7 +166,7 @@ SpriteDrawParams CS2DGame::MakeActorDrawParams(const Player& actor) const {
     return sp;
 }
 
-void CS2DGame::DrawWorldPass(bool lens) {
+void CS2DGame::DrawWorldPass(bool lens, bool hudVisible) {
     using VisibilityLayer = CS2DRenderer::VisibilityLayer;
     renderer_->DrawWorld();
 
@@ -167,8 +179,8 @@ void CS2DGame::DrawWorldPass(bool lens) {
     const float observerY = bombView ? bombY_ : freeView ? view_.specFreeY_ : observerView.y;
     const float observerAngle = followed ? observerView.aimAngle : GetRenderAimAngle();
 
-    // 自由视角：视野来自「存活队友视锥的并集」，与最后跟随的那只 BOT 的朝向无关。
-    // 没有存活队友时回退为按自己（阵亡位置）的朝向，画面不会黑屏。
+    // All live-match free spectators share only living teammates' view cones.
+    // When no teammate survives, there are no observers (not even the corpse).
     VisibilityQuery::Observer freeObservers[VisibilityQuery::kMaxObservers];
     std::size_t freeObserverCount = 0;
     if (freeView) {
@@ -176,8 +188,8 @@ void CS2DGame::DrawWorldPass(bool lens) {
                                                         VisibilityQuery::kMaxObservers);
     }
     const VisibilityQuery::Observer singleObserver{observerX, observerY, observerAngle};
-    const auto* observers = freeObserverCount ? freeObservers : &singleObserver;
-    const std::size_t observerCount = freeObserverCount ? freeObserverCount : 1;
+    const auto* observers = freeView ? freeObservers : &singleObserver;
+    const std::size_t observerCount = freeView ? freeObserverCount : 1;
     static thread_local std::vector<SmokeField::Volume> smokeVolumes;
     smokeVolumes.clear();
     smokeVolumes.reserve(smokes_.size());
@@ -247,6 +259,7 @@ void CS2DGame::DrawWorldPass(bool lens) {
     for (const auto &g : grenades_) {
         if (!g.active)
             continue;
+        renderer_->DrawGrenadeRibbon(g.x,g.y,g.vx,g.vy);
         renderer_->DrawThrownGrenade(static_cast<int>(g.type), g.x, g.y, g.spin);
     }
 
@@ -283,11 +296,25 @@ void CS2DGame::DrawWorldPass(bool lens) {
         renderer_->DrawDroppedWeapon(static_cast<int>(WeaponId::C4), bombX_, bombY_, 0);
     }
 
+    int decorativeBlasts=0;
     for (const auto &fx : blasts_) {
         const float t = 1 - fx.life / std::max(.001f, fx.total);
         const float scale = fx.bomb ? 2.7f : 1.0f;
         const float expansion = 1.0f - (1.0f-t)*(1.0f-t);
         const float age=fx.total-fx.life;
+        // Secondary soft shock-front and glints use existing event age only.
+        // The original gameplay-relevant C4 wave below stays unchanged.
+        const bool secondary = decorativeBlasts < BattlefieldVfx::kMaxDecorativeBlasts && worldVisible(fx.x,fx.y);
+        if (secondary) {
+            ++decorativeBlasts;
+            const auto pulse=BattlefieldVfx::Shockwave(age,fx.total,scale);
+            // Separate darker dust edge keeps the warm rim readable on bright
+            // sand and masonry without increasing screen-wide luminance.
+            renderer_->DrawEffectGlow(fx.x,fx.y,pulse.haloRadius,{255,155,66,static_cast<Uint8>(215*pulse.haloOpacity)});
+            renderer_->DrawEffectRing(fx.x,fx.y,pulse.radius,pulse.width*1.55f,{55,44,38,static_cast<Uint8>(131*pulse.opacity)});
+            renderer_->DrawEffectRing(fx.x,fx.y,pulse.radius,pulse.width,{255,218,166,static_cast<Uint8>(208*pulse.opacity)});
+            renderer_->DrawEffectRing(fx.x,fx.y,pulse.radius*.72f,pulse.width*.60f,{255,168,91,static_cast<Uint8>(112*pulse.opacity)});
+        }
         if (fx.bomb && age<=.4f && std::hypot(fx.x-bombX_,fx.y-bombY_)<1.f) {
             const float front=Tuning::BombBlastRadius*age/.4f;
             constexpr int spacing=16;
@@ -320,17 +347,30 @@ void CS2DGame::DrawWorldPass(bool lens) {
                 static_cast<Uint8>(88+93*heat), static_cast<Uint8>(78-24*heat),
                 static_cast<Uint8>((1.f-t)*(debris ? 220.f : 125.f)));
         }
+        if (secondary) {
+            const auto id=(static_cast<std::uint64_t>(std::max(0.f,fx.x)*32.f)<<32) ^
+                          static_cast<std::uint64_t>(std::max(0.f,fx.y)*32.f);
+            for (int i=0;i<BattlefieldVfx::kBlastEmberCount;++i) {
+                const auto p=BattlefieldVfx::BlastEmber(id,i,age,fx.total,scale);
+                const float dx=std::cos(p.angle),dy=std::sin(p.angle);
+                const float endX=fx.x+dx*p.reach,endY=fx.y+dy*p.reach;
+                if (!worldVisible(endX,endY) || !visibility_.HasLineOfSight(fx.x,fx.y,endX,endY)) continue;
+                const float start=std::max(0.f,p.reach-p.streak);
+                renderer_->DrawEffectSegment(fx.x+dx*start,fx.y+dy*start,endX,endY,1.3f*scale,
+                    {208,83,34,0},{255,219,143,static_cast<Uint8>(245*p.opacity)});
+            }
+        }
     }
-    renderer_->DrawObjectiveMarkers(clockSec_);
+    if (hudVisible) renderer_->DrawObjectiveMarkers(clockSec_);
     renderer_->DrawOverlay();
     renderer_->SetVisibilityFilter({});
-    renderer_->DrawVisionFogUnion(observers, observerCount, smokeVolumes);
+    renderer_->DrawVisionFogUnion(observers, observerCount, smokeVolumes, freeView);
 
     // 后绘制队友。跟随目标的本体只受脚下烟雾影响，视锥继续遮挡周围场景。
     constexpr float kAllyFogStrength = .85f;
     const float fogStrength = kAllyFogStrength * renderer_->EffectiveFogAlpha() / 255.0f;
     for (const auto& actor : actors_) {
-        if (!actor.IsActive() || (&actor != followed && !isTeammate(actor))) continue;
+        if (!actor.IsActive() || !actor.netVisible || (&actor != followed && !isTeammate(actor))) continue;
         if (!actor.alive && actor.deathTimer > CharacterFrames::CorpseSeconds) continue;
         SpriteDrawParams sp = MakeActorDrawParams(actor);
         float opacity;

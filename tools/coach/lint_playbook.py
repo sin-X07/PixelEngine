@@ -146,7 +146,9 @@ def lint_file(path):
 def main():
     if "--all" in sys.argv:
         files = []
-        for f in ("_common.txt", "dust_2.txt", "mirage.txt", "ancient_ruins.txt"):
+        for f in sorted(os.listdir(COACH)):
+            if not f.endswith(".txt"):
+                continue
             p = os.path.join(COACH, f)
             if os.path.exists(p):
                 files.append(p)

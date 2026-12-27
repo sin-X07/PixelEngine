@@ -15,8 +15,8 @@ LINES = {
     "radio_smoke": "Smoke out!",
     "radio_fire": "Incendiary out!",
     "radio_decoy": "Decoy out!",
-    "round_win": "Round won.",
-    "round_loss": "Round lost."
+    "round_t_win": "Terrorists win.",
+    "round_ct_win": "Counter-terrorists win."
 }
 FILTERS = (
     "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-50dB:start_silence=0.03,"
@@ -33,10 +33,13 @@ def main():
     cli.add_argument("takes", type=Path, help="ElevenLabs MP3 or WAV folder")
     cli.add_argument("--output", type=Path,
                      default=Path(__file__).resolve().parents[1] / "assets/audio")
+    cli.add_argument("--round-only", action="store_true", help="Import only the two team winner announcements")
     args = cli.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output) as work:
         for key in LINES:
+            if args.round_only and not key.startswith("round_"):
+                continue
             sources = [args.takes / (key + ext) for ext in (".wav", ".mp3")]
             source = next((f for f in sources if f.is_file()), None)
             if not source:

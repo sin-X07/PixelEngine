@@ -51,6 +51,7 @@ void Engine::StopMultiplayerSession() {
         cs2dGame->SetObjectiveAudioPaused(true, audioManager.get());
         cs2dGame->ClearNetworkRoundFx();
     }
+    if (audioManager) audioManager->StopEnvironmentAudio();
     if (netClient_) {
         netClient_->Disconnect();
         netClient_.reset();

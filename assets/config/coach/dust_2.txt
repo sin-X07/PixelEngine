@@ -6,7 +6,7 @@
 
 [areas]
 A_Site Long Outside_Long Long_Door Pit Side_Pit A_Car Plate Ramp Cat Short Short_Stairs Blue
-B_Site Tunnel Upper Lower Outside_Tunnel Door Car_B Plate_B Big_Box Fence Dog Jump_Box Titanic
+B_Site Tunnel Upper Lower Outside_Tunnel Door Car_B Plate_B Big_Box Fence Dog Jump_Box Titanic Window
 Mid Top_Mid Xbox Double_Doors Suicide T_Spawn CT_Spawn Outside Stairs
 
 【地图区域别名】

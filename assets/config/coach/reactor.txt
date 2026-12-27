@@ -1,0 +1,252 @@
+# PixelEngine 主教练战术库 · 裂变基地
+[areas]
+CT_Spawn T_Spawn A_Site B_Site Mid West_Yard Squeaky Cooling West_Ramp Control Pumps Yard Garage Supply Switch A_Main B_Main Coolant Lobby Storage Locks Intake Fork West_Link East_Link Sluice Airlock Transit A_Back B_Back A_Silo Hut West_Door B_Silo East_Door B_Ramp Red_Box Blue_Box Dispatch Switch_Door Coolant_Bend Crossing
+
+【地图分工】
+T　西侧外场越过闸口与内门同步打储罐。东侧车库分向冷却廊和红箱，两个厂房之间优先通过中控换线。转点先查气闸。
+CT　中控要守住分岔口，侧门补防先看外场，东门失守退回后排储罐。听见西侧接触时保留东门锚点。
+经济　半起从内门成对接近，长枪局优先保外场退路。
+
+[card] id=reactor_T_default
+when: 开局未下包，敌方分布未知
+intent: default
+target:
+tempo: normal
+ttl: 18
+slots:
+0 Entry West_Yard | look=Sluice
+1 Support Locks | look=Squeaky
+2 Awper Airlock | look=Mid | hold=offangle
+3 Support Transit | look=Cooling
+4 Lurk Garage | look=Yard | hold=passive
+fallback: default
+
+[card] id=reactor_T_mid
+when: 未下包，中路可争且两翼有人断后
+intent: default
+target: MID
+tempo: normal
+ttl: 16
+slots:
+0 Entry Mid | look=Fork | rotate
+1 Support Airlock | look=Mid | rotate
+2 Awper Fork | look=West_Door | hold=offangle
+3 Lurk Locks | look=Squeaky | hold=passive
+4 Anchor Transit | look=Cooling | hold=anchor
+fallback: default
+
+[card] id=reactor_T_rush_a
+when: 未下包，强起或时间紧，Squeaky 已清且敌A侧单防
+intent: rush_a
+target: A
+tempo: fast
+ttl: 12
+slots:
+0 Entry Hut | look=A_Site | util=flash:A_Site
+1 Support Squeaky | look=Hut | util=smoke:West_Door
+2 Entry A_Site | look=A_Back | hold=anchor
+3 Support A_Main | look=A_Site | hold=offangle
+4 Lurk Locks | look=Squeaky | hold=passive
+fallback: default
+
+[card] id=reactor_T_split_a
+when: 未下包，满起，Squeaky 与 Sluice 已控
+intent: split_a
+target: A
+tempo: normal
+ttl: 17
+slots:
+0 Entry Hut | look=A_Site | util=flash:A_Site
+1 Support Squeaky | look=Hut | util=smoke:West_Door
+2 Entry A_Main | look=A_Site
+3 Support A_Site | look=West_Door | hold=anchor
+4 Lurk Sluice | look=A_Main | hold=offangle
+fallback: default
+
+[card] id=reactor_T_fake_to_a
+when: 未下包，时间充足，Cooling 已接触且敌人向B增援
+intent: fake
+target: A
+tempo: normal
+ttl: 18
+slots:
+0 Entry Cooling | look=B_Ramp | util=he:B_Ramp
+1 Lurk Red_Box | look=B_Main | hold=passive
+2 Entry Hut | look=A_Site | util=flash:A_Site
+3 Support A_Main | look=A_Site
+4 Support A_Site | look=West_Door | hold=anchor
+fallback: default
+
+[card] id=reactor_T_postplant_a
+when: 已下包@A，保留交叉视线
+intent: stack_a
+target: A
+tempo: slow
+ttl: 15
+slots:
+0 Anchor A_Back | look=A_Site | hold=anchor
+1 Support Hut | look=A_Site | hold=offangle
+2 Support A_Main | look=A_Site | hold=offangle
+3 Lurk Squeaky | look=A_Site | hold=passive
+4 Support West_Door | look=A_Site | hold=passive
+fallback: default
+
+[card] id=reactor_T_rush_b
+when: 未下包，强起或时间紧，Cooling 已清且敌B侧单防
+intent: rush_b
+target: B
+tempo: fast
+ttl: 12
+slots:
+0 Entry B_Ramp | look=B_Site | util=flash:B_Site
+1 Support Cooling | look=B_Ramp | util=smoke:East_Door
+2 Entry B_Site | look=B_Back | hold=anchor
+3 Support B_Main | look=B_Site | hold=offangle
+4 Lurk Transit | look=Cooling | hold=passive
+fallback: default
+
+[card] id=reactor_T_split_b
+when: 未下包，满起，Yard 和 Transit 同时有人
+intent: split_b
+target: B
+tempo: normal
+ttl: 17
+slots:
+0 Entry B_Ramp | look=B_Site | util=flash:B_Site
+1 Support Cooling | look=B_Ramp | util=smoke:East_Door
+2 Entry B_Main | look=B_Site
+3 Support B_Site | look=East_Door | hold=anchor
+4 Lurk Red_Box | look=B_Main | hold=offangle
+fallback: default
+
+[card] id=reactor_T_fake_to_b
+when: 未下包，时间充足，Squeaky 已接触且敌人向A增援
+intent: fake
+target: B
+tempo: normal
+ttl: 18
+slots:
+0 Entry Squeaky | look=Hut | util=he:Hut
+1 Lurk Sluice | look=A_Main | hold=passive
+2 Entry B_Ramp | look=B_Site | util=flash:B_Site
+3 Support B_Main | look=B_Site
+4 Support B_Site | look=East_Door | hold=anchor
+fallback: default
+
+[card] id=reactor_T_postplant_b
+when: 已下包@B，保留交叉视线
+intent: stack_b
+target: B
+tempo: slow
+ttl: 15
+slots:
+0 Anchor B_Back | look=B_Site | hold=anchor
+1 Support B_Ramp | look=B_Site | hold=offangle
+2 Support B_Main | look=B_Site | hold=offangle
+3 Lurk Cooling | look=B_Site | hold=passive
+4 Support East_Door | look=B_Site | hold=passive
+fallback: default
+
+[card] id=reactor_T_save
+when: 开局经济崩且未占点、未下包、人数无优，不强起
+intent: save
+target:
+tempo: slow
+ttl: 20
+slots:
+0 Anchor Blue_Box | look=West_Yard | hold=passive
+1 Support Lobby | look=Switch_Door | hold=passive
+2 Lurk Blue_Box | look=West_Yard | hold=passive
+3 Support Lobby | look=Switch_Door | hold=passive
+4 Anchor Blue_Box | look=West_Yard | hold=passive
+fallback: default
+
+[card] id=reactor_CT_default
+when: 开局未下包，敌方分布未知
+intent: default
+target:
+tempo: normal
+ttl: 18
+slots:
+0 Anchor A_Silo | look=A_Site | hold=anchor
+1 Support West_Door | look=Fork | hold=offangle
+2 Awper Mid | look=Airlock | hold=offangle
+3 Anchor Intake | look=B_Ramp | hold=anchor
+4 Support East_Door | look=B_Main | hold=offangle
+fallback: default
+
+[card] id=reactor_CT_stack_a
+when: 未下包，Squeaky 多人接触或连续两次主攻A
+intent: stack_a
+target: A
+tempo: normal
+ttl: 16
+slots:
+0 Anchor A_Site | look=Hut | hold=anchor
+1 Support Hut | look=Squeaky | hold=offangle | util=smoke:Squeaky
+2 Awper West_Door | look=A_Site | hold=offangle
+3 Support A_Main | look=Sluice | hold=passive
+4 Anchor B_Site | look=B_Ramp | hold=anchor
+fallback: default
+
+[card] id=reactor_CT_retake_a
+when: 已下包@A，队友到位且时间足够
+intent: retake_a
+target: A
+tempo: fast
+ttl: 12
+slots:
+0 Entry West_Door | look=A_Site | util=flash:A_Site
+1 Entry A_Back | look=A_Site
+2 Support A_Site | look=Hut | hold=anchor
+3 Support Hut | look=Squeaky | hold=offangle | util=smoke:Squeaky
+4 Lurk A_Main | look=Sluice | hold=offangle | util=molotov:Sluice
+fallback: default
+
+[card] id=reactor_CT_stack_b
+when: 未下包，Cooling 多人接触或连续两次主攻B
+intent: stack_b
+target: B
+tempo: normal
+ttl: 16
+slots:
+0 Anchor B_Site | look=B_Ramp | hold=anchor
+1 Support B_Ramp | look=Cooling | hold=offangle | util=smoke:Cooling
+2 Awper East_Door | look=B_Site | hold=offangle
+3 Support B_Main | look=Red_Box | hold=passive
+4 Anchor A_Site | look=Hut | hold=anchor
+fallback: default
+
+[card] id=reactor_CT_retake_b
+when: 已下包@B，队友到位且时间足够
+intent: retake_b
+target: B
+tempo: fast
+ttl: 12
+slots:
+0 Entry East_Door | look=B_Site | util=flash:B_Site
+1 Entry B_Back | look=B_Site
+2 Support B_Site | look=B_Ramp | hold=anchor
+3 Support B_Ramp | look=Cooling | hold=offangle | util=smoke:Cooling
+4 Lurk B_Main | look=Red_Box | hold=offangle | util=molotov:Red_Box
+fallback: default
+
+[card] id=reactor_CT_save
+when: 开局经济崩且未占点、未下包、人数无优，不强起
+intent: save
+target:
+tempo: slow
+ttl: 20
+slots:
+0 Anchor Dispatch | look=Control | hold=passive
+1 Support A_Back | look=A_Site | hold=passive
+2 Lurk East_Door | look=B_Site | hold=passive
+3 Support A_Back | look=A_Site | hold=passive
+4 Anchor East_Door | look=B_Site | hold=passive
+fallback: default
+
+【决策示例】
+未下包，满起，Squeaky 与 Sluice 已控
+{"intent":"split_a","target":"A","tempo":"normal","ttl_s":17,"reason":"两路夹A","slots":[{"slot":0,"role":"entry","area":"Hut","look":"A_Site","util":"flash:A_Site"},{"slot":1,"role":"support","area":"Squeaky","look":"Hut","util":"smoke:West_Door"},{"slot":2,"role":"entry","area":"A_Main","look":"A_Site"},{"slot":3,"role":"support","area":"A_Site","look":"West_Door","hold":"anchor"},{"slot":4,"role":"lurk","area":"Sluice","look":"A_Main","hold":"offangle"}]}
+已下包@B，队友到位且时间足够
+{"intent":"retake_b","target":"B","tempo":"fast","ttl_s":12,"reason":"多人回防B","slots":[{"slot":0,"role":"entry","area":"East_Door","look":"B_Site","util":"flash:B_Site"},{"slot":1,"role":"entry","area":"B_Back","look":"B_Site"},{"slot":2,"role":"support","area":"B_Site","look":"B_Ramp","hold":"anchor"},{"slot":3,"role":"support","area":"B_Ramp","look":"Cooling","hold":"offangle","util":"smoke:Cooling"},{"slot":4,"role":"lurk","area":"B_Main","look":"Red_Box","hold":"offangle","util":"molotov:Red_Box"}]}

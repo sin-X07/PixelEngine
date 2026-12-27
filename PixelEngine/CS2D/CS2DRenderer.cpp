@@ -1,4 +1,5 @@
 #include "CS2DRenderer.hpp"
+#include "BattlefieldVfx.hpp"
 #include "Visibility/BodyGeometry.hpp"
 #include "../Graphics/TeamVisualStyle.hpp"
 #include "../Graphics/UiScale.hpp"
@@ -167,7 +168,8 @@ void CS2DRenderer::Clean() {
 // 资源加载
 // ============================================================================
 
-void CS2DRenderer::SetWorld(const CS2DWorld* world, bool radarOnly) {
+void CS2DRenderer::SetWorld(const CS2DWorld* world, bool radarOnly,
+                            const MatchLoading::Progress& progress) {
     ResetCamera();
     Clean();
     world_ = world;
@@ -199,11 +201,20 @@ void CS2DRenderer::SetWorld(const CS2DWorld* world, bool radarOnly) {
             }
         }
 
-        backgroundTex_ = LoadTexture(imgPath);
+        // Decode the large map only once: share the CPU surface with the
+        // perimeter colour sampler instead of decoding the PNG again.
+        const std::string resolved = PathUtils::ResolveAppPath(imgPath);
+        SDL_Surface* background = IMG_Load(resolved.c_str());
+        if (background) backgroundTex_ = SDL_CreateTextureFromSurface(renderer_, background);
         if (backgroundTex_) {
+            SDL_SetTextureBlendMode(backgroundTex_, SDL_BLENDMODE_BLEND);
             std::cout << "[CS2DRenderer] 背景图加载成功: " << imgRel << std::endl;
-            LoadPerimeter(imgPath);
+            LoadPerimeter(imgPath, background);
+        } else {
+            ++failedLoads_;
+            std::cerr << "[Asset] 地图背景加载失败: " << imgPath << std::endl;
         }
+        if (background) SDL_FreeSurface(background);
     }
 
     if (radarOnly) {
@@ -215,6 +226,7 @@ void CS2DRenderer::SetWorld(const CS2DWorld* world, bool radarOnly) {
         return;
     }
 
+    MatchLoading::Report(progress, MatchLoading::Step::Sprites);
     // ---- 加载 tileset 贴图 ----
     if (world_->GetMapData()) {
         const auto& data = *world_->GetMapData();
@@ -263,6 +275,7 @@ void CS2DRenderer::SetWorld(const CS2DWorld* world, bool radarOnly) {
     bulletTex_ = LoadTexture("assets/cs2d/sprites/bullet.png");
     CreateSmokeTexture();
 
+    MatchLoading::Report(progress, MatchLoading::Step::Radar);
     BuildRadarTexture();   // 用地图内容烘焙雷达底图
 
     // 武器素材加载汇总
@@ -508,7 +521,7 @@ void CS2DRenderer::SetPreviewCamera(float centerX, float centerY, float zoom,
     }
 }
 
-void CS2DRenderer::LoadPerimeter(const std::string& imagePath) {
+void CS2DRenderer::LoadPerimeter(const std::string& imagePath, SDL_Surface* background) {
     const auto resolved = std::filesystem::path(PathUtils::ResolveAppPath(imagePath));
     const auto directory = resolved.parent_path().parent_path() / "perimeters";
     const std::string stem = resolved.stem().string();
@@ -516,10 +529,8 @@ void CS2DRenderer::LoadPerimeter(const std::string& imagePath) {
     const auto groundPath = directory / (stem + "_ground.png");
 
     // A material-matched fallback also covers legacy maps without authored scenery.
-    SDL_Surface* surface = IMG_Load(resolved.string().c_str());
-    if (surface) {
-        SDL_Surface* rgb = SDL_ConvertSurfaceFormat(surface, SDL_PIXELFORMAT_RGBA32, 0);
-        SDL_FreeSurface(surface);
+    if (background) {
+        SDL_Surface* rgb = SDL_ConvertSurfaceFormat(background, SDL_PIXELFORMAT_RGBA32, 0);
         if (rgb) {
             uint64_t red = 0, green = 0, blue = 0, count = 0;
             for (int y = 0; y < rgb->h; y += std::max(1, rgb->h / 32)) {
@@ -1426,6 +1437,7 @@ void CS2DRenderer::DrawBulletVisuals(
     if (!renderer_ || segments.empty()) return;
 
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+    int impactBursts = 0;
 
     for (const auto& s : segments) {
         const float life = (s.durationSeconds > 0.0f)
@@ -1526,27 +1538,25 @@ void CS2DRenderer::DrawBulletVisuals(
             }
         }
 
-        // 命中火花：只在 impact 段的寿命前 40% 内画一小簇（不宣称精确命中点）
-        // 被墙截断的段与真实角色命中都给同样的视觉反馈，符合"碰撞终点检测"的数据能力。
-        if (s.impact && life > 0.6f) {
-            const float k = (life - 0.6f) / 0.4f;         // 1 → 0
-            const float spark = 2.0f + 4.0f * k;
-            const Uint8 a = static_cast<Uint8>(200.0f * k);
-            SDL_SetRenderDrawColor(renderer_, 255, 232, 170, a);
-            for (int i = 0; i < 4; ++i) {
-                const float ang = 0.7853982f + 1.5707963f * static_cast<float>(i); // 45° 十字
-                SDL_RenderDrawLineF(renderer_, x1, y1,
-                                    x1 + std::cos(ang) * spark, y1 + std::sin(ang) * spark);
-            }
-            if (clippedByWall) {
-                // 撞墙：再补一小片尘土（低饱和），与击中角色的金色火花区分
-                SDL_SetRenderDrawColor(renderer_, 196, 188, 176, static_cast<Uint8>(120.0f * k));
-                for (int i = 0; i < 3; ++i) {
-                    const float ang = -0.6f + 0.6f * static_cast<float>(i);
-                    SDL_RenderDrawLineF(renderer_, x1, y1,
-                                        x1 - dirX * spark * std::cos(ang) + nx * spark * 0.5f,
-                                        y1 - dirY * spark * std::cos(ang) + ny * spark * 0.5f);
-                }
+        // A brief asymmetric burst, sampled from the same presentation segment
+        // lifetime/ID. No added collision, damage, or separately timed simulation.
+        if (s.impact && impactBursts < BattlefieldVfx::kMaxImpactBursts &&
+            (!visibilityFilter_ || visibilityFilter_(toX,toY))) {
+            ++impactBursts;
+            const float progress=1.f-life, fade=BattlefieldVfx::Fade(progress);
+            const float backAngle=std::atan2(s.fromY-toY,s.fromX-toX);
+            DrawEffectGlow(toX,toY,5.f+3.f*progress,{46,36,31,static_cast<Uint8>(105*fade)});
+            DrawEffectGlow(toX,toY,3.5f+3.f*progress,{255,192,92,static_cast<Uint8>(218*fade)});
+            if (clippedByWall)
+                DrawEffectGlow(toX,toY,4.f+5.f*progress,{195,183,162,static_cast<Uint8>(58*fade)});
+            for(int i=0;i<BattlefieldVfx::kImpactShardCount;++i) {
+                const auto p=BattlefieldVfx::ImpactShard(s.id,i,progress,backAngle,clippedByWall);
+                const float dx=std::cos(p.angle),dy=std::sin(p.angle);
+                const float start=std::max(0.f,p.reach-p.streak);
+                DrawEffectSegment(toX+dx*start,toY+dy*start,toX+dx*p.reach,toY+dy*p.reach,2.5f,
+                                  {58,40,26,0},{58,40,26,static_cast<Uint8>(155*p.opacity)});
+                DrawEffectSegment(toX+dx*start,toY+dy*start,toX+dx*p.reach,toY+dy*p.reach,1.65f,
+                                  {241,136,56,0},{255,232,174,static_cast<Uint8>(245*p.opacity)});
             }
         }
     }
@@ -1669,6 +1679,78 @@ void CS2DRenderer::DrawScopeOverlay(const Presentation::ScopeOverlayParams& p) {
 }
 
 
+void CS2DRenderer::DrawEffectSegment(float ax, float ay, float bx, float by, float width,
+                                     SDL_Color tail, SDL_Color head) {
+    if (!renderer_ || (!tail.a && !head.a) || width<=0.f) return;
+    if (visibilityFilter_ && ((!visibilityFilter_(ax,ay)) || (!visibilityFilter_(bx,by)) ||
+                              (!visibilityFilter_((ax+bx)*.5f,(ay+by)*.5f)))) return;
+    if (world_ && !HasLineOfSight(ax,ay,bx,by)) return;
+    const float x0=(ax-cameraX_)*zoom_, y0=(ay-cameraY_)*zoom_;
+    const float x1=(bx-cameraX_)*zoom_, y1=(by-cameraY_)*zoom_;
+    const float len=std::hypot(x1-x0,y1-y0);
+    if (len<.25f) return;
+    const float half=std::clamp(width*zoom_*.5f,.45f,3.f);
+    const float nx=-(y1-y0)/len*half, ny=(x1-x0)/len*half;
+    // Narrow triangle taper toward the tail, luminance/alpha gradient toward the head.
+    const SDL_Vertex v[] = {{{x0,y0},tail,{}},{{x1+nx,y1+ny},head,{}},{{x1-nx,y1-ny},head,{}}};
+    SDL_SetRenderDrawBlendMode(renderer_,SDL_BLENDMODE_BLEND);
+    SDL_RenderGeometry(renderer_,nullptr,v,3,nullptr,0);
+}
+
+void CS2DRenderer::DrawEffectGlow(float x,float y,float radius,SDL_Color color) {
+    if (!renderer_ || !color.a || radius<=.01f || (visibilityFilter_ && !visibilityFilter_(x,y))) return;
+    const float sx=(x-cameraX_)*zoom_, sy=(y-cameraY_)*zoom_, r=radius*zoom_;
+    if (sx+r<0 || sy+r<0 || sx-r>viewW_ || sy-r>viewH_) return;
+    SDL_Color clear=color; clear.a=0;
+    constexpr int count=20;
+    SDL_Vertex v[count*3]; int n=0;
+    for(int i=0;i<count;++i) {
+        const float a=6.2831853f*i/count,b=6.2831853f*(i+1)/count;
+        const float ax=radius*std::cos(a),ay=radius*std::sin(a),bx=radius*std::cos(b),by=radius*std::sin(b);
+        if ((visibilityFilter_ && (!visibilityFilter_(x+ax,y+ay) || !visibilityFilter_(x+bx,y+by))) ||
+            (world_ && (!HasLineOfSight(x,y,x+ax,y+ay) || !HasLineOfSight(x,y,x+bx,y+by)))) continue;
+        v[n++]={{sx,sy},color,{}};
+        v[n++]={{sx+ax*zoom_,sy+ay*zoom_},clear,{}};
+        v[n++]={{sx+bx*zoom_,sy+by*zoom_},clear,{}};
+    }
+    if(n) { SDL_SetRenderDrawBlendMode(renderer_,SDL_BLENDMODE_BLEND); SDL_RenderGeometry(renderer_,nullptr,v,n,nullptr,0); }
+}
+
+void CS2DRenderer::DrawEffectRing(float x,float y,float radius,float width,SDL_Color color) {
+    if (!renderer_ || !color.a || radius<=.01f || width<=.01f || (visibilityFilter_ && !visibilityFilter_(x,y))) return;
+    const float sx=(x-cameraX_)*zoom_,sy=(y-cameraY_)*zoom_,rr=(radius+width)*zoom_;
+    if(sx+rr<0 || sy+rr<0 || sx-rr>viewW_ || sy-rr>viewH_) return;
+    SDL_Color clear=color; clear.a=0;
+    constexpr int count=32;
+    SDL_Vertex v[count*12]; int n=0;
+    const float inner=std::max(0.f,radius-width), outer=radius+width;
+    for(int i=0;i<count;++i) {
+        const float a=6.2831853f*i/count,b=6.2831853f*(i+1)/count;
+        const float ca=std::cos(a),sa=std::sin(a),cb=std::cos(b),sb=std::sin(b);
+        if ((visibilityFilter_ && (!visibilityFilter_(x+outer*ca,y+outer*sa) || !visibilityFilter_(x+outer*cb,y+outer*sb) ||
+                                   !visibilityFilter_(x+radius*(ca+cb)*.5f,y+radius*(sa+sb)*.5f))) ||
+            (world_ && (!HasLineOfSight(x,y,x+outer*ca,y+outer*sa) || !HasLineOfSight(x,y,x+outer*cb,y+outer*sb)))) continue;
+        auto p=[&](float r,float dx,float dy,SDL_Color c)->SDL_Vertex {return {{sx+r*dx*zoom_,sy+r*dy*zoom_},c,{}};};
+        const auto ai=p(inner,ca,sa,clear), bi=p(inner,cb,sb,clear), am=p(radius,ca,sa,color), bm=p(radius,cb,sb,color), ao=p(outer,ca,sa,clear), bo=p(outer,cb,sb,clear);
+        v[n++]=ai; v[n++]=bi; v[n++]=bm; v[n++]=ai; v[n++]=bm; v[n++]=am;
+        v[n++]=am; v[n++]=bm; v[n++]=bo; v[n++]=am; v[n++]=bo; v[n++]=ao;
+    }
+    if(n) { SDL_SetRenderDrawBlendMode(renderer_,SDL_BLENDMODE_BLEND); SDL_RenderGeometry(renderer_,nullptr,v,n,nullptr,0); }
+}
+
+void CS2DRenderer::DrawGrenadeRibbon(float x,float y,float vx,float vy) {
+    const float speed=std::hypot(vx,vy);
+    const auto trail=BattlefieldVfx::FlightRibbon(speed);
+    if(trail.length<.25f || (visibilityFilter_ && !visibilityFilter_(x,y))) return;
+    const float dx=vx/speed,dy=vy/speed;
+    DrawEffectSegment(x-dx*trail.length,y-dy*trail.length,x,y,3.7f,
+                      {21,27,29,0},{21,27,29,static_cast<Uint8>(175*trail.opacity)});
+    DrawEffectSegment(x-dx*trail.length,y-dy*trail.length,x,y,2.6f,
+                      {153,161,158,0},{218,222,207,static_cast<Uint8>(150*trail.opacity)});
+    DrawEffectSegment(x-dx*trail.length*.54f,y-dy*trail.length*.54f,x,y,1.f,
+                      {210,214,203,0},{238,239,221,static_cast<Uint8>(215*trail.opacity)});
+}
+
 void CS2DRenderer::DrawThrownGrenade(int weaponId, float worldX, float worldY,
                                      float spinDeg) {
     if (!renderer_) return;
@@ -1679,9 +1761,8 @@ void CS2DRenderer::DrawThrownGrenade(int weaponId, float worldX, float worldY,
     if (!tex) tex = bulletTex_;
     if (!tex) return;
 
-    // 地面投影，避免看起来像浮在空中
-
-
+    // Subtle contact shadow; retain the sprite's original scale.
+    DrawEffectGlow(worldX+.7f, worldY+1.3f, 4.3f, {12,15,17,105});
     const float cx = (worldX - cameraX_) * zoom_;
     const float cy = (worldY - cameraY_) * zoom_;
     const float box = 6.0f * zoom_;   // 投出状态：缩小到原来的 3/7
@@ -2053,16 +2134,16 @@ void CS2DRenderer::DrawVisionFog(float playerX, float playerY, float aimAngle) {
 }
 
 void CS2DRenderer::DrawVisionFogUnion(const VisibilityQuery::Observer* observers, std::size_t count,
-                                      const std::vector<SmokeField::Volume>& smoke) {
+                                      const std::vector<SmokeField::Volume>& smoke, bool restrictToSharedVision) {
     const Uint64 fogStart = SDL_GetPerformanceCounter();
     lastFogMs_ = 0.0f;
-    if (!visionTex_ || visionPixels_.empty() || !world_ || !observers || count == 0) return;
+    if (!visionTex_ || visionPixels_.empty() || !world_ || !observers) return;
 
     const float fogOpacity = EffectiveFogAlpha() / 255.0f;
     const bool clearAir = smoke.empty();
     if (clearAir && fogOpacity <= 0.0f) return;
     const std::array<float, 6> fogView = {
-        cameraX_, cameraY_, zoom_, vis_.VisionRadius(), vis_.ConeAngleDeg(), fogOpacity
+        cameraX_, cameraY_, zoom_, vis_.VisionRadius(), vis_.ConeAngleDeg(), fogOpacity + (restrictToSharedVision ? 2.0f : 0.0f)
     };
     // 将烟雾状态（位置/半径/不透明度/爆破缺口/弹孔，弹孔按 60Hz 量化）纳入缓存签名，
     // 使高刷屏与静态帧在有烟雾时也能复用视野雾纹理，避免每帧重复 129,600 次 CPU 射线投射。
@@ -2121,10 +2202,20 @@ void CS2DRenderer::DrawVisionFogUnion(const VisibilityQuery::Observer* observers
                 visionPixels_[idx + 3] = static_cast<Uint8>(std::lround(255.0f * (1.0f - visible) * fogOpacity));
                 continue;
             }
-            const auto sight = vis_.ComputeSmokeSight(observers, count, smoke, worldX, worldY);
             float cloudClear = 1.0f, wake = 0.f;
             for (const auto& cloud : smoke)
                 cloudClear *= 1.0f - cloud.DensityAt(worldX, worldY, &wake);
+
+            const auto sight = vis_.ComputeSmokeSight(observers, count, smoke, worldX, worldY);
+            // Free camera panning must not expose an unobserved smoke cloud
+            // (or its live blast/bullet holes) as extra tactical information.
+            if (restrictToSharedVision && sight.geometry <= 0.0f) {
+                visionPixels_[idx] = VISION_FOG_R;
+                visionPixels_[idx + 1] = VISION_FOG_G;
+                visionPixels_[idx + 2] = VISION_FOG_B;
+                visionPixels_[idx + 3] = static_cast<Uint8>(std::lround(255.0f * fogOpacity));
+                continue;
+            }
 
             // The ray already includes the density at its destination. Allocate
             // that part to cloud color and use the remaining occlusion as shadow.
