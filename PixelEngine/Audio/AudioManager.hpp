@@ -2,6 +2,9 @@
 #include <SDL2/SDL.h>
 #include <SDL_mixer.h>
 #include <array>
+#include <list>
+#include <vector>
+#include <cstdint>
 #include <string>
 #include "../Core/IAudioSink.hpp"
 #include "../Core/Types.hpp"
@@ -25,6 +28,17 @@ private:
     std::array<Mix_Chunk*, 32> additionalSounds_{};
     std::array<Mix_Chunk*, static_cast<size_t>(WeaponId::Count)> weaponSwitchById_{};
     bool audioInitialized = false;
+    const VisibilityQuery *acousticQuery_ = nullptr;
+    bool roomEffects_ = true, indoor_ = false;
+    struct RoomClip {
+        Mix_Chunk *source;
+        int mode;
+        std::vector<int16_t> pcm;
+        Mix_Chunk chunk{};
+    };
+    std::list<RoomClip> roomClips_;
+    size_t roomBytes_ = 0;
+    Mix_Chunk *RoomVariant(Mix_Chunk *source, bool blocked = false);
     Mix_Music* backgroundMusic = nullptr;
     Mix_Chunk* buttonHoverSound = nullptr;
     // 按钮点击音效候选：设置界面可切换
@@ -33,6 +47,7 @@ private:
     int musicTrack_ = 0;
     Mix_Chunk* daggerSound = nullptr;
     std::array<Mix_Chunk*, 3> daggerVariations_{};
+    std::array<Mix_Chunk*, Knives::count> knifeDraw_{}, knifeSwing_{};
     std::size_t daggerVariationIndex_ = 0;
     Mix_Chunk* hitSound = nullptr;
     Mix_Chunk* headshotSound = nullptr;
@@ -108,6 +123,8 @@ private:
     bool masterMuted = false;
 
 public:
+    void SetAcousticQuery(const VisibilityQuery* query) override { acousticQuery_=query; }
+    void SetSpatialEffects(bool on){roomEffects_=on;}
     static constexpr int DefaultMasterVolume = 100;
     static constexpr int DefaultMusicVolume = 40;
     static constexpr int DefaultEffectsVolume = 100;
@@ -143,6 +160,7 @@ public:
     int  GetClickSound() const { return clickSoundIndex_; }
 
     void PlaySound(SoundEffect effect, float volume = 1.0f) override;
+    void PlayKnife(int model, bool swing, int channel = -1) override;
     int PlaySoundTracked(SoundEffect effect, int channel = -1) override;
     void StopChannel(int& channel) override;
     void SetChannelPaused(int channel, bool paused) override;

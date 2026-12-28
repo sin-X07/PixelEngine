@@ -77,3 +77,19 @@ open passage, gap through the wall, doorway, archway, gate, walkable path across
 生成后，在 **正确布局 · Canny 轮廓** 节点上传或选择新文件。像素内容来自圈选后的生成结果，游戏中能否通行由 `.tmj` 的碰撞层决定。
 
 [ComfyUI 官方蒙版编辑器说明](https://docs.comfy.org/interface/maskeditor)
+
+## 近战武器双视角
+
+本节记录早期试制流程。当前正式资源为独立验收的 ComfyUI 写实版，采用 BiRefNet 透明蒙版和 2.5D 手持图。试制脚本仅向 `build-evidence/knife-sdxl/prototypes/` 输出，避免覆盖正式美术。
+
+`knife_sprites.py` 为每种刀型构造一张上下排列的轮廓与材质引导图。ComfyUI 使用 SDXL 和 Canny ControlNet 同时生成 HUD 侧视图、手持俯视图，再按透明蒙版分割裁切。两个视角都朝右。游戏通过 `PixelEngine/CS2D/Weapons/KnifeCatalog.hpp` 中的键名、长度和握点将俯视图对齐角色手部。
+
+在本机启动 ComfyUI，确认 `models/checkpoints/sd_xl_base_1.0.safetensors` 和 `models/controlnet/controlnet-canny-sdxl-1.0-fp16.safetensors` 已就绪。脚本依赖 NumPy 和 OpenCV。在项目根目录执行以下 PowerShell 命令可重绘三款刀。
+
+```powershell
+& D:/PixelEngine-AI/venv/Scripts/python.exe tools/comfyui/knife_sprites.py butterfly m9 skeleton
+```
+
+- 省略刀型键名会重绘全套 20 款试制图。
+- `--guides-only` 仅输出引导图和 API 格式的 JSON。引导图位于 ComfyUI 的 `input/pixelengine-knives/`，工作流位于项目的 `build-evidence/knife-sdxl/`。脚本直接向 `/prompt` 提交这些节点。
+- `--root` 默认指向 `D:/PixelEngine-AI/ComfyUI`，`--url` 默认为 `http://127.0.0.1:8188`。脚本需要访问该服务的 input 和 output 目录。基础种子 `--seed` 默认为 761210，各款按脚本顺序递增。

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ByteStream.hpp"
+#include "../CS2D/Weapons/Skin.hpp"
 #include "../Core/MatchReport.hpp"
 #include "ITransport.hpp"
 #include "../Core/ActorTypes.hpp"
@@ -51,6 +52,8 @@ enum class MsgType : std::uint8_t {
     ChatBroadcast          = 10,
     TacticalPingBroadcast  = 11,
     CoachBroadcast         = 12,
+    SkinDefinition         = 13,
+    DressedSnapshot        = 14,
 };
 
 enum class RejectReason : std::uint8_t {
@@ -164,6 +167,7 @@ struct ReliableAction {
 };
 
 struct ActorNetState {
+    std::array<Skin::Ref,3> skins{};
     ActorId       id = kInvalidActorId;
     bool          visible = true; // 服务端迷雾裁剪标记：false 表示不可见敌人（坐标与敏感态已脱敏）
     bool          active = false;
@@ -236,6 +240,7 @@ struct NetDrop {
     float    x         = 0.0f;
     float    y         = 0.0f;
     float    rot       = 0.0f;
+    Skin::Ref skin;
 };
 
 struct WorldSnapshot {

@@ -20,6 +20,10 @@ void CS2DClientView::OnNewMatchReset(const CS2DSimulation& sim, IAudioSink* audi
     hitMarkerKind_ = HitMarkerKind::Normal;
     hitMarkerHeadshot_ = false;
     shots_ = {};
+    motion_ = {};
+    ejections_ = {};
+    scorches_ = {};
+    nextEjection_ = nextScorch_ = 0;
     recoilShake_ = 0;
     announcement_.clear();
     announcementTimer_ = 0.0f;
@@ -61,6 +65,11 @@ void CS2DClientView::OnLocalActorSpawned(const CS2DSimulation& sim) {
 }
 
 void CS2DClientView::BeginTick(float dt, CS2DSimulation& sim, const ActorInput* localInput) {
+    for (auto &mark : scorches_)
+        mark.life = std::max(0.f, mark.life - dt);
+    for (auto &e : ejections_)
+        if (e.weapon != WeaponId::None && (e.age += dt) > 1.55f)
+            e = {};
     deathmatchStreak_.feedbackRemaining = std::max(0.0f, deathmatchStreak_.feedbackRemaining - dt);
     if (!sim.LocalActor().alive)
         deathPresentation_.remaining = std::max(0.0f, deathPresentation_.remaining - dt);
@@ -132,6 +141,18 @@ void CS2DClientView::BeginTick(float dt, CS2DSimulation& sim, const ActorInput* 
 
 void CS2DClientView::EndTick(float dt, const CS2DSimulation& sim, bool canMove) {
     UpdateSpectatorState(sim);
+    for (const auto &a : sim.GetActors()) {
+        if (a.id < 0 || a.id >= kMaxActors)
+            continue;
+        auto &m = motion_[a.id];
+        if (!a.alive || !a.IsActive() || !a.netVisible) {
+            m = {};
+            continue;
+        }
+        m.update(a.CurrentWeapon().id, a.vx, a.vy, dt,
+                 a.reloading || a.scoped || a.interactHeld || a.fireHeld || a.flashTimer > 0 ||
+                     a.weaponSlot > 2 || a.id != sim.GetLocalActorId());
+    }
     if (audioSink_ && sim.HasWorld()) {
         if (sim.IsMatchOver()) audioSink_->StopEnvironmentAudio();
         else {
@@ -215,11 +236,28 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
     const float lx = ListenerX(sim);
     const float ly = ListenerY(sim);
 
+    // Borrow geometry only during this batch. Audio threads never touch the world.
+    struct AcousticScope {
+        IAudioSink *sink;
+        ~AcousticScope() {
+            if (sink)
+                sink->SetAcousticQuery(nullptr);
+        }
+    } scope{sink};
+    if (sink && sim.HasWorld())
+        sink->SetAcousticQuery(&sim.Visibility());
     bool playedImpact = false;
     for (const auto& ev : events) {
         const bool isLocalActor = (ev.actorId == localId);
         switch (ev.type) {
             case SimEventType::ShotFired: {
+                if (!ev.flagD && ev.actorId >= 0 && ev.actorId < kMaxActors) {
+                    auto &m = motion_[ev.actorId];
+                    m.inspect = 0;
+                    m.equipped = 1;
+                    if (ev.flagA)
+                        m.swingAge = 0;
+                }
                 if (ev.flagB) {
                     // 空弹干响
                     if (isLocalActor && ev.flagC) dryFireHintTimer_ = 1.0f;
@@ -230,13 +268,21 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 } else if (ev.flagA) {
                     // 近战挥刀
                     if (audio) {
-                        if (isLocalActor) audio->PlaySound(SoundEffect::KATANA_SWING);
+                        if (isLocalActor) audio->PlayKnife(sim.LoadoutForTeam(sim.LocalActor().team).knife, true);
                         else audio->PlaySoundAt(SoundEffect::KATANA_SWING, ev.x, ev.y, lx, ly);
                     }
                 } else {
                     if (!ev.flagD && ev.actorId >= 0 && ev.actorId < kMaxActors) {
                         shots_[ev.actorId] = {ev.weapon, 0.f};
                         if (isLocalActor) shotDirection_ = {ev.dirX, ev.dirY};
+                        if (isLocalActor && ev.weapon != WeaponId::Zeus) {
+                            const auto &a = sim.LocalActor();
+                            const unsigned n = nextEjection_++;
+                            ejections_[n % ejections_.size()] = {
+                                ev.weapon, a.x,
+                                a.y,       std::atan2(ev.dirY, ev.dirX),
+                                0,         float((n * 73u + 17u) % 103u) / 103.f};
+                        }
                     }
                     // 枪声 / 诱饵弹假枪声
                     if (audio) {
@@ -254,6 +300,11 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
             }
             case SimEventType::WeaponSwitched: {
                 if (ev.actorId >= 0 && ev.actorId < kMaxActors) {
+                    auto &m = motion_[ev.actorId];
+                    m.inspect = 0;
+                    m.equipped = 0;
+                    m.swingAge = 1;
+                    m.weapon = ev.weapon;
                     shots_[ev.actorId] = {};
                     pendingBolts_[ev.actorId] = {};
                     playingReload_[ev.actorId]=false;
@@ -263,8 +314,12 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 // Network events can arrive while the halftime presentation
                 // is still on screen. Don't leak hidden equip sounds into it.
                 if (audio && !sim.IsHalftime() && ev.weapon != WeaponId::None) {
-                    if (ev.actorId >= 0 && ev.actorId < kMaxActors)
-                        audio->PlaySwitchOnChannel(ev.weapon,ev.x,ev.y,lx,ly,isLocalActor,kActionChannelBase+ev.actorId);
+                    if (ev.actorId >= 0 && ev.actorId < kMaxActors) {
+                        if (isLocalActor && ev.weapon == WeaponId::Knife)
+                            audio->PlayKnife(sim.LoadoutForTeam(sim.LocalActor().team).knife, false, kActionChannelBase+ev.actorId);
+                        else
+                            audio->PlaySwitchOnChannel(ev.weapon,ev.x,ev.y,lx,ly,isLocalActor,kActionChannelBase+ev.actorId);
+                    }
                 }
                 break;
             }
@@ -412,6 +467,8 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 break;
             }
             case SimEventType::GrenadeEvent: {
+                if(ev.grenadeKind==GrenadeEventKind::ExplodeHE)
+                    scorches_[nextScorch_++ % scorches_.size()]={ev.x,ev.y,6.f,false};
                 if (ev.grenadeKind == GrenadeEventKind::Throw && !sim.IsDeathMatch() &&
                     !sim.IsRoundDecided() && !sim.IsMatchOver()) {
                     const auto* who = sim.FindActor(ev.actorId);
@@ -528,6 +585,7 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                         if (audio) audio->PlaySound(SoundEffect::BOMB_DEFUSE);
                         break;
                     case BombEventKind::Exploded:
+                        scorches_[nextScorch_++ % scorches_.size()]={ev.x,ev.y,6.f,true};
                         if (audio) audio->PlaySoundAt(SoundEffect::BOMB_EXPLODE,ev.x,ev.y,lx,ly);
                         break;
                     case BombEventKind::StopAllObjectiveAudio:
@@ -550,6 +608,10 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
             case SimEventType::RoundEvent: {
                 if (ev.roundKind == RoundEventKind::RoundStart || ev.roundKind == RoundEventKind::HalftimeStart) {
                     shots_ = {};
+                    motion_ = {};
+                    ejections_ = {};
+                    scorches_ = {};
+                    nextEjection_ = nextScorch_ = 0;
                     radioVoiceCooldown_ = 0;
                     radioMessages_.clear();
                     objectiveVoiceRemaining_ = 0.0f;
@@ -600,7 +662,10 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 break;
             }
             case SimEventType::ActorSpawned: {
-                if (ev.actorId >= 0 && ev.actorId < kMaxActors) shots_[ev.actorId] = {};
+                if (ev.actorId >= 0 && ev.actorId < kMaxActors) {
+                    shots_[ev.actorId] = {};
+                    motion_[ev.actorId] = {};
+                }
                 if (isLocalActor) OnLocalActorSpawned(sim);
                 break;
             }
@@ -712,6 +777,23 @@ void CS2DClientView::SetAimTarget(CS2DSimulation& sim, float x, float y, bool fo
         local.aimAngle = std::atan2(y - local.y, x - local.x);
         local.aimDistance = std::max(std::hypot(x - local.x, y - local.y), 0.001f);
     }
+}
+
+void CS2DClientView::Inspect(const CS2DSimulation::Player &actor) {
+    if (actor.id < 0 || actor.id >= kMaxActors || !actor.alive || actor.reloading || actor.scoped ||
+        actor.interactHeld || actor.fireHeld || actor.flashTimer > 0 || actor.weaponSlot < 0 ||
+        actor.weaponSlot > 2 || actor.CurrentWeapon().id == WeaponId::None)
+        return;
+    auto &motion = motion_[actor.id];
+    motion.weapon = actor.CurrentWeapon().id;
+    motion.inspect = motion.inspect > 0 ? 0 : Presentation::WeaponMotion::inspectionDuration;
+}
+
+float CS2DClientView::Inspection(const CS2DSimulation::Player &actor) const {
+    if (actor.id < 0 || actor.id >= kMaxActors || !actor.alive || actor.reloading || actor.scoped ||
+        actor.weaponSlot < 0 || actor.weaponSlot > 2 || motion_[actor.id].weapon != actor.CurrentWeapon().id)
+        return 0;
+    return motion_[actor.id].inspect;
 }
 
 Presentation::ShotFeedback CS2DClientView::GetShotFeedback(const CS2DSimulation::Player& actor) const {
@@ -861,6 +943,7 @@ void CS2DClientView::UpdateScopeInput(CS2DSimulation& sim, bool rightClicked, bo
         if (!def.automatic && local.shootCooldown > 0.0f) return;
     }
     if (!rightClicked) return;
+    CancelInspect();
     if (!IsScopeSupported(cur)) return;
 
     const int next = (scopeLevel_ + 1) % Presentation::kScopeLevelCount;

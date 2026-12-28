@@ -151,8 +151,6 @@ private:
     bool         matchZoomRectValid_ = false;
     float        mapPreviewRect_[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     bool         mapPreviewRectValid_ = false;
-    float        mainMenuBtnRect_[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-    bool         mainMenuBtnRectValid_ = false;
     std::string  pendingMatchMapRel_;
     bool         sideChoicePending_ = false;
     bool         sidePopupOpen_ = false;

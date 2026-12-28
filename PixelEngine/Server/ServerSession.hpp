@@ -4,6 +4,7 @@
 #include "../CS2D/CS2DSimulation.hpp"
 #include "../Net/ITransport.hpp"
 #include "../Net/Protocol.hpp"
+#include "../Net/SkinSync.hpp"
 
 #include <array>
 #include <cstdint>
@@ -103,6 +104,7 @@ private:
         double lastChatSec = -10.0;
         std::deque<double> recentChatTimes;
         double lastPingActionSec = -10.0;
+        PixelNet::Looks::Sender appearance;
     };
     struct ReconnectSlot {
         MatchReport report, settled;

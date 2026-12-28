@@ -239,7 +239,7 @@ void DrawScoreboardPanel(ImGuiUI* ui,const GameUI::InGameCtx& ctx,float vpW,floa
     const ImVec2 pos=ImGui::GetWindowPos();
     p.panel(pos,ImVec2(pos.x+w,pos.y+h),IM_COL32(218,188,132,180));
     const float x=pos.x+UI(15), y=pos.y+UI(13), bw=w-UI(30);
-    p.text("MATCH / LIVE",x+UI(2),y,16,MatchPanelPainter::subdued);
+    p.text("记分板",x+UI(2),y,16,MatchPanelPainter::subdued);
     p.text(ctx.mapName,x+bw-UI(2),y,18,MatchPanelPainter::muted,1,bw*.46f);
     const std::string mode=ffa?"自由死斗":ctx.objective==1?"爆破模式":"团队对抗";
     DrawMatchHeaderScore(p,x,y+UI(26),bw,UI(110),ctx.scoreT,ctx.scoreCT,"实时战绩",
@@ -249,13 +249,13 @@ void DrawScoreboardPanel(ImGuiUI* ui,const GameUI::InGameCtx& ctx,float vpW,floa
     if(ffa) {
         ty=DrawMatchRoster(p,all,Team::None,"个人排行榜",x,ty,bw,rowH,false,true,false,mvp);
     } else {
-        ty=DrawMatchRoster(p,tRows,Team::T,"恐怖分子  /  T",x,ty,bw,rowH,false,false,false,mvp);
-        ty=DrawMatchRoster(p,ctRows,Team::CT,"反恐精英  /  CT",x,ty+UI(10),bw,rowH,false,false,false,mvp);
+        ty=DrawMatchRoster(p,tRows,Team::T,"T  恐怖分子",x,ty,bw,rowH,false,false,false,mvp);
+        ty=DrawMatchRoster(p,ctRows,Team::CT,"CT  反恐精英",x,ty+UI(10),bw,rowH,false,false,false,mvp);
     }
     const float foot=pos.y+h-UI(38);
     p.line(x,foot,bw);
     p.text(controls[GameAction::Scoreboard].Label()+"  松开关闭",x+UI(3),foot+UI(10),18,MatchPanelPainter::muted);
-    p.text(ffa?"个人最佳连杀  "+std::to_string(ctx.dmPersonalBest):"排序  ·  击杀 / 死亡",
+    p.text(ffa?"个人最佳连杀  "+std::to_string(ctx.dmPersonalBest):"按击杀、死亡排序",
            x+bw-UI(3),foot+UI(10),18,MatchPanelPainter::subdued,1,bw*.48f);
     ImGui::End();
     ImGui::PopStyleVar(2);
@@ -302,8 +302,7 @@ void GameUI::DrawMatchEnd(const MatchEndCtx& ctx, const Actions& actions) {
     MatchPanelPainter p{imGuiUI_,dl};
     p.panel(pos,ImVec2(pos.x+w,pos.y+h),resultInk);
     const float x=pos.x+UI(18),y=pos.y+UI(15),bw=w-UI(36),cx=pos.x+w*.5f;
-    p.text("MATCH / COMPLETE",x+UI(4),y,17,MatchPanelPainter::subdued);
-    p.text("比赛结算",x+bw-UI(4),y,20,MatchPanelPainter::muted,1);
+    p.text(ctx.practice?"训练回顾":"比赛结算",x+bw-UI(4),y,20,MatchPanelPainter::muted,1);
     // Hero: restrained angled panel, team-coded scores and an unambiguous local outcome.
     const float heroY=y+UI(30),heroH=UI(157);
     dl->AddRectFilledMultiColor(ImVec2(x,heroY),ImVec2(x+bw*.5f,heroY+heroH),
@@ -314,7 +313,7 @@ void GameUI::DrawMatchEnd(const MatchEndCtx& ctx, const Actions& actions) {
     dl->AddQuadFilled(ImVec2(x+bw*.74f,heroY),ImVec2(x+bw,heroY),ImVec2(x+bw,heroY+heroH),ImVec2(x+bw*.83f,heroY+heroH),IM_COL32(117,180,241,12));
     p.text(verdict,cx,heroY+UI(14),52,resultInk,.5f,bw*.48f);
     const std::string winnerLabel=winner==Team::T?"恐怖分子获胜":winner==Team::CT?"反恐精英获胜":"双方战平";
-    p.text(ffa?"个人排名 / 最终战绩":ctx.practice?"自由练习完成":winnerLabel,cx,heroY+UI(77),23,MatchPanelPainter::bright,.5f,bw*.44f);
+    p.text(ffa?"个人排名":ctx.practice?"自由练习完成":winnerLabel,cx,heroY+UI(77),23,MatchPanelPainter::bright,.5f,bw*.44f);
     p.text(sub,cx,heroY+UI(116),20,MatchPanelPainter::muted,.5f,bw*.46f);
     if(!ffa&&!ctx.practice) {
         p.text("T  恐怖分子",x+bw*.18f,heroY+UI(19),23,MatchTeamInk(Team::T),.5f,bw*.29f);
@@ -333,7 +332,7 @@ void GameUI::DrawMatchEnd(const MatchEndCtx& ctx, const Actions& actions) {
     const float leftW=bw*.38f,rightX=x+leftW+gap,rightW=bw-leftW-gap;
     p.tile(x,cardY,leftW,cardH);
     dl->AddRectFilled(ImVec2(x,cardY+UI(8)),ImVec2(x+UI(3),cardY+cardH-UI(8)),MatchPanelPainter::gold,UI(1));
-    p.text("MVP  /  最佳选手",x+UI(16),cardY+UI(10),20,MatchPanelPainter::gold);
+    p.text("全场最佳",x+UI(16),cardY+UI(10),20,MatchPanelPainter::gold);
     p.text(mvp&&mvp->kills>0?mvp->name:"暂无击杀",x+UI(16),cardY+UI(41),32,
            MatchPanelPainter::bright,0,leftW-UI(125));
     p.text(mvp&&mvp->kills>0?std::to_string(mvp->kills)+" 击杀":"-",x+leftW-UI(16),cardY+UI(55),24,
@@ -354,17 +353,17 @@ void GameUI::DrawMatchEnd(const MatchEndCtx& ctx, const Actions& actions) {
     if(ffa) DrawMatchRoster(p,all,Team::None,"个人排行榜",x,ty,bw,rowH,true,true,true,mvp);
     else if(split) {
         const float half=(bw-gap)*.5f;
-        DrawMatchRoster(p,tRows,Team::T,"恐怖分子  /  T",x,ty,half,rowH,true,false,true,mvp);
-        DrawMatchRoster(p,ctRows,Team::CT,"反恐精英  /  CT",x+half+gap,ty,half,rowH,true,false,true,mvp);
+        DrawMatchRoster(p,tRows,Team::T,"T  恐怖分子",x,ty,half,rowH,true,false,true,mvp);
+        DrawMatchRoster(p,ctRows,Team::CT,"CT  反恐精英",x+half+gap,ty,half,rowH,true,false,true,mvp);
     } else {
-        ty=DrawMatchRoster(p,tRows,Team::T,"恐怖分子  /  T",x,ty,bw,rowH,true,false,true,mvp);
-        DrawMatchRoster(p,ctRows,Team::CT,"反恐精英  /  CT",x,ty+gap,bw,rowH,true,false,true,mvp);
+        ty=DrawMatchRoster(p,tRows,Team::T,"T  恐怖分子",x,ty,bw,rowH,true,false,true,mvp);
+        DrawMatchRoster(p,ctRows,Team::CT,"CT  反恐精英",x,ty+gap,bw,rowH,true,false,true,mvp);
     }
     const float footer=pos.y+h-UI(91), btnH=UI(52), btnW=std::min(UI(235),bw*.26f);
     p.line(x,footer,bw);
     const std::string note=ctx.takeoverKills||ctx.takeoverDeaths
         ?"接管 BOT   "+std::to_string(ctx.takeoverKills)+" 击杀 / "+std::to_string(ctx.takeoverDeaths)+" 死亡"
-        :(!ctx.online?"Esc  返回主菜单":ctx.hosting?"返回房间将带全员回大厅  ·  Esc  退出并关闭房间":"返回房间将带全员回大厅  ·  Esc  退出房间");
+        :(!ctx.online?"Esc  返回主菜单":ctx.hosting?"全员返回大厅  ·  Esc  关闭房间并退出":"全员返回大厅  ·  Esc  离开房间");
     p.text(note,x+UI(2),footer+UI(31),18,MatchPanelPainter::muted,0,bw-2*btnW-UI(30));
     ImFont* btnFont=imGuiUI_?imGuiUI_->GetFont(23):nullptr;
     if(btnFont) ImGui::PushFont(btnFont);

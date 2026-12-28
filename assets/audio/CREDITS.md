@@ -156,13 +156,13 @@ CC BY 4.0 素材在使用时需保留署名。本项目通过本文件与
 `reload_*`、`throw_*`、`fx_flash`、`fx_smoke`、`bomb_*`、`round_*`、`sfx_*`
 为项目原有素材，本次只做了统一重命名，未改变内容。
 
-## Footstep variants (interim)
+## Footstep variants (2026-12-27)
 
-`sfx_footstep_1.wav` through `sfx_footstep_4.wav` are edited variations of the existing project asset `sfx_footstep.mp3` made with `tools/prepare_footstep_variants.py`. They are single footfalls with an extended recorded tail; no new external source or AI model was used. The original asset is unchanged. ElevenLabs generation remains pending until the existing service connection is available.
+Four new isolated shoe contacts generated with the project's ElevenLabs Sound Effects MCP connection, model `eleven_text_to_sound_v3`. Generation IDs in file order are thSGh1pPNPnkc5ZxkCa5, 06sezB4PG9TC506lKNuq, C7ZZksq2lsRN6PznZu8Z and u3BvLZjo9gn20QHc5BOV. The four `sfx_footstep_N.wav` takes are mono 44.1 kHz PCM. Leading silence was trimmed, sub-bass filtered and tails tapered. Each take matches the RMS of its predecessor. Original `sfx_footstep.mp3` retained. Confirm the applicable account's distribution rights before commercial release.
 
 ## Surface footsteps and atmosphere (2026-12-27)
 
-`environment/step_*.wav` are 36 single-footfall material/room variants (0.260 s, 44.1 kHz PCM), derived from the existing four `sfx_footstep_N.wav` takes with original synthesized contact textures and short room reflections. Outdoor stone keeps the existing four takes unchanged. The five `environment/ambient_*.wav` files are original procedural non-musical environmental noise loops (12 s, 44.1 kHz PCM) for dry wind, stone-town air, green rustle, industrial rumble and interior room tone. No recording download, third-party model, musical work or paid service was used. Regenerate all derived takes after the planned ElevenLabs source update with `tools/prepare_environment_audio.py`.
+`tools/prepare_environment_audio.py` derives the 36 indoor/outdoor step files from these four takes. Outdoor stone uses the base takes directly. The five original 12-second procedural environment loops are unchanged.
 
 ## AK-specific switch foley (2026-12-27)
 
@@ -173,6 +173,7 @@ CC BY 4.0 素材在使用时需保留署名。本项目通过本文件与
 - `fire_ssg08.wav`：从项目现有已署名的 `fire_g3sg1.wav`、`fire_famas.wav`、`fire_awp.wav` 混音制作的独立 0.375 秒游戏音效，非新实录或 ElevenLabs 输出。来源文件未修改，旧版及流程备份见 `build-evidence/ssg08-audio-refine-20261227/`。
 - `switch_knife_v2.wav`：项目现有 `switch_knife.wav`（Knife Draw / neilsher）、`sfx_equip.mp3` 与 `sfx_pickup.wav` 的短促处理组合，新版 0.300 秒；原素材保留。
 - `melee_knife_1.wav`、`melee_knife_2.wav`、`melee_knife_3.wav`：原有 `melee_knife.wav`（knife_slice）剪辑和原创非音乐程序化宽带拟音组合，各 0.240 / 0.270 / 0.290 秒，作为游戏的三种独立挥刀音效，不含命中提示音。源素材保留；工具 `tools/prepare_knife_audio.py`，备份和 PCM 审计见 `build-evidence/knife-audio-20261227/`。
+- `knives/*_draw.wav` 和 `knives/*_swing.wav` 用 Sound 生成的两组原创机械声与破风声制作。`tools/mix_knife_foley.py` 为每种刀型选取不同片段，调整速度与叠加时序，输出 20 对 48 kHz 单声道 PCM16 音效。命中反馈沿用游戏原有逻辑。
 - 本轮未使用第三方音频生成服务或下载外部音源。
 
 ### 换弹音效游戏时长重制（2026-12-27）

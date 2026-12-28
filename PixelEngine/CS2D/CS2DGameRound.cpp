@@ -277,6 +277,7 @@ void CS2DSimulation::RespawnAllForRound(bool carryWeapons) {
                 if (actor.weapons[slot] != WeaponId::None && !actor.equipment[slot].id) {
                     actor.equipment[slot].id = nextEquipmentId_++;
                     actor.equipment[slot].epoch = purchaseEpoch_;
+                    actor.equipment[slot].skin = EquippedSkin(actor.id,actor.team,actor.weapons[slot]);
                 }
             actor.LoadAmmoFromSlot();
             actor.reloading = false;

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "../Tuning.hpp"
+#include "KnifeCatalog.hpp"
 
 // ============================================================================
 // WeaponDef — 数据驱动武器表（照抄 CS2 原版）
@@ -422,10 +423,11 @@ struct TeamLoadout {
     std::array<WeaponId, 4>  pistols{};
     std::array<WeaponId, 5>  midtier{};
     std::array<WeaponId, 5>  rifles{};
+    int knife = 0;
 
     bool operator==(const TeamLoadout& o) const {
         return starting == o.starting && pistols == o.pistols &&
-               midtier == o.midtier && rifles == o.rifles;
+               midtier == o.midtier && rifles == o.rifles && knife == o.knife;
     }
     bool operator!=(const TeamLoadout& o) const { return !(*this == o); }
 };
@@ -509,6 +511,7 @@ inline bool IsWeaponInLoadout(const TeamLoadout& l, WeaponId id) {
 inline TeamLoadout SanitizeTeamLoadout(const TeamLoadout& raw, bool isTerrorist) {
     const TeamLoadout def = DefaultTeamLoadout(isTerrorist);
     TeamLoadout out;
+    out.knife = Knives::Validated(raw.knife);
     std::array<bool, kWeaponCount> used{};
 
     out.starting = IsWeaponInLoadoutGroup(raw.starting, isTerrorist, LoadoutGroup::StartingPistol)

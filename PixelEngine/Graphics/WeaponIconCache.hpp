@@ -1,5 +1,6 @@
 #pragma once
 #include <SDL2/SDL.h>
+#include "SkinPaint.hpp"
 #include <string>
 #include <unordered_map>
 
@@ -30,6 +31,7 @@ public:
     // Destroy 全部缓存纹理并把状态复位为未初始化。
     void Shutdown();
 
+    Skin::Cache skins;
     bool IsInitialized() const { return renderer_ != nullptr; }
 
 private:

@@ -37,6 +37,7 @@ public:
     // ---- 分离视图访问器 ----
     CS2DSimulation&       Simulation()       { return *this; }
     const CS2DSimulation& Simulation() const { return *this; }
+    int effectsQuality = 2;
     bool reducedShake = false, dimFlash = false;
     CS2DClientView&       ClientView()       { return view_; }
     const CS2DClientView& ClientView() const { return view_; }

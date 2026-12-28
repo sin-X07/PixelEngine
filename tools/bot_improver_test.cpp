@@ -431,6 +431,62 @@ void TestMovementSniperReloadAndNav() {
 }
 
 // #11/#12/#13/#14 道具严匹配、友军安全/重烟排重、事件烟与 Lineup 加载抛掷
+void TestTacticalLandingAndRetry() {
+    CS2DGame game;
+    Check(InitHeadlessDust2(game, 91), "Dust2 loads for tactical landing tests");
+    float x, y, tx, ty;
+    const bool found = FindOpenCorridor(game, 340.f, x, y, tx, ty);
+    Check(found, "Open tactical throw corridor exists");
+    if (!found) return;
+    ClearBotsExcept(game, 1, 2);
+    auto& bot = game.actors_[1];
+    auto& ally = game.actors_[2];
+    bot.x = x; bot.y = y;
+    ally.team = bot.team;
+    ally.x = x; ally.y = y; ally.aimAngle = 0.f;
+    float angle = 0.f, distance = 0.f;
+    Check(!game.PlanTacticalGrenade(bot, tx, ty, WeaponId::GrenadeFlash, angle, distance),
+          "Alternate flash angles cannot bypass a teammate facing the throw");
+    ally.alive = false;
+    Check(game.PlanTacticalGrenade(bot, tx, ty, WeaponId::GrenadeFlash, angle, distance),
+          "Flash is available after the teammate leaves");
+    Check(!game.PlanTacticalGrenade(bot, x + 500.f, y, WeaponId::GrenadeSmoke, angle, distance),
+          "No alternate landing for an out-of-range order");
+
+    game.tactics_.lineups.clear();
+    CS2DGame::SmokeCloud smoke;
+    smoke.x = tx; smoke.y = ty; smoke.radius = Tuning::SmokeRadius;
+    smoke.age = 2.f; smoke.life = 10.f; smoke.maxLife = 12.f; smoke.expandTime = 1.6f;
+    game.smokes_.push_back(smoke);
+    auto& ai = game.AiAt(1);
+    bot.grenadeCount = 1;
+    bot.grenades[0] = WeaponId::GrenadeSmoke;
+    bot.SyncActiveGrenade();
+    ai.utilKind = 1; ai.utilDone = false; ai.utilThrowFailed = false;
+    ai.utilX = tx; ai.utilY = ty;
+    const int before = game.counters_.nadePlanFails;
+    game.UpdateBOTs(1.f/60.f, nullptr);
+    Check(game.counters_.nadePlanFails == before + 1 && ai.utilThrowFailed &&
+          ai.utilRetryAt > game.clockSec_ && ai.nadeThrowLockTimer == 0.f &&
+          bot.grenadeCount == 1 && game.grenades_.empty(),
+          "Blocked smoke schedules a retry without spending inventory or locking fire");
+    game.smokes_.clear();
+    game.UpdateBOTs(1.f/60.f, nullptr);
+    Check(game.grenades_.empty(), "No tactical retry before the deadline");
+    game.clockSec_ = ai.utilRetryAt + .01f;
+    bot.x = x; bot.y = y;
+    game.UpdateBOTs(1.f/60.f, nullptr);
+    Check(game.counters_.nadePlanFails == before + 1 && ai.utilDone &&
+          ai.nadeThrowLockTimer > 0.f && game.grenades_.size() == 1,
+          "Successful retry counts once and applies the actual throw lock");
+    if (!game.grenades_.empty()) {
+        auto shot = game.grenades_.front();
+        while (shot.fuse > 0.f) game.StepGrenade(shot, 1.f/60.f, true);
+        Check(shot.wallBounces == 0 && std::hypot(shot.x - tx, shot.y - ty) < 2.f,
+              "Simulated detonation matches requested point in a clear corridor");
+    }
+}
+
 void TestUtilityImprovementsAndLineups() {
     CS2DGame game;
     Check(InitHeadlessDust2(game, 55), "Dust2 loads for utility/lineup tests");
@@ -600,6 +656,7 @@ int main() {
     TestSmokeThresholdAndBulletHoles();
     TestCombatPerceptionFlashAndAim();
     TestMovementSniperReloadAndNav();
+    TestTacticalLandingAndRetry();
     TestUtilityImprovementsAndLineups();
     TestEconomyCoachTradeAndBombDefuse();
 

@@ -415,6 +415,10 @@ if(BUILD_UI_INPUT_TESTS)
     add_executable(ui_mouse_coordinates_test ../tools/ui_mouse_coordinates_test.cpp)
     target_compile_definitions(ui_mouse_coordinates_test PRIVATE SDL_MAIN_HANDLED)
     target_link_libraries(ui_mouse_coordinates_test PRIVATE SDL2::SDL2)
+    add_executable(ui_skin_paint_test ../tools/ui_skin_paint_test.cpp)
+    target_compile_definitions(ui_skin_paint_test PRIVATE SDL_MAIN_HANDLED)
+    target_include_directories(ui_skin_paint_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(ui_skin_paint_test PRIVATE SDL2::SDL2 SDL2_image::SDL2_image-static)
 endif()
 
 # ----------------------------------------------------------------------------

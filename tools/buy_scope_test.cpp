@@ -7680,11 +7680,29 @@ struct EngineTestAccess {
                     check(ok, name);
                 };
 
-                // 1) 主菜单：同步布局按钮包围盒
+                // 1) 主菜单分布在两侧。实际控件拦截指针，中央仍可点击场景。
                 engine.Render();
-                check(engine.mainMenuBtnRectValid_, "主菜单按钮列包围盒由 DrawMenu 同步到 Engine");
-                check(engine.mainMenuBtnRect_[3] > engine.mainMenuBtnRect_[1] + 200.0f,
-                      "主菜单 7 按钮区域覆盖武器配装入口且防点穿");
+                const auto menuSize = ImGui::GetMainViewport()->WorkSize;
+                const float margin = std::min(menuSize.x * .05f, UI(124));
+                auto menuHover = [&](float x, float y) {
+                    // Match the SDL fallback poll as well as the queued ImGui input.
+                    int wx=0,wy=0;
+                    SDL_RenderLogicalToWindow(engine.renderer, x, y, &wx, &wy);
+                    SDL_WarpMouseInWindow(engine.window, wx, wy);
+                    ImGui::GetIO().AddMousePosEvent(x, y);
+                    engine.Render();
+                    // IsAnyItemHovered also includes the previous frame's ID.
+                    engine.Render();
+                    std::printf("Menu hover (%.0f,%.0f) actual (%.0f,%.0f) ui=%u scene=%d\n",
+                                x,y,ImGui::GetIO().MousePos.x,ImGui::GetIO().MousePos.y,
+                                GImGui->HoveredId,engine.hovered3D_);
+                    return ImGui::IsAnyItemHovered();
+                };
+                check(menuHover(margin + UI(110), menuSize.y * .43f - UI(58)) && engine.hovered3D_ == -1,
+                      "联机爆破按钮阻止点击穿透场景");
+                check(menuHover(menuSize.x - margin - UI(125), menuSize.y * .46f - UI(40)) && engine.hovered3D_ == -1,
+                      "武器配装按钮阻止点击穿透场景");
+                check(!menuHover(menuSize.x * .5f, menuSize.y * .5f), "主菜单中央保留场景交互");
 
                 // 2) 小鸡轮盘：打开后停在一级，再进入二级颜色页（7 扇区）
                 if (engine.menu3D && engine.menu3D->IsReady()) {

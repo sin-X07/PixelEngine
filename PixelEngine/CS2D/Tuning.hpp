@@ -90,6 +90,7 @@ constexpr int DefaultRadarHudSize = 300;
 constexpr float RadarFadeStart = 4.0f, RadarFadeEnd = 6.0f;
 constexpr float NadeThrowSpeedMin = 360.0f, NadeThrowSpeedMax = 920.0f;
 constexpr float NadeFriction = 2.0f;
+constexpr float NadeFuseSec = 1.4f;
 
 
 // ---------------- 视野（玩家与 BOT 共用同一套几何）----------------

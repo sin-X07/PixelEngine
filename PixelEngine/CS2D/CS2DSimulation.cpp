@@ -377,14 +377,11 @@ void CS2DSimulation::Reset() {
 // 经济 / 购买
 // ============================================================================
 
-bool CS2DSimulation::IsActorInBuyZone(ActorId actorId) const {
-    const Player* actor = FindActor(actorId);
-    if (!actor || !world_) return false;
-    if (mode_ == MatchMode::Practice) return true;
-    const auto& zones = world_->GetBuyZones();
+static bool InTeamBuyZone(const CS2DWorld& world, const CS2DSimulation::Player& actor) {
+    const auto& zones = world.GetBuyZones();
     if (zones.empty()) return true;
 
-    const char* myTeam = (actor->team == Team::CT) ? "ct" : "t";
+    const char* myTeam = (actor.team == Team::CT) ? "ct" : "t";
     for (const auto& z : zones) {
         auto it = z.properties.find("team");
         if (it != z.properties.end()) {
@@ -392,12 +389,19 @@ bool CS2DSimulation::IsActorInBuyZone(ActorId actorId) const {
             for (char& c : tag) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (tag != "both" && tag != myTeam) continue;
         }
-        if (actor->x >= z.x && actor->x <= z.x + z.width &&
-            actor->y >= z.y && actor->y <= z.y + z.height) {
+        if (actor.x >= z.x && actor.x <= z.x + z.width &&
+            actor.y >= z.y && actor.y <= z.y + z.height) {
             return true;
         }
     }
     return false;
+}
+
+bool CS2DSimulation::IsActorInBuyZone(ActorId actorId) const {
+    const Player* actor = FindActor(actorId);
+    if (!actor || !world_) return false;
+    // Deathmatch spawns span the map. The wheel and authoritative purchases share this rule.
+    return IsDeathMatch() || IsPractice() || InTeamBuyZone(*world_, *actor);
 }
 
 bool CS2DSimulation::IsBuyWindowOpen() const {
@@ -539,6 +543,7 @@ Presentation::BuyResult CS2DSimulation::ExecutePurchaseFor(
     receipt.id = nextEquipmentId_++;
     receipt.epoch = purchaseEpoch_;
     receipt.buyer = actorId;
+    receipt.skin = EquippedSkin(actorId,actor.team,request.weapon);
     receipt.paid = PurchasePriceOf(request);
     receipt.armorTier = request.kind == Presentation::BuyKind::Armor ? request.armorTier : 0;
     receipt.previousArmor = actor.armor;
@@ -857,6 +862,7 @@ void CS2DSimulation::SpawnPlayer(Player& actor) {
         if (actor.weapons[slot] != WeaponId::None) {
             actor.equipment[slot].id = nextEquipmentId_++;
             actor.equipment[slot].epoch = purchaseEpoch_;
+            actor.equipment[slot].skin = EquippedSkin(actor.id,actor.team,actor.weapons[slot]);
         }
     actor.reloading = false;
     actor.reloadTimer = 0.0f;
@@ -1475,7 +1481,8 @@ CS2DSimulation::RefundQuote CS2DSimulation::EvaluateRefundFor(ActorId actorId, c
         quote.reason = "购买时限已结束";
         return quote;
     }
-    bool inZone = IsActorInBuyZone(actorId);
+    // Full-map shopping in deathmatch does not extend the refund area.
+    bool inZone = world_ && (IsPractice() || InTeamBuyZone(*world_, actor));
     if (world_ && world_->GetBuyZones().empty()) {
         inZone = false;
         for (const auto* spawn : world_->SpawnsForTeam(actor.team == Team::CT))
@@ -1507,10 +1514,10 @@ CS2DSimulation::RefundQuote CS2DSimulation::EvaluateRefundFor(ActorId actorId, c
                 consider(actor.grenadeEquipment[i]);
     }
     if (!quote.amount)
-        quote.reason = "需为本轮本人购买且尚未使用的装备";
+        quote.reason = "只能退还本回合自购且未使用的装备";
     else if (actor.money + quote.amount > 16000) {
         quote.amount = quote.quantity = 0;
-        quote.reason = "余额无法容纳全额退款";
+        quote.reason = "退款后会超出金钱上限";
     }
     return quote;
 }
@@ -1836,6 +1843,10 @@ void CS2DSimulation::RecordNetworkPurchaseForRefund(ActorId actorId, const Prese
     rec.id = nextEquipmentId_++;
     rec.epoch = purchaseEpoch_;
     rec.buyer = actorId;
+    // The cosmetic came from the authoritative snapshot, even when the
+    // matching refund receipt arrives later on the reliable channel.
+    for(int slot=0;slot<2;slot++)
+        if(actor->weapons[slot]==req.weapon)rec.skin=actor->equipment[slot].skin;
     rec.paid = PurchasePriceOf(req);
     rec.armorTier = (req.kind == Presentation::BuyKind::Armor) ? req.armorTier : 0;
     rec.previousArmor = actor->armor;

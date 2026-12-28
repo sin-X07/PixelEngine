@@ -4,7 +4,7 @@ CT_Spawn T_Spawn A_Site B_Site Mid West_Yard Squeaky Cooling West_Ramp Control P
 
 【地图分工】
 T　西侧外场越过闸口与内门同步打储罐。东侧车库分向冷却廊和红箱，两个厂房之间优先通过中控换线。转点先查气闸。
-CT　中控要守住分岔口，侧门补防先看外场，东门失守退回后排储罐。听见西侧接触时保留东门锚点。
+CT　A 储罐看外场入口，支援位留在 A 点侧面看小屋。中路靠掩体观察气闸。有烟时分别封小屋和气闸，东侧保留两人看坡道与东门。
 经济　半起从内门成对接近，长枪局优先保外场退路。
 
 [card] id=reactor_T_default
@@ -168,9 +168,9 @@ target:
 tempo: normal
 ttl: 18
 slots:
-0 Anchor A_Silo | look=A_Site | hold=anchor
-1 Support West_Door | look=Fork | hold=offangle
-2 Awper Mid | look=Airlock | hold=offangle
+0 Anchor A_Silo | look=A_Main | hold=anchor
+1 Support A_Site | look=Hut | hold=offangle | util=smoke:Hut
+2 Awper Mid | look=Airlock | hold=offangle | util=smoke:Airlock
 3 Anchor Intake | look=B_Ramp | hold=anchor
 4 Support East_Door | look=B_Main | hold=offangle
 fallback: default

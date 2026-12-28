@@ -4,6 +4,7 @@
 #include "EntityInterpolator.hpp"
 #include "ITransport.hpp"
 #include "Protocol.hpp"
+#include "SkinSync.hpp"
 #include "../CS2D/CS2DGame.hpp"
 #include "../Core/IAudioSink.hpp"
 #include "../Core/InputCmd.hpp"
@@ -35,6 +36,8 @@ enum class ClientConnState : std::uint8_t {
 
 class ClientSession {
 public:
+    Skin::Outfit outfit{};
+    Looks::Receiver appearance;
     ClientSession() = default;
     ~ClientSession() = default;
 

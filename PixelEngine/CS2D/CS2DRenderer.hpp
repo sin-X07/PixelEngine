@@ -1,6 +1,7 @@
 #pragma once
 #include "CharacterFrames.hpp"
-#include "ShotFeedback.hpp"
+#include "../Graphics/SkinPaint.hpp"
+#include "WeaponMotion.hpp"
 #include <functional>
 #include "AimLineStyle.hpp"
 #include "Tuning.hpp"
@@ -38,6 +39,9 @@ struct SpriteDrawParams {
     // 契约 v1 第 5 节：阵营/标识只复用「已通过可见性剔除」的 sprite
     bool  hostile     = false;
     bool  localPlayer = false;   // 本地玩家自己
+    int knifeModel = 0;
+    Skin::Ref skin;
+    Presentation::WeaponPose pose;
 };
 
 // 序列帧精灵图元数据：3 行 × 2 列，其中 3 格对应长枪、近战与短枪姿态
@@ -79,6 +83,7 @@ public:
 
     // 背景 + tile 层
     void DrawWorld();
+    void DrawAtmosphere(float clock, int quality);
     void DrawOverlay();
 
     // 角色精灵绘制（统一玩家/BOT）
@@ -103,7 +108,7 @@ public:
     void DrawGrenadeRibbon(float x, float y, float vx, float vy);
     // 掉在地上的武器：使用主视图，与购买菜单和 HUD 共用图标
     // angleDeg：平铺朝向（不浮动）
-    void DrawDroppedWeapon(int weaponId, float worldX, float worldY, float angleDeg);
+    void DrawDroppedWeapon(int weaponId, float worldX, float worldY, float angleDeg, Skin::Ref skin={});
     // 世界坐标圆（用于手雷爆炸范围提示 / 爆炸特效）
     void DrawCircleOutline(float worldX, float worldY, float radius,
                            Uint8 r, Uint8 g, Uint8 b, Uint8 a, int segments = 48);
@@ -256,6 +261,12 @@ private:
     int viewH_ = 600;
 
     // ========= 背景 & tileset =========
+    int effectsQuality_ = 0;
+    SDL_Texture *shadeTex_ = nullptr;
+    bool shadeAttempted_ = false;
+    void BakeShade();
+    void CastShadow(SDL_Texture *, const SDL_Rect *, SDL_FRect, float, Uint8);
+    void MuzzleLight(float x, float y, float angle, float strength);
     SDL_Texture* backgroundTex_ = nullptr;
     SDL_Texture* perimeterTex_ = nullptr;
     SDL_Texture* perimeterGroundTex_ = nullptr;
@@ -291,6 +302,7 @@ private:
     // 武器贴图 / 图标（索引 = WeaponId）
     std::vector<SDL_Texture*> weaponSprites_;
     std::vector<SDL_Texture*> weaponIcons_;
+    std::array<SDL_Texture*, Knives::count> knifeSprites_{};
 
     SDL_Texture* bulletTex_ = nullptr;
     SDL_Texture* smokeTex_  = nullptr;   // 程序生成的柔和烟雾贴图（fBm 噪声）
@@ -318,7 +330,8 @@ private:
     void BuildRadarTexture();
 
     void DrawWeaponForCharacter(float cx, float cy, float size, float aimAngle,
-                                int weaponSlot, int weaponId, Presentation::ShotFeedback shot, float meleeSwing, Uint8 alpha, float forwardGrip, float rightGrip);
+                                int weaponSlot, int weaponId, Presentation::ShotFeedback shot, const Presentation::WeaponPose& pose, Uint8 alpha, float forwardGrip, float rightGrip, int knifeModel, const Skin::Ref& skin);
+    Skin::Cache skins_;
     void DrawMuzzleFlash(float mx, float my, float aimAngle, float flash, Uint8 alpha);
 
     // ========= 视野遮罩 =========

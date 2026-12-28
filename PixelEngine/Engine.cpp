@@ -1,5 +1,6 @@
 #include "CS2D/ShowcaseCamera.hpp"
 #include "Engine.hpp"
+#include "Storage/SkinLibrary.hpp"
 #include <cstdlib>
 #include <ctime>
 #include <chrono>
@@ -505,10 +506,8 @@ GameUI::Actions Engine::BuildActions() {
     a.setFullscreen = [this](bool v) {
         if (v != isFullscreen) ToggleFullscreen();
     };
-    a.setMainMenuButtonRect = [this](float x0, float y0, float x1, float y1) {
-        mainMenuBtnRect_[0] = x0; mainMenuBtnRect_[1] = y0;
-        mainMenuBtnRect_[2] = x1; mainMenuBtnRect_[3] = y1;
-        mainMenuBtnRectValid_ = true;
+    a.previewKnife = [this](int model, bool swing) {
+        if (audioManager) audioManager->PlayKnife(model, swing, kActionChannelBase);
     };
     a.saveLoadouts = [this](const WeaponDB::MatchLoadouts& loadouts) {
         if (!saveManager) return;
@@ -767,6 +766,7 @@ void Engine::ResetSettingsSection(GameUI::SettingsSection section) {
     case GameUI::SettingsSection::VisionScope:
         actions.setFogOpacity(defaults.fogOpacityPct);
         actions.setSniperDelayedScopeClose(defaults.sniperDelayedScopeClose);
+        saveManager->MutableSettings().effectsQuality = defaults.effectsQuality;
         saveManager->MutableSettings().reducedShake = defaults.reducedShake;
         saveManager->MutableSettings().dimFlash = defaults.dimFlash;
         actions.setScopeSensitivity(defaults.scopeSensitivity);
@@ -794,6 +794,7 @@ void Engine::ResetSettingsSection(GameUI::SettingsSection section) {
         actions.setRadarMapZoom(defaults.radarMapZoom);
         break;
     case GameUI::SettingsSection::Audio:
+        saveManager->MutableSettings().spatialEffects = defaults.spatialEffects;
         audioManager->SetMasterVolume(AudioManager::DefaultMasterVolume);
         audioManager->SetMusicVolume(AudioManager::DefaultMusicVolume);
         audioManager->SetEffectsVolume(AudioManager::DefaultEffectsVolume);
@@ -1010,6 +1011,7 @@ void Engine::Clean() {
 
     if (cs2dGame) cs2dGame->StopObjectiveAudio(audioManager.get());
     if (audioManager) audioManager->Clean();
+    if (gameUI) gameUI->studio.reset();
     if (imGuiUI)      imGuiUI->Shutdown();
     if (cs2dRenderer) cs2dRenderer->Clean();
     if (menu3D)       { menu3D->Shutdown(); menu3D.reset(); }
@@ -1094,6 +1096,8 @@ void Engine::HandleInput() {
     inputManager->SetGameplayTextInputSuppressed(currentState == PLAYING && !chatInputOpen_);
     inputManager->uiConsumesMouse = ImGui::IsAnyItemHovered();
     if (cs2dGame && saveManager) {
+        if (audioManager) audioManager->SetSpatialEffects(saveManager->GetSettings().spatialEffects);
+        cs2dGame->effectsQuality = saveManager->GetSettings().effectsQuality;
         cs2dGame->reducedShake = saveManager->GetSettings().reducedShake;
         cs2dGame->dimFlash = saveManager->GetSettings().dimFlash;
     }
@@ -1302,6 +1306,12 @@ void Engine::HandleInput() {
     cs2dKeyShift = inputManager->IsDown(GameAction::Stealth);
     cs2dKeyR = inputManager->IsDown(GameAction::Reload);
     showScoreboard_ = inputManager->IsDown(GameAction::Scoreboard);
+    if (cs2dMouseDown || cs2dKeyR || buyMenuOpen_ || showScoreboard_ ||
+        inputManager->IsDown(GameAction::Scope) || inputManager->IsDown(GameAction::Interact) ||
+        cs2dGame->IsSpectating())
+        cs2dGame->ClientView().CancelInspect();
+    else if (inputManager->gameplayContext && inputManager->WasPressed(GameAction::Inspect))
+        cs2dGame->ClientView().Inspect(cs2dGame->GetPlayer());
     cs2dOverlay.showScoreboard = showScoreboard_;
     if (!buyMenuOpen_ && cs2dGame->IsSpectating()) {
         if (!netActive_ && inputManager->WasPressed(GameAction::Interact) && cs2dGame->TakeOverSpectatedBot())
@@ -1721,6 +1731,7 @@ bool Engine::StartMatchWithMap(MatchMode mode, const std::string& mapFile, Team 
     if (cs2dGame) {
         cs2dGame->SetAudioSink(audioManager.get());
         if (saveManager) cs2dGame->SetMatchLoadouts(saveManager->GetSettings().loadouts);
+        cs2dGame->outfits[0]=Skin::load(cs2dGame->GetMatchLoadouts());
         cs2dGame->SetPlayerTeam(playerTeam);
     }
 
@@ -1742,6 +1753,10 @@ bool Engine::StartMatchWithMap(MatchMode mode, const std::string& mapFile, Team 
             const auto& weapon=WeaponDB::Get(static_cast<WeaponId>(id));
             weaponIconCache_->GetHud(weapon.iconPath);
             weaponIconCache_->GetBuy(weapon.iconPath);
+        }
+        for (Team team : {Team::T, Team::CT}) {
+            const int knife = cs2dGame->LoadoutForTeam(team).knife;
+            if (knife) weaponIconCache_->GetBuy(Knives::Get(knife).Icon());
         }
     }
     if (deferMatchStart) {
@@ -2966,7 +2981,7 @@ void Engine::Render() {
         ctx.windowFocused = inputManager ? inputManager->HasWindowFocus() : true;
 
         if ((currentState == MAIN_MENU || currentState == OFFLINE_HUB ||
-             currentState == ONLINE_HUB || currentState == LOADOUT) &&
+             currentState == ONLINE_HUB || (currentState == LOADOUT && !gameUI->studioOpen)) &&
             menu3D && menu3D->IsReady()) {
             const ImVec2 menuViewport = ImGui::GetMainViewport()->WorkSize;
             menu3D->SetPresentationAspect(menuViewport.x / std::max(1.0f, menuViewport.y));
@@ -3231,14 +3246,6 @@ void Engine::Render() {
                 const float scrH = std::max(1.0f, vp->WorkSize.y);
                 float u = (io.MousePos.x - vp->WorkPos.x) / scrW;
                 float v = (io.MousePos.y - vp->WorkPos.y) / scrH;
-                const float screenU = u;
-                const float screenV = v;
-
-                // 主菜单中央按钮列区域由 DrawMenu 实际布局结果同步，绝不穿透到 3D 物体。
-                const bool overMenuButtons = mainMenuBtnRectValid_
-                    ? (io.MousePos.x >= mainMenuBtnRect_[0] && io.MousePos.x <= mainMenuBtnRect_[2] &&
-                       io.MousePos.y >= mainMenuBtnRect_[1] && io.MousePos.y <= mainMenuBtnRect_[3])
-                    : (screenU > 0.36f && screenU < 0.64f && screenV > 0.30f && screenV < 0.72f);
 
                 // 与 GameUI 的背景等比裁切一致，把屏幕坐标换算成 3D 纹理坐标
                 const float texAspect = static_cast<float>(menu3D->Width()) /
@@ -3252,7 +3259,8 @@ void Engine::Render() {
                     v = (v - (1.0f - frac) * 0.5f) / frac;
                 }
 
-                const bool uiHovered = ImGui::IsAnyItemHovered() || overMenuButtons ||
+                // DrawMenu 已提交两侧和页脚的全部控件。拖出按钮时也要保留鼠标捕获。
+                const bool uiHovered = ImGui::IsAnyItemHovered() || ImGui::IsAnyItemActive() ||
                     ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
                 int hit = -1;
                 if (!uiHovered && u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f) {
@@ -3325,6 +3333,16 @@ void Engine::Render() {
         const CS2DGame::Player& status = view ? *view : cs2dGame->GetPlayer();
 
         ictx.weaponName = cs2dGame->GetWeaponNameFor(status);
+        const auto& blade=status.equipment[2].skin;
+        const int knife = blade ? blade->knife : view ? 0 : cs2dGame->LoadoutForTeam(status.team).knife;
+        if (!view && status.flashTimer <= 0 && !buyMenuOpen_ && !showScoreboard_ && !chatInputOpen_ &&
+            !sidePopupOpen_) {
+            ictx.inspection = cs2dGame->ClientView().Inspection(status);
+            ictx.inspectKnife = status.weaponSlot == 2 ? knife : 0;
+            ictx.reduceMotion = cs2dGame->reducedShake;
+        }
+        if (knife && status.weaponSlot == 2)
+            ictx.weaponName = Knives::Get(knife).name;
         auto addEquipment = [&](WeaponId id, int slot, int count, bool selected) {
             if (id == WeaponId::None)
                 return;
@@ -3340,9 +3358,11 @@ void Engine::Render() {
                     break;
                 }
             }
-            ictx.equipment.push_back({def.name, def.iconPath,
+            const bool custom = id == WeaponId::Knife && knife != 0;
+            ictx.equipment.push_back({custom ? Knives::Get(knife).name : def.name,
+                custom ? Knives::Get(knife).Icon() : def.iconPath,
                 binding.device == InputBinding::Device::None ? "" : binding.Label(),
-                count, selected, slot});
+                count, selected, slot,slot<3?status.equipment[slot].skin:nullptr});
         };
         for (int slot = 0; slot < 3; ++slot)
             addEquipment(status.weapons[slot], slot, 1, status.weaponSlot == slot);
@@ -3367,7 +3387,7 @@ void Engine::Render() {
         ictx.dryFireHint = !view && status.alive && ictx.magazineSize > 0 && status.ammo == 0 &&
             status.reserve == 0 && cs2dGame->GetDryFireHintTimer() > 0;
         ictx.hasNoWeaponHint = ictx.reloading || ictx.dryFireHint;
-        ictx.hintText = ictx.dryFireHint ? "没有备弹" : "换弹中...";
+        ictx.hintText = ictx.dryFireHint ? "没有备弹" : "换弹中";
         ictx.totalPlayers    = cs2dGame->GetBotCount() + 1;
         ictx.kills           = view ? status.kills : cs2dGame->GetPlayerKills();
         ictx.deaths          = view ? status.deaths : cs2dGame->GetPlayerDeaths();
@@ -3383,13 +3403,13 @@ void Engine::Render() {
             const auto remaining = cs2dGame->BuyRemaining();
             const bool notice = SDL_GetTicks64() < buyNoticeUntil_;
             if (remaining == 0) {
-                if (notice) ictx.buyHint = "本回合购买时间已结束";
+                if (notice) ictx.buyHint = "购买时间已结束";
             } else if (!cs2dGame->IsPlayerInBuyZone()) {
-                if (notice) ictx.buyHint = "已离开购买区，请返回基地";
+                if (notice) ictx.buyHint = "返回基地购买";
             } else if (remaining > 0 || notice) {
                 ictx.buyAvailable = true;
                 const auto key = saveManager->GetSettings().bindings[GameAction::Buy].Label();
-                ictx.buyHint = "[" + key + "] 基地内可购买";
+                ictx.buyHint = "[" + key + "] 打开购买菜单";
                 if (remaining > 0)
                     ictx.buyHint += "  ·  剩 " + std::to_string(static_cast<int>(std::ceil(remaining))) + " 秒";
             }

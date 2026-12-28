@@ -127,7 +127,7 @@ uniform bool hasShadow;
 uniform vec4 maps;
 uniform vec4 factors;
 uniform vec4 sceneWeights; // x=ruins, y=desert, z=mirage, w=lightningFlash
-uniform vec4 envParams;    // x=timeSec, y=topDown, z=fade, w=0
+uniform vec4 envParams;    // x=timeSec, y=topDown, z=fade, w=town daylight
 uniform vec3 cameraPos;
 uniform int alphaBlend;
 varying vec3 eyePosition;
@@ -298,6 +298,16 @@ void main() {
 
     linear += spotSurface(worldPos, n, viewDirWorld, diffuse, f0, shine);
 
+    // Only the town uses low-roughness dielectric panes. Reflect the sky
+    // above the opposite roof line without needing a screen-space pass.
+    if (envParams.w > 0.0 && roughness < 0.16 && metallic < 0.1 && abs(n.y) < 0.4) {
+        vec3 reflected = reflect(viewDirWorld, n);
+        float skyVisible = smoothstep(0.06, 0.23, reflected.y + 0.025*sin(worldPos.x*7.0));
+        float fresnel = pow(1.0 - clamp(dot(-viewDirWorld,n),0.0,1.0),5.0);
+        linear += envParams.w * mix(vec3(0.008,0.012,0.016),vec3(0.075,0.13,0.21),skyVisible)
+                  * (1.0 + fresnel);
+    }
+
     if (ruins > 0.001) {
         // Sky reflection on wet puddles & rain-slick surfaces + thunder lightning illumination
         vec3 reflDir = reflect(viewDirWorld, n);
@@ -376,7 +386,7 @@ uniform vec3 camUp;
 uniform vec3 camForward;
 uniform vec4 skyParams;       // x=tanHalfFov*crop, y=aspect, z=timeSec, w=fade
 uniform vec4 skySceneWeights; // x=ruins, y=desert, z=mirage, w=lightningFlash
-uniform vec4 skyExtraParams;  // x=lightningXNorm, y=0, z=0, w=0
+uniform vec4 skyExtraParams;  // x=lightningXNorm, y=town daylight
 varying vec2 ndc;
 
 float hash12(vec2 p) {
@@ -453,6 +463,12 @@ void main() {
         sky += mSky * mirage;
     }
 
+    if (skyExtraParams.y > 0.0) {
+        vec2 p = dir.xz / max(0.12, dir.y) * 1.8;
+        float mist = noise2(p) * 0.54 + noise2(p*2.1) * 0.28 + noise2(p*4.5) * 0.18;
+        vec3 daylight = mix(vec3(0.85,0.82,0.73),vec3(0.11,0.34,0.65),sqrt(upness));
+        sky += mix(daylight, vec3(0.94,0.92,0.86),0.74*smoothstep(0.50,0.78,mist)) * skyExtraParams.y;
+    }
     sky = mix(vec3(0.04, 0.045, 0.05), sky, fade);
     gl_FragColor = vec4(max(sky, vec3(0.0)), 1.0);
 }
@@ -1740,6 +1756,35 @@ void Menu3D::DrawChickens(bool depthOnly) {
             yaw += deltaYaw * t;
         }
         const auto& model = *chickens_[i];
+        if (!depthOnly && displayedScene_ == kTrainingMenuScene) {
+            // The cached architecture shadow map excludes animated actors.
+            // Place a short contact shadow and a softer lobe away from the town sun.
+            glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT | GL_CURRENT_BIT | GL_COLOR_BUFFER_BIT);
+            glDisable(GL_LIGHTING);
+            glDisable(GL_TEXTURE_2D);
+            glDisable(GL_FOG);
+            glDisable(GL_CULL_FACE);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glDepthMask(GL_FALSE);
+            const float h = kChickenModelHeight * scale;
+            auto shade = [&](float offset, float width, float length, float density) {
+                const float cx = x + h * offset, cz = z - h * offset * .69f;
+                glBegin(GL_TRIANGLE_FAN);
+                glColor4f(0, 0, 0, density * opacity);
+                glVertex3f(cx, .002f, cz);
+                glColor4f(0, 0, 0, 0);
+                for (int j = 0; j <= 32; ++j) {
+                    const float a = j * (2.f * kPi / 32);
+                    const float u = std::cos(a) * h * length, v = std::sin(a) * h * width;
+                    glVertex3f(cx + .824f*u + .566f*v, .002f, cz - .566f*u + .824f*v);
+                }
+                glEnd();
+            };
+            shade(.32f, .33f, .69f, .42f);
+            shade(0, .31f, .38f, .69f);
+            glPopAttrib();
+        }
         if (!depthOnly && (selected || (!focus && hoveredObject_ == i + 2))) {
             glPushMatrix();
             glTranslatef(x, 0, z);
@@ -2539,7 +2584,7 @@ void Menu3D::ComputeSceneWeights(float& ruinsW, float& desertW, float& mirageW, 
     fade = 1.f;
     ruinsW  = (displayedScene_ == 0) ? fade : 0.0f;
     desertW = (displayedScene_ == 1) ? fade : 0.0f;
-    mirageW = (displayedScene_ >= 2) ? fade : 0.0f;
+    mirageW = (displayedScene_ == 2) ? fade : 0.0f;
 }
 
 void Menu3D::DrawAtmosphereSky(float ruinsW, float desertW, float mirageW, float fade) {
@@ -2574,7 +2619,8 @@ void Menu3D::DrawAtmosphereSky(float ruinsW, float desertW, float mirageW, float
     set3f(skyCamForward_, fx, fy, fz);
     set4f(skyParams_, tanY, aspect, previewCapture_ ? 0.0f : animationTime_, fade);
     set4f(skySceneWeights_, ruinsW, desertW, mirageW, flash);
-    set4f(skyExtraParams_, std::clamp(lightningX_ / 12.0f, -0.8f, 0.8f), 0.0f, 0.0f, 0.0f);
+    set4f(skyExtraParams_, std::clamp(lightningX_ / 12.0f, -0.8f, 0.8f),
+          displayedScene_ == kTrainingMenuScene ? fade : 0.0f, 0.0f, 0.0f);
     glBegin(GL_QUADS);
     glVertex2f(-1.0f, -1.0f);
     glVertex2f( 1.0f, -1.0f);
@@ -3014,7 +3060,7 @@ void Menu3D::DrawEnvironment() {
     const bool ruins = displayedScene_ == 0;
     const bool desert = displayedScene_ == 1;
     const bool mirage = displayedScene_ >= 2;
-    // The training town shares the clear Mediterranean daylight palette.
+    const bool town = displayedScene_ == kTrainingMenuScene;
     const int paletteIndex = std::min(displayedScene_, 2);
     float ruinsW = 0.0f, desertW = 0.0f, mirageW = 0.0f, fade = 1.0f;
     ComputeSceneWeights(ruinsW, desertW, mirageW, fade);
@@ -3069,7 +3115,7 @@ void Menu3D::DrawEnvironment() {
     glFogf(GL_FOG_END, fogRanges[paletteIndex][1]);
     if (environments_[displayedScene_]) {
         glPushAttrib(GL_LIGHTING_BIT);
-        const GLfloat sun[] = {-1.12f,.71f,desert ? .55f : -.83f,0};
+        const GLfloat sun[] = {-1.12f,town ? 1.38f : .71f,town ? .77f : (desert ? .55f : -.83f),0};
         const float flashAdd = ruins ? flash * 0.50f : 0.0f;
         const GLfloat warmth[] = {
             ruins ? (0.48f + flashAdd * 0.85f) : (mirage ? 1.06f : 0.98f),
@@ -3087,12 +3133,15 @@ void Menu3D::DrawEnvironment() {
             ruins ? (0.24f + flashAdd * 0.35f) : (mirage ? 0.24f : 0.22f), 1.0f
         };
         const GLfloat fillDirection[] = {.85f,.55f,-.62f,0};
+        const GLfloat townSky[] = {.20f,.26f,.36f,1};
+        const GLfloat townSun[] = {1.72f,1.44f,1.11f,1};
+        const GLfloat townBounce[] = {.108f,.095f,.080f,1};
         const auto& skylight = skylights[paletteIndex];
         glLightfv(GL_LIGHT2, GL_POSITION, fillDirection);
-        glLightfv(GL_LIGHT2, GL_DIFFUSE, fill);
+        glLightfv(GL_LIGHT2, GL_DIFFUSE, town ? townBounce : fill);
         glLightfv(GL_LIGHT0, GL_POSITION, sun);
-        glLightfv(GL_LIGHT0, GL_DIFFUSE, warmth);
-        glLightfv(GL_LIGHT0, GL_AMBIENT, skylight);
+        glLightfv(GL_LIGHT0, GL_DIFFUSE, town ? townSun : warmth);
+        glLightfv(GL_LIGHT0, GL_AMBIENT, town ? townSky : skylight);
         glDisable(GL_LIGHT1);
         auto& environment = *environments_[displayedScene_];
         if (surfaceProgram_) {
@@ -3113,7 +3162,7 @@ void Menu3D::DrawEnvironment() {
                 set4f(surfaceSceneWeights_, ruinsW, desertW, mirageW, flash);
             }
             if (surfaceEnvParams_ >= 0 && set4f) {
-                set4f(surfaceEnvParams_, previewCapture_ ? 0.0f : animationTime_, cameraTopDown_, fade, 0.0f);
+                set4f(surfaceEnvParams_, previewCapture_ ? 0.0f : animationTime_, cameraTopDown_, fade, town ? fade : 0.0f);
             }
             if (surfaceCameraPos_ >= 0 && set3f) {
                 set3f(surfaceCameraPos_, cameraPos_[0], cameraPos_[1], cameraPos_[2]);

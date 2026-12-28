@@ -1,4 +1,5 @@
 #include "Engine.hpp"
+#include "Storage/SkinLibrary.hpp"
 #include "CS2D/MapCatalog.hpp"
 #include "Core/PathUtils.hpp"
 
@@ -160,7 +161,7 @@ bool Engine::StartListenServerByMapId(const std::string& mapId, std::uint16_t po
                                       int botDifficulty, bool useLlmCoach, bool shortMatch) {
     StopMultiplayerSession();
     netStatusError_ = false;
-    netStatusText_ = "正在创建联机房间...";
+    netStatusText_ = "正在创建房间…";
 
     ServerConfig cfg;
     cfg.mapArg = mapId.empty() ? "dust_2" : mapId;
@@ -184,7 +185,7 @@ bool Engine::StartListenServerByMapId(const std::string& mapId, std::uint16_t po
 
     PixelNet::LoopbackTransport::CreatePair(netHostServerLoopback_, netHostClientLoopback_, 100);
     if (!netHostServerLoopback_->StartServer(0, 1)) {
-        netStatusText_ = "创建本地回环传输失败";
+        netStatusText_ = "无法连接本地房间";
         netStatusError_ = true;
         StopMultiplayerSession();
         return false;
@@ -204,6 +205,7 @@ bool Engine::StartListenServerByMapId(const std::string& mapId, std::uint16_t po
     (void)netLanAdvertiser_->Start(PixelNet::kDefaultDiscoveryPort);
 
     netClient_ = std::make_unique<PixelNet::ClientSession>();
+    if(saveManager)netClient_->outfit=Skin::load(saveManager->GetSettings().loadouts);
     const Team assignTeam = (team == Team::T || team == Team::CT) ? team : Team::CT;
     if (!netClient_->Connect(netHostClientLoopback_.get(), "127.0.0.1", 0,
                              netServer_->MapId(), netServer_->ResolvedMapPath(),
@@ -221,7 +223,7 @@ bool Engine::StartListenServerByMapId(const std::string& mapId, std::uint16_t po
     }
     if (!netClient_->IsConnected()) {
         netStatusText_ = netClient_->ErrorMessage().empty()
-            ? "房主本地握手超时"
+            ? "加入本地房间超时，请重试"
             : netClient_->ErrorMessage();
         netStatusError_ = true;
         StopMultiplayerSession();
@@ -281,6 +283,7 @@ bool Engine::JoinRemoteServer(const std::string& host, std::uint16_t port,
 
     netClientEnet_ = std::make_unique<PixelNet::EnetTransport>();
     netClient_ = std::make_unique<PixelNet::ClientSession>();
+    if(saveManager)netClient_->outfit=Skin::load(saveManager->GetSettings().loadouts);
     pendingEndpoint_ = host + ":" + std::to_string(port);
     if (!netClient_->Connect(netClientEnet_.get(), host, port, netPendingMapId_, mapPath,
                              playerName.empty() ? "Client" : playerName, netPendingTeam_, true,
@@ -352,7 +355,7 @@ void Engine::PollMultiplayerPending(double nowSec) {
     if (netClient_->State() == PixelNet::ClientConnState::Rejected ||
         netClient_->State() == PixelNet::ClientConnState::Disconnected) {
         netStatusText_ = netClient_->ErrorMessage().empty()
-            ? "连接服务器失败或已断开"
+            ? "无法连接服务器，请检查网络后重试"
             : netClient_->ErrorMessage();
         netStatusError_ = true;
         StopMultiplayerSession();

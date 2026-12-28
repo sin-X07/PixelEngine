@@ -163,12 +163,26 @@ SpriteDrawParams CS2DGame::MakeActorDrawParams(const Player& actor) const {
     sp.animTimer = view.animTimer;
     sp.hostile = IsHostile(LocalActor(), actor);
     sp.localPlayer = actor.id == localActorId_;
+    if (sp.localPlayer && sp.weaponSlot == 2)
+        sp.knifeModel = LoadoutForTeam(actor.team).knife;
+    if(sp.weaponSlot>=0 && sp.weaponSlot<3) {
+        sp.skin=actor.equipment[sp.weaponSlot].skin;
+        if(sp.skin && sp.skin->knife)sp.knifeModel=sp.skin->knife;
+    }
+    if (actor.alive && actor.id >= 0 && actor.id < kMaxActors && sp.weaponSlot >= 0 && sp.weaponSlot < 3) {
+        const auto &motion = view_.motion_[actor.id];
+        sp.meleeSwing = std::max(sp.meleeSwing, 1 - motion.swingAge / .16f);
+        sp.pose = Presentation::SamplePose(motion, actor.CurrentWeapon(), sp.knifeModel, sp.aimAngle, actor.vx,
+                                           actor.vy, GetReloadProgressFor(actor.id), sp.meleeSwing,
+                                           sp.shot.kick, reducedShake);
+    }
     return sp;
 }
 
 void CS2DGame::DrawWorldPass(bool lens, bool hudVisible) {
     using VisibilityLayer = CS2DRenderer::VisibilityLayer;
     renderer_->DrawWorld();
+    renderer_->DrawAtmosphere(clockSec_,effectsQuality);
 
     const auto& local = LocalActor();
     const bool freeView = IsSpectating() && view_.specMode_ == SpectateMode::Free;
@@ -215,6 +229,33 @@ void CS2DGame::DrawWorldPass(bool lens, bool hudVisible) {
     };
     renderer_->SetVisibilityFilter(worldVisible);
 
+    if (effectsQuality > 0)
+        for (const auto &mark : view_.scorches_) {
+            if (mark.life <= 0 || !worldVisible(mark.x, mark.y))
+                continue;
+            const float fade = std::min(1.f, mark.life * .65f);
+            const float age = 6.f - mark.life, radius = mark.bomb ? 24.f : 12.f;
+            renderer_->DrawEffectGlow(mark.x, mark.y, radius, {31, 24, 20, Uint8(156 * fade)});
+            if (effectsQuality < 2)
+                continue;
+            for (int i = 0; i < 9; ++i) {
+                float c = std::cos(i * 2.4f), s = std::sin(i * 2.4f);
+                float r = radius * (.27f + .06f * (i % 5));
+                float x = mark.x + c * r, y = mark.y + s * r;
+                if (!visibility_.HasLineOfSight(mark.x, mark.y, x, y))
+                    continue;
+                renderer_->DrawEffectSegment(x, y, mark.x, mark.y, 2.8f, {38, 27, 21, 0},
+                                             {39, 24, 19, Uint8(77 * fade)});
+                if (age > 1.8f)
+                    continue;
+                const float u = age / 1.8f;
+                x += u * 4;
+                y -= u * (4 + i);
+                if (visibility_.HasLineOfSight(mark.x, mark.y, x, y))
+                    renderer_->DrawEffectGlow(x, y, 1 + 3 * u, {182, 156, 118, Uint8(72 * (1 - u))});
+            }
+        }
+
     // 燃烧弹留下的火区（在地面层、角色之下）
     for (const auto &f : fires_) {
         renderer_->DrawFireCells(f.cells, f.x, f.y, f.radius, f.age, f.life, f.seed, f.weapon);
@@ -255,6 +296,42 @@ void CS2DGame::DrawWorldPass(bool lens, bool hudVisible) {
     // 枪弹视觉段：玩法层已生成的唯一数据源，UI 只绘制（契约 v1 第 6 节）
     renderer_->DrawBulletVisuals(GetBulletVisuals());
 
+    // Local feedback uses a bounded ring and an analytic trajectory, independent of simulation RNG.
+    if (effectsQuality > 0 && local.alive && !IsSpectating())
+        for (const auto &e : view_.ejections_) {
+            if (e.weapon == WeaponId::None)
+                continue;
+            const float c = std::cos(e.angle), s = std::sin(e.angle);
+            const auto &gun = WeaponDB::Get(e.weapon);
+            if (effectsQuality == 2 && e.age < .38f) {
+                const float u = e.age / .38f;
+                const float reach = (gun.cls == WeaponClass::Pistol ? 6.f : 7.5f) + u * 4;
+                const float x = e.x + c * reach + u * (e.seed - .5f) * 4, y = e.y + s * reach - 3 * u;
+                if (visibility_.HasLineOfSight(e.x, e.y, x, y))
+                    renderer_->DrawEffectGlow(
+                        x, y, 1.1f + u * 3.2f,
+                        {217, 215, 205,
+                         Uint8(65 * Presentation::ShotFeedback::Sample(gun, 0).flash * (1 - u))});
+            }
+            const float age = e.age - (WeaponDB::IsBoltAction(e.weapon) ? .24f : 0.f);
+            if (age < 0 || e.weapon == WeaponId::R8Revolver)
+                continue;
+            const float t = std::min(1.f, age / .48f);
+            const float side = 1.3f + (1 - (1 - t) * (1 - t)) * (5.4f + e.seed * 4);
+            const float back = 2.7f - t * (1.5f + e.seed * 3);
+            const float x = e.x + c * back - s * side, y = e.y + s * back + c * side;
+            if (!worldVisible(x, y) || !visibility_.HasLineOfSight(e.x, e.y, x, y))
+                continue;
+            const float height = t < .68f ? 2.8f * std::sin(t * 4.62f) : .68f * std::sin((t - .68f) * 9.817f);
+            const float spin = e.angle + t * (9 + 6 * e.seed);
+            const float dx = .68f * std::cos(spin), dy = .68f * std::sin(spin);
+            const float fade = std::min(1.f, (1.55f - e.age) * 2.2f);
+            renderer_->DrawEffectSegment(x - dx, y - dy, x + dx, y + dy, 1, {15, 13, 10, 0},
+                                         {15, 13, 10, Uint8(154 * fade)});
+            renderer_->DrawEffectSegment(x - dx, y - height - dy, x + dx, y - height + dy, .76f,
+                                         {150, 96, 43, Uint8(214 * fade)}, {255, 226, 146, Uint8(243 * fade)});
+        }
+
     // 投掷物
     for (const auto &g : grenades_) {
         if (!g.active)
@@ -275,7 +352,7 @@ void CS2DGame::DrawWorldPass(bool lens, bool hudVisible) {
         }
         if (d.id == WeaponId::None)
             continue;
-        renderer_->DrawDroppedWeapon(static_cast<int>(d.id), d.x, d.y, d.rot);
+        renderer_->DrawDroppedWeapon(static_cast<int>(d.id), d.x, d.y, d.rot,d.equipment.skin);
     }
 
     // C4 使用实体素材绘制。

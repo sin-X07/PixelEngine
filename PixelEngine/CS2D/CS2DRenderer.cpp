@@ -1,5 +1,6 @@
 #include "CS2DRenderer.hpp"
 #include "BattlefieldVfx.hpp"
+#include "EnvironmentAudio.hpp"
 #include "Visibility/BodyGeometry.hpp"
 #include "../Graphics/TeamVisualStyle.hpp"
 #include "../Graphics/UiScale.hpp"
@@ -118,6 +119,7 @@ void CS2DRenderer::DrawDroppedKit(float x, float y) {
 }
 
 void CS2DRenderer::Clean() {
+    skins_.clear();
     if (scopeSceneTex_) SDL_DestroyTexture(scopeSceneTex_);
     scopeSceneTex_ = nullptr;
     scopeReturnTarget_ = nullptr;
@@ -133,6 +135,12 @@ void CS2DRenderer::Clean() {
         texture = nullptr;
     }
     radarFrameSize_.fill(0);
+    if (shadeTex_) {
+        SDL_DestroyTexture(shadeTex_);
+        shadeTex_ = nullptr;
+    }
+    shadeAttempted_ = false;
+    effectsQuality_ = 0;
     if (backgroundTex_) { SDL_DestroyTexture(backgroundTex_); backgroundTex_ = nullptr; }
     if (perimeterTex_) { SDL_DestroyTexture(perimeterTex_); perimeterTex_ = nullptr; }
     if (perimeterGroundTex_) { SDL_DestroyTexture(perimeterGroundTex_); perimeterGroundTex_ = nullptr; }
@@ -152,6 +160,10 @@ void CS2DRenderer::Clean() {
     for (auto*& t : weaponIcons_)   { if (t) { SDL_DestroyTexture(t); t = nullptr; } }
     weaponSprites_.clear();
     weaponIcons_.clear();
+    for (auto*& tex : knifeSprites_) {
+        if (tex) SDL_DestroyTexture(tex);
+        tex = nullptr;
+    }
 
     if (bulletTex_) { SDL_DestroyTexture(bulletTex_); bulletTex_ = nullptr; }
     if (smokeTex_)  { SDL_DestroyTexture(smokeTex_);  smokeTex_  = nullptr; }
@@ -272,6 +284,11 @@ void CS2DRenderer::SetWorld(const CS2DWorld* world, bool radarOnly,
         }
     }
 
+    for (int i = 1; i < Knives::count; ++i) {
+        auto& tex = knifeSprites_[i];
+        tex = LoadTexture("assets/" + Knives::Get(i).Held());
+        if (tex) SDL_SetTextureScaleMode(tex, SDL_ScaleModeLinear);
+    }
     bulletTex_ = LoadTexture("assets/cs2d/sprites/bullet.png");
     CreateSmokeTexture();
 
@@ -690,6 +707,8 @@ void CS2DRenderer::DrawTileLayer(const std::vector<int>& data,
     }
 }
 
+#include "Atmosphere.inc"
+
 void CS2DRenderer::DrawWorld() {
     if (!world_) return;
     DrawPerimeterGround();
@@ -861,11 +880,7 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
     // 任何纵向偏移都会让准星与人物不同步（玩家反馈的「人跟着晃」）。
     const float yOff = 0.0f;
 
-    // 射击后坐力（世界单位）
-    float xOff = 0.0f;
-    if (p.animState == 2) {
-        xOff = -std::max(0.0f, 1.0f - p.animTimer * 6.0f) * 1.6f * zoom_;
-    }
+    const float xOff = 0.0f;
 
     SDL_FRect dst;
     dst.x = cx - sz * 0.5f + xOff;
@@ -875,6 +890,8 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
 
     SDL_SetTextureAlphaMod(sheet->tex, alpha);
     const float charAngle = p.aimAngle / Tuning::DegreesToRadians + 90.0f;
+
+    if(visibilityFilter_) CastShadow(sheet->tex,&src,dst,charAngle,alpha);
 
     // ---- 敌我轮廓素材（紧贴角色剪影）----
     // 敌人红、队友蓝、本地玩家白。阵亡姿势跳过描边。
@@ -937,7 +954,20 @@ void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
             right = row == 1 ? .10f : 0.0f;
         }
         DrawWeaponForCharacter(cx + xOff, cy + yOff, p.size, p.aimAngle, p.weaponSlot, p.weaponId,
-                               p.shot, p.meleeSwing, alpha, forward, right);
+                               p.shot, p.pose, alpha, forward, right, p.knifeModel,p.skin);
+        if (melee && Knives::Validated(p.knifeModel)) {
+            // Restore the gripping fingers over the handle, using the same hand pose.
+            const int side = sheet->frameW / 10;
+            SDL_Rect fingers{src.x + int((.5f+right)*src.w)-side/2,
+                             src.y + int((.5f-forward)*src.h)-side/2,side,side};
+            const float hand = sz * side / sheet->frameW;
+            const float c = std::cos(p.aimAngle), s = std::sin(p.aimAngle);
+            SDL_FRect grip{cx+xOff+sz*(c*forward-s*right)+zoom_*(c*p.pose.slide-s*p.pose.side)-hand*.5f,
+                           cy+yOff+sz*(s*forward+c*right)+zoom_*(s*p.pose.slide+c*p.pose.side)-hand*.5f,hand,hand};
+            SDL_SetTextureAlphaMod(sheet->tex, alpha);
+            MaskedCopy(sheet->tex,&fingers,grip,charAngle);
+            SDL_SetTextureAlphaMod(sheet->tex,255);
+        }
     }
 }
 namespace {
@@ -1042,24 +1072,31 @@ void CS2DRenderer::DrawMuzzleFlash(float mx, float my, float aimAngle, float fla
 }
 
 void CS2DRenderer::DrawWeaponForCharacter(float cx, float cy, float size, float aimAngle,
-                                          int weaponSlot, int weaponId, Presentation::ShotFeedback shot, float meleeSwing, Uint8 alpha,
-                                          float forwardGrip, float rightGrip) {
+                                          int weaponSlot, int weaponId, Presentation::ShotFeedback shot, const Presentation::WeaponPose& pose, Uint8 alpha,
+                                          float forwardGrip, float rightGrip, int knifeModel, const Skin::Ref& skin) {
     if (weaponId <= 0 || weaponId >= static_cast<int>(weaponSprites_.size())) return;
     SDL_Texture* tex = weaponSprites_[weaponId];
+    const int knife = weaponId == static_cast<int>(WeaponId::Knife) ? Knives::Validated(knifeModel) : 0;
+    const bool custom = knifeSprites_[knife] != nullptr;
+    if (custom) tex = knifeSprites_[knife];
+    if(skin && int(skin->weapon)==weaponId)
+        if(auto* painted=skins_.get(renderer_,skin,true)) tex=painted;
     if (!tex) return;
 
     const WeaponDef& def = WeaponDB::Get(static_cast<WeaponId>(weaponId));
-    const float degOffset = def.degOffset;
-    const float weaponSz  = (weaponSlot == 1 || weaponSlot == 4) ? Tuning::PistolDrawSize
+    const float degOffset = custom ? 0.f : def.degOffset;
+    const float weaponSz  = custom ? Knives::Get(knife).length
+                          : (weaponSlot == 1 || weaponSlot == 4) ? Tuning::PistolDrawSize
                           : (weaponSlot == 2) ? 9.0f
                           : (weaponSlot == 3) ? 4.4f   // 投掷物手持：缩小
                           : Tuning::PrimaryDrawSize;
 
     const bool melee = def.cls == WeaponClass::Melee;
-    const float forwardOffset = (size * forwardGrip - 1.55f * shot.kick) * zoom_;
-    const float rightOffset = size * rightGrip * zoom_;
-    const float weaponAngle = aimAngle + (melee ? std::sin(std::clamp(meleeSwing,0.0f,1.0f)*3.14159265f)*.6f : 0);
-    const float extension = melee ? weaponSz*Tuning::MeleeGripToCenterMul*zoom_ : 0;
+    const float forwardOffset = (size * forwardGrip + pose.slide - 1.55f * shot.kick) * zoom_;
+    const float rightOffset = (size * rightGrip + pose.side) * zoom_;
+    const float weaponAngle = aimAngle + pose.turn;
+    const float gripToCenter = custom ? .5f - Knives::Get(knife).grip : Tuning::MeleeGripToCenterMul;
+    const float extension = melee ? weaponSz*gripToCenter*zoom_ : 0;
     const float wx = cx + std::cos(aimAngle)*forwardOffset - std::sin(aimAngle)*rightOffset + std::cos(weaponAngle)*extension;
     const float wy = cy + std::sin(aimAngle)*forwardOffset + std::cos(aimAngle)*rightOffset + std::sin(weaponAngle)*extension;
     const float drawSz = weaponSz * zoom_;
@@ -1068,16 +1105,43 @@ void CS2DRenderer::DrawWeaponForCharacter(float cx, float cy, float size, float 
     if (SDL_QueryTexture(tex, nullptr, nullptr, &textureW, &textureH) != 0 || textureW <= 0 || textureH <= 0) return;
     const float scale = drawSz / static_cast<float>(std::max(textureW, textureH));
     const float drawW = textureW * scale;
-    const float drawH = textureH * scale;
+    // At gameplay zoom the thin spine can fall between pixel rows. Keep the
+    // cutting edge visible while leaving the grip anchor and reach unchanged.
+    const float drawH = custom ? std::max({textureH * scale * 1.10f, drawSz * .085f, 4.f})
+                               : textureH * scale;
     SDL_FRect wdst{wx - drawW * 0.5f, wy - drawH * 0.5f, drawW, drawH};
     SDL_SetTextureAlphaMod(tex, alpha);
+    if (effectsQuality_ == 2 && visibilityFilter_)
+        CastShadow(tex, nullptr, wdst, weaponAngle / Tuning::DegreesToRadians + degOffset, alpha);
+    if (shot.flash > 0 && visibilityFilter_ &&
+        visibilityFilter_(cameraX_ + cx / zoom_, cameraY_ + cy / zoom_)) {
+        const float reach = weaponSz * Tuning::MuzzleLengthMul;
+        const float x = cameraX_ + wx / zoom_ + std::cos(weaponAngle) * reach;
+        const float y = cameraY_ + wy / zoom_ + std::sin(weaponAngle) * reach;
+        if (HasLineOfSight(cameraX_ + cx / zoom_, cameraY_ + cy / zoom_, x, y))
+            MuzzleLight(x, y, weaponAngle, shot.flash * alpha / 255.f);
+    }
     MaskedCopy(tex,nullptr,wdst,weaponAngle * 180.0f / 3.14159265f + degOffset);
     SDL_SetTextureAlphaMod(tex, 255);
 
+    if (pose.magAlpha > .02f) {
+        const float c = std::cos(weaponAngle), s = std::sin(weaponAngle);
+        const float distance = .55f + pose.magTravel * 3.4f;
+        const float x = cameraX_ + wx / zoom_ - s * distance - .6f * c;
+        const float y = cameraY_ + wy / zoom_ + c * distance - .6f * s;
+        const float length = pose.shell ? .64f : 1.12f;
+        const float dx = (s + .25f * c) * length, dy = (-c + .25f * s) * length;
+        const auto a = static_cast<Uint8>(alpha * pose.magAlpha);
+        SDL_Color edge = pose.shell ? SDL_Color{245, 190, 93, a} : SDL_Color{133, 145, 154, a};
+        SDL_Color body = pose.shell ? SDL_Color{135, 49, 31, a} : SDL_Color{27, 31, 38, a};
+        DrawEffectSegment(x + dx, y + dy, x - dx, y - dy, 1.16f, edge, body);
+        DrawEffectSegment(x - dx, y - dy, x + dx, y + dy, .85f, body, edge);
+    }
+
     if (shot.flash > 0.f) {
         const float tip = drawSz * Tuning::MuzzleLengthMul;
-        DrawMuzzleFlash(wx + std::cos(aimAngle) * tip, wy + std::sin(aimAngle) * tip,
-                        aimAngle, shot.flash, alpha);
+        DrawMuzzleFlash(wx + std::cos(weaponAngle) * tip, wy + std::sin(weaponAngle) * tip,
+                        weaponAngle, shot.flash, alpha);
     }
 }
 
@@ -1378,13 +1442,15 @@ void CS2DRenderer::DrawCircleFilled(float worldX, float worldY, float radius, Ui
 // ============================================================================
 
 void CS2DRenderer::DrawDroppedWeapon(int weaponId, float worldX, float worldY,
-                                     float angleDeg) {
+                                     float angleDeg, Skin::Ref skin) {
     if (!renderer_ || weaponId <= 0) return;
 
     // 地面掉落使用主视图，与购买菜单和 HUD 共用图标。
     SDL_Texture* tex = nullptr;
     if (weaponId < static_cast<int>(weaponIcons_.size())) tex = weaponIcons_[weaponId];
     if (!tex && weaponId < static_cast<int>(weaponSprites_.size())) tex = weaponSprites_[weaponId];
+    if(skin && int(skin->weapon)==weaponId)
+        if(auto* painted=skins_.get(renderer_,skin,false)) tex=painted;
     if (!tex) return;
 
     int tw = 0, th = 0;

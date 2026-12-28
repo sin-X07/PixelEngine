@@ -88,13 +88,17 @@ SDL_Texture *WeaponIconCache::GetCropped(const std::string &relativePath, bool h
         }
         SDL_FreeSurface(image);
     }
-    if (texture)
+    if (texture) {
         SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+        if (rooted.rfind("assets/cs2d/sprites/knives/", 0) == 0)
+            SDL_SetTextureScaleMode(texture, SDL_ScaleModeLinear);
+    }
     cache.emplace(relativePath, texture);
     return texture;
 }
 
 void WeaponIconCache::Shutdown() {
+    skins.clear();
     for (auto& kv : textures_) {
         if (kv.second) SDL_DestroyTexture(kv.second);
     }

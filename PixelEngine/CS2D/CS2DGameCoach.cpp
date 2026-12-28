@@ -2294,6 +2294,7 @@ void CS2DSimulation::CoachApplyPlan(Team t) {
             ai.utilKind  = so.util;
             ai.utilDone  = (so.util <= 0);
             ai.utilThrowFailed = false;
+            ai.utilRetryAt = 0.f;
             if (so.util > 0) {
                 float ux = 0.0f, uy = 0.0f;
                 if (!so.utilArea.empty() && AreaCenterByName(so.utilArea, ux, uy)) {

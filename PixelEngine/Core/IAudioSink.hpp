@@ -92,6 +92,7 @@ constexpr int kActionChannelBase = 2+kMaxActors;
 constexpr int kObjectiveVoiceChannel = kActionChannelBase + kMaxActors;
 constexpr int kReservedChannels = kObjectiveVoiceChannel + 1;
 
+class VisibilityQuery;
 class IAudioSink {
 public:
     virtual ~IAudioSink() = default;
@@ -111,6 +112,7 @@ public:
         if (spatial) PlaySoundAt(SoundEffect::FOOTSTEP, x, y, lx, ly);
         else PlaySound(SoundEffect::FOOTSTEP);
     }
+    virtual void SetAcousticQuery(const VisibilityQuery*) {}
     virtual void UpdateEnvironmentAudio(AmbientProfile, bool, float) {}
     virtual void PauseEnvironmentAudio(bool) {}
     virtual void StopEnvironmentAudio() {}
@@ -122,6 +124,10 @@ public:
     }
     virtual bool ObjectiveVoicePlaying() const { return false; }
     virtual void PlayWeaponSwitch(WeaponId id) = 0;
+    virtual void PlayKnife(int model, bool swing, int channel = -1) {
+        if (swing) PlaySound(SoundEffect::KATANA_SWING);
+        else PlaySwitchOnChannel(WeaponId::Knife, 0, 0, 0, 0, true, channel);
+    }
     virtual void PlayWeaponSwitchAt(WeaponId id, float sourceX, float sourceY,
                                     float listenerX, float listenerY) = 0;
 

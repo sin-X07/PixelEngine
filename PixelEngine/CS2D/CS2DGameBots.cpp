@@ -135,6 +135,82 @@ bool CS2DSimulation::PlanGrenadeThrow(const Player& bot, float tx, float ty, flo
     }
     return false;
 }
+// A playbook specifies the area that must be affected. A clear throw at a
+// distant angle can still miss that area by an entire corridor.
+bool CS2DSimulation::PlanTacticalGrenade(const Player& bot, float tx, float ty,
+                                        WeaponId type, float& angle, float& throwDistance) {
+    if (!world_ || type == WeaponId::None) return false;
+    constexpr float tick = 1.f / 60.f;
+    constexpr float maxRange = Tuning::NadeThrowSpeedMax / Tuning::NadeFriction;
+    const float distance = std::hypot(tx - bot.x, ty - bot.y);
+    if (!(distance > 160.f && distance < maxRange)) return false;
+
+    // StepGrenade moves first and damps afterwards. Compensate for the
+    // finite fuse, then verify the actual path with the preview integrator.
+    static const float travel = Tuning::NadeFriction * tick *
+        (1.f - std::exp(-Tuning::NadeFriction * Tuning::NadeFuseSec)) /
+        (1.f - std::exp(-Tuning::NadeFriction * tick));
+    const float radius = type == WeaponId::GrenadeSmoke ? Tuning::SmokeRadius :
+                         type == WeaponId::GrenadeFlash ? Tuning::FlashRadius * .25f :
+                         type == WeaponId::GrenadeHE ? Tuning::NadeBlastRadius * .5f : Tuning::FireRadius;
+    const float half = bot.size * .5f;
+    auto tryPoint = [&](float x, float y) {
+        const float dx = x - bot.x, dy = y - bot.y;
+        const float d = std::hypot(dx, dy);
+        if (d <= 160.f || d > maxRange || !visibility_.HasLineOfSight(bot.x, bot.y, x, y)) return false;
+        const float aim = std::atan2(dy, dx);
+        const float launch = std::min(d / travel, maxRange);
+        const float speed = std::clamp(launch * Tuning::NadeFriction,
+                                       Tuning::NadeThrowSpeedMin, Tuning::NadeThrowSpeedMax);
+        Grenade g;
+        g.type = type;
+        g.x = bot.x;
+        g.y = bot.y;
+        g.vx = speed * std::cos(aim);
+        g.vy = speed * std::sin(aim);
+        g.fuse = Tuning::NadeFuseSec;
+        while (g.fuse > 0.f) {
+            StepGrenade(g, tick, true);
+            if (g.wallBounces) return false;
+        }
+        if (std::hypot(g.x - tx, g.y - ty) > radius ||
+            world_->CheckRectCollision(g.x - half, g.y - half, bot.size, bot.size) ||
+            !visibility_.HasLineOfSight(g.x, g.y, tx, ty) ||
+            !IsGrenadeSafeForAllies(bot, type, g.x, g.y) ||
+            IsGrenadeOverlapRedundant(type, g.x, g.y)) return false;
+        angle = aim;
+        throwDistance = launch;
+        return true;
+    };
+    if (tryPoint(tx, ty)) return true;
+
+    // Keep short adjustments close to the requested doorway. Sample both
+    // sides, including shorter throws that the fixed-distance fan missed.
+    constexpr float diagonal = .70710678f;
+    constexpr float offsets[][2] = {{0,-1},{0,1},{-1,0},{1,0},
+        {-diagonal,-diagonal},{-diagonal,diagonal},{diagonal,-diagonal},{diagonal,diagonal}};
+    const float ux = (tx - bot.x) / distance, uy = (ty - bot.y) / distance;
+    for (float step : {radius * .35f, radius * .85f}) {
+        for (const auto& offset : offsets) {
+            const float x = tx + step * (ux * offset[0] - uy * offset[1]);
+            const float y = ty + step * (uy * offset[0] + ux * offset[1]);
+            if (x < half || y < half || x >= world_->GetMapPixelW() - half ||
+                y >= world_->GetMapPixelH() - half) continue;
+            if (tryPoint(x, y)) return true;
+        }
+    }
+    if (tactics_.useMapDefaults) {
+        const auto zone = world_->FindAreaAt(tx, ty);
+        for (const char* prefix : {"CT.", "T."}) {
+            const auto* anchor = tactics_.Anchor(prefix + zone);
+            if (!anchor) continue;
+            const auto [x, y] = *anchor;
+            if ((x != tx || y != ty) && world_->FindAreaAt(x, y) == zone && tryPoint(x, y)) return true;
+        }
+    }
+    return false;
+}
+
 // P1-5：同区域/同包点多 BOT 的驻守点不要落在同一个点上。
 // used：本计划内已分配的点 + 其余存活队友的当前驻守点（跨计划残留也要避开，
 // 否则上一轮计划的旧点会和本轮 dup=0 新点重合，duplicate_hold 在回合开始即刷屏）。
@@ -961,36 +1037,16 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                        GetRoundElapsed() <= Tuning::ai::EarlySmokeWindowSec &&
                        earlySmokeCount_[teamIdx] >= Tuning::ai::EarlySmokeMaxPerTeam) {
                 ai.utilDone = true;
-            } else if (ai.nadeThrowLockTimer <= 0.0f) {
+            } else if (ai.nadeThrowLockTimer <= 0.0f && clockSec_ >= ai.utilRetryAt) {
                 const float dx = ai.utilX - bot.x;
                 const float dy = ai.utilY - bot.y;
                 const float d2 = dx * dx + dy * dy;
                 if (d2 < 460.0f * 460.0f && d2 > 160.0f * 160.0f) {
                     float ang = 0.0f;
-                    float throwDist2 = d2;
-                    bool planned = PlanGrenadeThrow(bot, ai.utilX, ai.utilY, ang, want);
-                    if (!planned && tactics_.useMapDefaults) {
-                        // Try another point in the requested zone, keeping the
-                        // same range, line-of-sight and friendly-fire checks.
-                        const auto zone = world_->FindAreaAt(ai.utilX, ai.utilY);
-                        for (const char* prefix : {"CT.", "T."}) {
-                            const auto* pt = tactics_.Anchor(prefix + zone);
-                            if (!pt) continue;
-                            const auto [x, y] = *pt;
-                            const float alt = (x - bot.x) * (x - bot.x) + (y - bot.y) * (y - bot.y);
-                            if (alt <= 160.f * 160.f || alt >= 460.f * 460.f ||
-                                world_->FindAreaAt(x, y) != zone) continue;
-                            if (PlanGrenadeThrow(bot, x, y, ang, want)) {
-                                throwDist2 = alt;
-                                planned = true;
-                                ai.utilX = x;
-                                ai.utilY = y;
-                                break;
-                            }
-                        }
-                    }
+                    float throwDistance = 0.f;
+                    const bool planned = PlanTacticalGrenade(bot, ai.utilX, ai.utilY, want, ang, throwDistance);
                     if (planned && bot.SelectGrenade(want)) {
-                        ThrowGrenade(bot, ang, std::sqrt(throwDist2));
+                        ThrowGrenade(bot, ang, throwDistance);
                         if (want == WeaponId::GrenadeSmoke && GetRoundElapsed() <= Tuning::ai::EarlySmokeWindowSec) {
                             ++earlySmokeCount_[teamIdx];
                         }
@@ -1008,7 +1064,10 @@ void CS2DSimulation::UpdateBOTs(float dt) {
                         }
                     }
                     else {
-                        ai.nadeThrowLockTimer = 1.5f;
+                        // Check once soon after reaching a corner. Repeated failures
+                        // back off, especially when the bot is holding still.
+                        const bool moving = bot.vx * bot.vx + bot.vy * bot.vy > 20.f * 20.f;
+                        ai.utilRetryAt = clockSec_ + (!ai.utilThrowFailed ? .35f : (moving ? .75f : 1.5f));
                         if (!ai.utilThrowFailed) {
                             ai.utilThrowFailed = true;
                             ++counters_.nadePlanFails;

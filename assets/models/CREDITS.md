@@ -42,4 +42,7 @@
 
 - Runtime: `menu/scenes/training_town.glb`; rendered preview: `menu/scenes/training_town.png`.
 - Editable source: `tools/menu-scenes/training_town.blend`; deterministic authoring: `tools/menu-scenes/training_town.py`.
-- Original village architecture, targets, paving, woodwork, plant meshes and packed procedural textures authored for PixelEngine in Blender 5.2.3 using the locally installed MCP for Blender server. No external content was imported. The GLB uses the existing menu coordinate convention and keeps the character/chicken courtyard clear.
+- PixelEngine courtyard, architecture, dial, training props, ironwork, pantiles and botanical geometry authored in Blender 5.2.3 with MCP for Blender. 1 Blender unit equals 1 m. Packed image textures and glTF ORM use the following CC0 scans, with tinted base color, linear data channels and OpenGL normal maps.
+- [Paving Stones 151](https://ambientcg.com/view?id=PavingStones151) by ambientCG, 2K JPG set, [CC0 terms](https://docs.ambientcg.com/license/).
+- Poly Haven 2K sets under [CC0](https://polyhaven.com/license/) include [Worn Plaster Wall](https://polyhaven.com/a/worn_plaster_wall), [Roof Tiles](https://polyhaven.com/a/roof_tiles), [Medieval Blocks 03](https://polyhaven.com/a/medieval_blocks_03) and [Wood Table 001](https://polyhaven.com/a/wood_table_001).
+- The editable file contains all 22 runtime images. The staged source maps, packing cache and render comparison are under `build-evidence/town-real/` in the authoring workspace.

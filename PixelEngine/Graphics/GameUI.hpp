@@ -10,8 +10,11 @@
 #include "RoundPayout.hpp"
 #include <array>
 #include "../Storage/SaveManager.hpp"
+#include "../CS2D/Weapons/Skin.hpp"
 #include "../Input/InputManager.hpp"
 #include <optional>
+#include <memory>
+namespace Skin { class Studio; }
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -145,10 +148,9 @@ public:
         std::function<void(float)> setScopeCrossThickness;     // 大十字线宽
         std::function<void(bool)>  setScopeCrossDynamic;       // 移动时是否张开
         std::function<void(float)> setScopeSensitivity;        // 开镜灵敏度倍率
-        // 主菜单按钮遮挡矩形（用于防止点击穿透到 3D 小鸡）
-        std::function<void(float,float,float,float)> setMainMenuButtonRect;
         // 赛前武器配装保存 & 离线 BOT 难度快捷保存
         std::function<void(const WeaponDB::MatchLoadouts&)> saveLoadouts;
+        std::function<void(int, bool)> previewKnife;
         std::function<void(int)> setBotDifficulty;
         // 联机测试与阶段 3 联机大厅入口
         std::function<void(int, int, int, const std::string&)> startListenMatch;
@@ -385,8 +387,12 @@ public:
             int count = 1;
             bool selected = false;
             int slot = -1;
+            Skin::Ref skin;
         };
         std::vector<EquipmentView> equipment;
+        float inspection=0;
+        int inspectKnife=0;
+        bool reduceMotion=false;
         struct ScoreRowView {
             std::string name;
             int  team = 0;
@@ -429,6 +435,9 @@ public:
 
     void DrawMenu(const MenuCtx& ctx, const Actions& actions);
     void DrawLoadout(const MenuCtx& ctx, const Actions& actions);
+    std::shared_ptr<Skin::Studio> studio;
+    bool studioOpen=false;
+    std::unordered_map<std::string,Skin::Ref> loadoutArt_;
     void DrawFocusWheel(const MenuCtx& ctx, const Actions& actions);
     void DrawMapOverlay(const MenuCtx& ctx, const Actions& actions);
 
@@ -553,6 +562,7 @@ private:
     ActorId practiceSelectedBot_ = kInvalidActorId;
     std::string practiceControlHint_;
     void DrawHistoryDetail(const MatchRecord& record, const Actions& actions);
+    void DrawLoadoutBody(const Actions& actions, ImVec2 origin, ImVec2 size);
     void DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions);
     void DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions);
     int historyDetailIndex_ = -1;
@@ -594,6 +604,7 @@ private:
     WeaponDB::MatchLoadouts loadoutDraft_      = WeaponDB::DefaultMatchLoadouts();
     WeaponDB::MatchLoadouts loadoutBaseline_   = WeaponDB::DefaultMatchLoadouts();
     bool                    loadoutEditT_      = false; // false=CT, true=T
+    bool                    loadoutKnives_     = false;
     WeaponDB::LoadoutGroup  loadoutSelGroup_   = WeaponDB::LoadoutGroup::StartingPistol;
     int                     loadoutSelSlot_    = 0;
     std::string             loadoutNotice_;

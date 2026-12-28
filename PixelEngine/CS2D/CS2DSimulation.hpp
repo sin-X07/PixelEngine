@@ -11,6 +11,7 @@
 #include "SoundEvents.hpp"
 #include "Rounds/RoundManager.hpp"
 #include "Weapons/WeaponDef.hpp"
+#include "Weapons/Skin.hpp"
 #include "Tuning.hpp"
 #include "Economy/EconomySystem.hpp"
 #include "Navigation/PathFinder.hpp"
@@ -171,6 +172,7 @@ public:
             bool used = false;
             int previousArmor = 0;
             bool previousHelmet = false;
+            Skin::Ref skin;
         };
         std::array<EquipmentRecord, 5> equipment{};
         std::array<EquipmentRecord, 4> grenadeEquipment{};
@@ -546,6 +548,7 @@ public:
         float utilX = 0.0f, utilY = 0.0f;
         bool  utilDone = true;
         bool  utilThrowFailed = false;
+        float utilRetryAt = 0.f; // Planning retries never block the rifle or emergency utility.
         float nadeFailX = 0.0f, nadeFailY = 0.0f;
         float nadeFailAt = -1e9f;
 
@@ -1076,6 +1079,11 @@ public:
     void RestartMatchWithTeam(Team t);
     Team GetPlayerTeam() const { return desiredPlayerTeam_; }
 
+    std::map<ActorId,Skin::Outfit> outfits;
+    Skin::Ref EquippedSkin(ActorId id, Team team, WeaponId w) const {
+        auto it=outfits.find(id);
+        return it==outfits.end()?nullptr:Skin::get(it->second,team==Team::T,w);
+    }
     void SetMatchLoadouts(const WeaponDB::MatchLoadouts& loadouts) {
         matchLoadouts_ = WeaponDB::SanitizeMatchLoadouts(loadouts);
     }
@@ -1619,6 +1627,8 @@ protected:
     void UpdateGrenades(float dt);
     void ThrowGrenade(Player& thrower, float aimAngle, float targetDistance = -1.0f, float overrideSpeed = -1.0f);
     bool PlanGrenadeThrow(const Player& bot, float tx, float ty, float& outAngle, WeaponId type = WeaponId::None) const;
+    bool PlanTacticalGrenade(const Player& bot, float tx, float ty, WeaponId type,
+                             float& angle, float& throwDistance);
     bool IsGrenadeSafeForAllies(const Player& bot, WeaponId type, float landX, float landY) const;
     bool IsGrenadeOverlapRedundant(WeaponId type, float landX, float landY) const;
     WeaponId SelectIntelGrenade(const Player& bot, float targetX, float targetY, bool enemyKnown) const;

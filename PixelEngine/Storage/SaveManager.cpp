@@ -24,6 +24,8 @@ void SaveManager::Load() {
 
     settings_.botDifficulty = std::clamp(ini.GetInt("settings", "bot_difficulty", 2), 0, 3);
     settings_.singlePlayerLlm = ini.GetBool("settings", "single_player_llm", false);
+    settings_.spatialEffects = ini.GetBool("settings", "spatial_effects", true);
+    settings_.effectsQuality = std::clamp(ini.GetInt("settings", "effects_quality", 2), 0, 2);
     settings_.reducedShake = ini.GetBool("settings", "reduced_shake", false);
     settings_.dimFlash = ini.GetBool("settings", "dim_flash", false);
     settings_.combatHintsVisible = ini.GetBool("settings", "combat_hints", true);
@@ -150,6 +152,7 @@ void SaveManager::Load() {
             const int ver = ini.GetInt(section, "version", 0);
             (void)ver;
             raw.starting = WeaponDB::WeaponFromKey(ini.GetString(section, "starting", ""));
+            raw.knife = Knives::FromKey(ini.GetString(section, "knife", "default"));
             for (int i = 0; i < 4; ++i) {
                 raw.pistols[i] = WeaponDB::WeaponFromKey(
                     ini.GetString(section, "pistol_" + std::to_string(i + 1), ""));
@@ -174,6 +177,8 @@ void SaveManager::Save() {
     IniFile ini;
     ini.SetInt("settings", "bot_difficulty", settings_.botDifficulty);
     ini.SetBool("settings", "single_player_llm", settings_.singlePlayerLlm);
+    ini.SetBool("settings", "spatial_effects", settings_.spatialEffects);
+    ini.SetInt("settings", "effects_quality", std::clamp(settings_.effectsQuality, 0, 2));
     ini.SetBool("settings", "reduced_shake", settings_.reducedShake);
     ini.SetBool("settings", "dim_flash", settings_.dimFlash);
     ini.SetBool("settings", "combat_hints", settings_.combatHintsVisible);
@@ -252,6 +257,7 @@ void SaveManager::Save() {
     auto saveTeamLoadout = [&](const char* section, const WeaponDB::TeamLoadout& l) {
         ini.SetInt(section, "version", 1);
         ini.Set(section, "starting", WeaponDB::WeaponKey(l.starting));
+        ini.Set(section, "knife", Knives::Get(l.knife).key);
         for (int i = 0; i < 4; ++i) {
             ini.Set(section, "pistol_" + std::to_string(i + 1),
                     WeaponDB::WeaponKey(l.pistols[i]));

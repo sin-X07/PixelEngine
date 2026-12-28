@@ -748,7 +748,7 @@ void CS2DSimulation::ThrowGrenade(Player &thrower, float aimAngle, float targetD
         std::clamp(rawSpeed, Tuning::NadeThrowSpeedMin, Tuning::NadeThrowSpeedMax);
     g.vx = std::cos(aimAngle) * speed;
     g.vy = std::sin(aimAngle) * speed;
-    g.fuse = 1.4f;
+    g.fuse = Tuning::NadeFuseSec;
     g.type = type;
     g.team = thrower.team;
     g.equipmentId = thrower.grenadeEquipment[thrower.grenadeSlot].id;

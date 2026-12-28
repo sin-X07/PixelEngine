@@ -425,6 +425,31 @@ void ServerSession::HandleNetEvent(std::size_t transportIndex, const PixelNet::N
                 }
                 return;
             }
+            if (msgType == PixelNet::Protocol::MsgType::SkinDefinition) {
+                auto it=peerToActor_.find(key);
+                if(it==peerToActor_.end()) return;
+                auto& connection=it->second.appearance;
+                if(ev.payload.size()==1){connection.enabled=true;return;}
+                if(!connection.enabled || ev.payload.size()<PixelNet::Looks::HeaderBytes || ev.payload[1]>1) return;
+                if(ev.payload[2]==1 || (!ev.payload[5] && !ev.payload[6])){
+                    if(connection.uploads>=96)return;
+                    ++connection.uploads;
+                }
+                auto design=connection.incoming.accept(ev.payload);
+                if(!design) return;
+                auto id=it->second.actorId;
+                auto& selected=sim_.outfits[id][ev.payload[1]][int(design->weapon)];
+                if(selected) return;
+                selected=design;
+                if(auto* actor=sim_.FindActor(id); actor && (actor->team==Team::T)==bool(ev.payload[1])) {
+                    for(int slot=1;slot<3;slot++) {
+                        auto& rec=actor->equipment[slot];
+                        if(!rec.skin && !rec.paid && actor->weapons[slot]==design->weapon)
+                            rec.skin=design;
+                    }
+                }
+                return;
+            }
             if (msgType == PixelNet::Protocol::MsgType::PingPong) {
                 PixelNet::Protocol::PingPong pp;
                 if (PixelNet::Protocol::DecodePingPong(ev.payload, pp) && !pp.isPong) {
@@ -505,7 +530,7 @@ void ServerSession::HandleClientHello(std::size_t transportIndex, PixelNet::Peer
                   << " serverMap=" << sim_.GetMapId()
                   << " serverCrc=0x" << mapCrc32_ << std::dec << std::endl;
         rejectClient(PixelNet::Protocol::RejectReason::MapCrcMismatch,
-                     "地图校验不一致（CRC32 不匹配），请同步服务端地图：" + sim_.GetMapId());
+                     "地图版本与房主不同，请更新地图 " + sim_.GetMapId());
         return;
     }
 
@@ -562,13 +587,13 @@ void ServerSession::HandleClientHello(std::size_t transportIndex, PixelNet::Peer
 
     if (assignedId == kInvalidActorId) {
         if (peerToActor_.size() + reconnectSlots_.size() >= config_.maxPlayers) {
-            rejectClient(PixelNet::Protocol::RejectReason::ServerFull, "剩余位置正在等待断线玩家重连");
+            rejectClient(PixelNet::Protocol::RejectReason::ServerFull, "空位已为断线玩家保留");
             return;
         }
         assignedId = AllocateActorSlotForHuman(hello.preferredTeam, cleanName);
     }
     if (assignedId == kInvalidActorId) {
-        rejectClient(PixelNet::Protocol::RejectReason::ServerFull, "暂无可用角色槽位");
+        rejectClient(PixelNet::Protocol::RejectReason::ServerFull, "暂无空位");
         return;
     }
 
@@ -613,6 +638,7 @@ void ServerSession::HandleDisconnect(PeerKey key, bool wasKicked) {
     if (it == peerToActor_.end()) return;
     const ConnectedClient departing = it->second;
     const ActorId released = departing.actorId;
+    sim_.outfits.erase(departing.actorId);
     peerToActor_.erase(it);
     pendingInputs_.erase(released);
     pendingInputQueues_.erase(released);
@@ -1470,6 +1496,7 @@ PixelNet::Protocol::WorldSnapshot ServerSession::BuildBaseSnapshot() const {
         st.health = static_cast<std::uint16_t>(std::clamp(a.health, 0, 65535));
         st.armor = static_cast<std::uint8_t>(std::clamp(a.armor, 0, 255));
         st.weapons = {a.weapons[0], a.weapons[1], a.weapons[2]};
+        for(int i=0;i<3;i++) st.skins[i]=a.equipment[i].skin;
         st.activeGrenade = a.ActiveGrenade();
         st.grenadeCount = static_cast<std::uint8_t>(std::clamp(a.grenadeCount, 0, 4));
         st.grenadeSlot = static_cast<std::uint8_t>(std::clamp(a.grenadeSlot, 0, 3));
@@ -1500,7 +1527,7 @@ PixelNet::Protocol::WorldSnapshot ServerSession::BuildBaseSnapshot() const {
     }
     for (const auto& d : sim_.GetDrops()) {
         if (!d.defuseKit && d.id == WeaponId::None) continue;
-        snap.drops.push_back({d.defuseKit, d.isGrenade, d.id, d.x, d.y, d.rot});
+        snap.drops.push_back({d.defuseKit, d.isGrenade, d.id, d.x, d.y, d.rot,d.equipment.skin});
     }
     for (const auto& dc : sim_.GetDecoys()) {
         snap.decoys.push_back({dc.x, dc.y});
@@ -1584,6 +1611,7 @@ void ServerSession::BuildSnapshotForClient(
             if (i < 16) visibleMask |= static_cast<std::uint16_t>(1u << i);
         } else {
             // 战争迷雾外敌方：彻底清除位置、速度、朝向、装备、血甲与 C4 携行等全部敏感数据
+            a.skins = {};
             a.helmet = false;
             a.hasDefuseKit = false;
             a.reloading = false;
@@ -1648,7 +1676,10 @@ void ServerSession::SendSnapshotToClient(const ConnectedClient& client,
     if (!t || !t->IsRunning()) return;
 
     BuildSnapshotForClient(client, baseSnap, clientSnapScratch_);
-    const auto packet = PixelNet::Protocol::EncodeWorldSnapshot(clientSnapScratch_);
+    const auto base=PixelNet::Protocol::EncodeWorldSnapshot(clientSnapScratch_);
+    const auto packet=client.appearance.wrap(clientSnapScratch_,base,[&](const Skin::Bytes& def){
+        return t->Send(client.key.peerId,PixelNet::Channel::Reliable,PixelNet::DeliveryMode::Reliable,def);
+    });
     if (!packet.empty()) {
         t->Send(client.key.peerId, PixelNet::Channel::Unreliable,
                 PixelNet::DeliveryMode::Unreliable, packet);

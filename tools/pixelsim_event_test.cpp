@@ -2,6 +2,7 @@
 // 零 SDL / OpenGL / AudioManager 依赖
 
 #include "CS2D/CS2DSimulation.hpp"
+#include "Audio/RoomResponse.hpp"
 #include "CS2D/MapCatalog.hpp"
 #include "CS2D/CS2DClientView.hpp"
 #include "Core/IAudioSink.hpp"
@@ -348,12 +349,38 @@ void TestDeathmatchSpawnPools() {
         Check(initial,"Players and bots use the independent pool at match start");
         auto& player=sim.GetActors()[0];
         auto& bot=sim.GetActors()[1];
+        using Presentation::BuyCode;
+        const auto rifle = [](Team team) {
+            return Presentation::BuyRequest{Presentation::BuyKind::Weapon,
+                team == Team::T ? WeaponId::AK47 : WeaponId::M4A4};
+        };
+        Check(sim.IsBuyPhaseFor(player.id) && sim.IsActorInBuyZone(player.id) &&
+              sim.ExecutePurchaseFor(player.id, rifle(player.team)).code == BuyCode::Ok,
+              "Deathmatch can buy immediately at a random spawn");
         sim.EliminateAll();
+        Check(!sim.IsBuyPhaseFor(player.id) &&
+              sim.EvaluatePurchaseFor(player.id, rifle(player.team)) == BuyCode::PlayerDead,
+              "Deathmatch cannot shop while dead");
         sim.SpawnHuman(player);
         sim.RespawnTestBot(bot);
         Check(player.alive && bot.alive && dmIndex(player)>=0 && dmIndex(bot)>=0 &&
               std::hypot(player.x-bot.x,player.y-bot.y)>=119.9f,
               "Player and bot respawns use independent points without spawning near a live opponent");
+        const auto nextGun = Presentation::BuyRequest{Presentation::BuyKind::Weapon, WeaponId::AWP};
+        bool allPoints = true;
+        for (const auto& point : dm) {
+            player.x = point.x;
+            player.y = point.y;
+            allPoints &= sim.IsActorInBuyZone(player.id) && sim.IsBuyPhaseFor(player.id) &&
+                         sim.EvaluatePurchaseFor(player.id, nextGun) == BuyCode::Ok;
+        }
+        Check(allPoints, "Every deathmatch point permits shopping after respawn");
+        const auto paid = sim.ExecutePurchaseFor(player.id, nextGun);
+        Check(paid.code == BuyCode::Ok && player.money == 16000 - WeaponDB::Get(nextGun.weapon).price &&
+              player.dmLoadout.primary == nextGun.weapon, "Mobile shopping charges once and updates respawn kit");
+        player.money = 0;
+        Check(sim.EvaluatePurchaseFor(player.id, rifle(player.team)) == BuyCode::InsufficientFunds,
+              "Deathmatch still checks funds");
         sim.EliminateAll();
         bool random=true;
         for(Team team:{Team::T,Team::CT}) {
@@ -376,6 +403,19 @@ void TestDeathmatchSpawnPools() {
         Check(safe,"Deathmatch avoids nearby actors of either nominal team when a safe point exists");
         sim.EliminateAll();
         sim.SetMatchMode(MatchMode::BombDefusal);
+        player.alive = true;
+        player.money = 16000;
+        bool restricted = false;
+        for (const auto& point : dm) {
+            player.x = point.x;
+            player.y = point.y;
+            if (!sim.IsActorInBuyZone(player.id)) {
+                restricted = sim.EvaluatePurchaseFor(player.id, rifle(player.team)) == BuyCode::OutsideBuyZone;
+                break;
+            }
+        }
+        Check(restricted, "Bomb mode still rejects purchases away from base");
+        sim.EliminateAll();
         bool teamOnly=true;
         for(Team team:{Team::T,Team::CT}) {
             const auto& pool=team==Team::T?tSpawns:ctSpawns;
@@ -954,6 +994,147 @@ void TestBoltActionSound() {
     Check(!audio.HasSound(SoundEffect::SNIPER_BOLT), "Semi-automatic sniper skips bolt audio");
 }
 
+void TestSkinTransfer(){
+    struct Fixture:CS2DSimulation {
+        using CS2DSimulation::DropEquipmentOnDeath;
+        using CS2DSimulation::drops_;
+    } sim;
+    Skin::Design design;
+    design.weapon=WeaponId::M4A4;design.knife=0;
+    design.marks.push_back({Skin::Fill,0,0,0,0,0,8,20,44,255});
+    auto first=Skin::decode(design.encode());
+    design.marks[0].b=80;
+    auto second=Skin::decode(design.encode());
+    Check(first && second && first->version!=second->version,"Different artwork has different version IDs");
+    for(int offset:{0,1,2,3,10,11,16}){
+        auto bytes=design.encode();bytes[offset]=255;
+        Check(!Skin::decode(bytes),"Invalid skin data rejected");
+    }
+    Check(!Skin::decode(Skin::Bytes(2000)) && !Skin::decode({1}),"Oversize or truncated art rejected");
+    sim.SetPlayerTeam(Team::CT);
+    if(!sim.LoadMapHeadless(MapPath(),true) || sim.GetActors().size()<2){Check(false,"skin test setup");return;}
+    auto& user=sim.GetPlayer();
+    auto& peer=sim.GetActors()[1];
+    auto& preference=sim.outfits[user.id][0][int(design.weapon)];
+    preference=first;user.money=15000;
+    if(!sim.TryBuyFor(user.id,design.weapon)){Check(false,"skin purchase");return;}
+    auto id=user.equipment[0].id;
+    preference=second;
+    Check(user.equipment[0].skin==first,"Changing current choice cannot repaint an existing item");
+    user.weaponSlot=0;user.LoadAmmoFromSlot();
+    sim.DropCurrentWeaponFor(user.id);
+    if(sim.drops_.empty()){Check(false,"manual drop");return;}
+    auto& drop=sim.drops_.back();drop.pickupDelay=0;
+    peer.x=drop.x;peer.y=drop.y;peer.ClearSlotWeapon(0);
+    sim.TryPickupDropsFor(peer.id,true);
+    Check(peer.equipment[0].skin==first && peer.equipment[0].id==id,"Pickup transfers instance with immutable finish");
+    sim.DropEquipmentOnDeath(peer);
+    Check(!sim.drops_.empty() && sim.drops_.back().equipment.skin==first &&
+          sim.drops_.back().equipment.id==id,"Death drop retains instance and skin");
+    Check(sim.TryBuyFor(user.id,design.weapon) && user.equipment[0].skin==second &&
+          user.equipment[0].id!=id,"Fresh purchase uses current selection");
+    Check(!sim.EquippedSkin(user.id,Team::T,design.weapon),"Opposite side has independent preferences");
+}
+
+void TestKnifePresentation() {
+    struct KnifeSink : MockAudioSink {
+        int drawn = -1, swung = -1, drawChannel = -1;
+        void PlayKnife(int model, bool swing, int channel) override {
+            if (swing) swung = model;
+            else { drawn = model; drawChannel = channel; }
+        }
+    } audio;
+    CS2DSimulation sim;
+    CS2DClientView view;
+    if (!sim.LoadMapHeadless(MapPath(), true)) {
+        Check(false, "Knife presentation test map loads");
+        return;
+    }
+    auto kits = WeaponDB::DefaultMatchLoadouts();
+    Check(!kits.t.knife && !kits.ct.knife && !Knives::FromKey("unknown"),
+          "Missing or unknown knife keys use the original dagger");
+    kits.ct.knife = -1;
+    kits.t.knife = Knives::count;
+    Check(WeaponDB::SanitizeMatchLoadouts(kits) == WeaponDB::DefaultMatchLoadouts(),
+          "Malformed cosmetic indices cannot escape the catalog");
+    for (int i = 1; i < Knives::count; ++i) {
+        const auto& model = Knives::Get(i);
+        Check(i == Knives::FromKey(model.key) && model.Held() != model.Icon() &&
+              model.Sound(false) != model.Sound(true), "Each knife has a stable key and separate art and sound paths");
+    }
+    kits.ct.knife = Knives::FromKey("butterfly");
+    kits.t.knife = Knives::FromKey("m9");
+    sim.SetMatchLoadouts(kits);
+    SimEvent draw{};
+    draw.type = SimEventType::WeaponSwitched;
+    draw.actorId = sim.GetLocalActorId();
+    draw.weapon = WeaponId::Knife;
+    SimEvent swing = draw;
+    swing.type = SimEventType::ShotFired;
+    swing.flagA = true;
+    for (Team side : {Team::CT, Team::T}) {
+        sim.LocalActor().team = side;
+        view.ConsumeEvents({draw, swing}, sim, &audio);
+        const int expected = side == Team::CT ? kits.ct.knife : kits.t.knife;
+        Check(expected && audio.drawn == expected && audio.swung == expected &&
+              audio.drawChannel == kActionChannelBase + draw.actorId,
+              "Draw and swing use current side's model and preserve equip channel");
+    }
+    draw.actorId = swing.actorId = (draw.actorId + 1) % kMaxActors;
+    audio.drawn = audio.swung = -1;
+    view.ConsumeEvents({draw, swing}, sim, &audio);
+    Check(audio.drawn == -1 && audio.swung == -1 && !audio.switchSoundsAt.empty() &&
+          audio.HasSpatialSound(SoundEffect::KATANA_SWING), "Remote knives keep spatial audio");
+}
+
+void TestCombatPresentation() {
+    using namespace Presentation;
+    WeaponMotion motion;
+    for (int i = 0; i < 36; ++i)
+        motion.update(WeaponId::AK47, 120, 0, 1.f / 60, false);
+    const auto &gun = WeaponDB::Get(WeaponId::AK47);
+    const auto pose = [&](float progress, bool reduce = false) {
+        return SamplePose(motion, gun, 0, 0, 0, 0, progress, 0, 0, reduce);
+    };
+    Check(pose(0).slide > .3f && pose(0, true).slide < .22f, "Stop inertia respects reduced motion");
+    for (int i = 0; i < 60; ++i)
+        motion.update(gun.id, 0, 0, 1.f / 60, false);
+    Check(std::abs(pose(0).slide) < .001f && std::abs(pose(0).side) < .001f, "Standing pose settles");
+    Check(pose(.36f).magTravel > .9f && pose(.36f).magAlpha > .8f && pose(1).magAlpha == 0,
+          "Magazine leaves grip and returns by end of reload");
+    const auto &knife = WeaponDB::Get(WeaponId::Knife);
+    motion.update(knife.id, 0, 0, .01f, false);
+    const auto turn = [&](int model, bool reduce = false) {
+        return SamplePose(motion, knife, model, 0, 0, 0, 0, 0, 0, reduce).turn;
+    };
+    Check(turn(1) > 3 && turn(4) < -2 && std::abs(turn(1, true)) < 1,
+          "Distinct knife draws and reduced rotation");
+    motion.equipped = 1;
+    motion.inspect = WeaponMotion::inspectionDuration * .55f;
+    Check(turn(1) > 6 && turn(4) < 0 && std::abs(turn(1, true)) < .25f,
+          "Inspection poses distinguish knife types");
+    motion.update(knife.id, 0, 0, .01f, true);
+    Check(motion.inspect == 0, "An action interrupts inspection");
+    const auto left = RoomResponse::Position(-65, 0, 24, 160);
+    const auto right = RoomResponse::Position(65, 0, 24, 160);
+    const auto centre = RoomResponse::Position(0, 0, 24, 160);
+    Check(left.left == right.right && left.right == right.left && left.left > left.right &&
+              centre.left == centre.right,
+          "Screen-space stereo pan mirrors at equal distances");
+    Check(centre.attenuation > left.attenuation && left.attenuation > 0 &&
+              RoomResponse::Position(160, 0, 24, 160).attenuation == 0,
+          "Audio fades to zero at original limit");
+    const int16_t pulse[] = {28000, 0};
+    const auto room = RoomResponse::Render(pulse, 1, 44100, true, false);
+    const auto wall = RoomResponse::Render(pulse, 1, 44100, false, true);
+    Check(room.size() > 9000 && std::any_of(room.begin() + 1000, room.end(), [](int v) { return v > 100; }),
+          "Room impulse has delayed reflections");
+    Check(wall.size() == 2 && wall[0] > 0 && wall[0] < room[0] && wall[1] == 0, "Wall damps direct transients");
+    Check(RoomResponse::Render(nullptr, 1, 44100, true, true).empty() &&
+              RoomResponse::Render(pulse, 1, 0, true, false).empty(),
+          "Invalid sound data falls back");
+}
+
 void TestShotPresentation() {
     CS2DSimulation sim;
     if (!sim.LoadMapHeadless(MapPath(), true)) {
@@ -971,12 +1152,28 @@ void TestShotPresentation() {
     shot.type = SimEventType::ShotFired;
     shot.actorId = sim.GetLocalActorId();
     shot.weapon = actor.CurrentWeapon().id;
+    view.Inspect(actor);
+    Check(view.Inspection(actor) > 0, "Local inspection starts");
+    view.Inspect(actor);
+    Check(view.Inspection(actor) == 0, "Second press ends inspection");
+    actor.reloading = true;
+    view.Inspect(actor);
+    Check(view.Inspection(actor) == 0, "Cannot inspect during reload");
+    actor.reloading = false;
+    actor.SetSlotWeapon(0, WeaponId::AWP);
+    view.Inspect(actor);
+    view.UpdateScopeInput(sim, true, true);
+    view.UpdateScopeInput(sim, false, false);
+    Check(view.Inspection(actor) == 0, "Scope input cancels inspection even between ticks");
+    actor.SetSlotWeapon(0, WeaponId::AK47);
+    view.Inspect(actor);
     Check(view.GetShotFeedback(actor).flash == 0.f, "Idle actor has no presentation flash");
     SimEvent dry = shot; dry.flagB = true;
     SimEvent decoy = shot; decoy.flagD = true;
     view.ConsumeEvents({dry, decoy}, sim, &audio);
     Check(view.GetShotFeedback(actor).flash == 0.f, "Dry fire and decoy events have no actor flash");
     view.ConsumeEvents({shot}, sim, &audio);
+    Check(view.Inspection(actor)==0, "Shot clears inspection");
     const auto first = view.GetShotFeedback(actor);
     Check(first.flash > 0.f && first.kick > 0.f, "Shot immediately produces a visual pulse");
     view.BeginTick(.06f, sim, nullptr);
@@ -1015,6 +1212,9 @@ int main() {
     TestInterruptedReload();
     TestScopedSniperShotDirection();
     TestBoltActionSound();
+    TestKnifePresentation();
+    TestSkinTransfer();
+    TestCombatPresentation();
     TestShotPresentation();
 
     std::printf("\n===== pixelsim_event_test: %d passed, %d failed =====\n", gPassed, gFailed);

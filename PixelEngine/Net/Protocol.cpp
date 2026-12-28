@@ -124,7 +124,7 @@ bool PeekMsgType(const std::vector<std::uint8_t>& packet, MsgType& outType) {
     if (packet.empty()) return false;
     const std::uint8_t raw = packet[0];
     if (raw < static_cast<std::uint8_t>(MsgType::ClientHello) ||
-        raw > static_cast<std::uint8_t>(MsgType::CoachBroadcast)) {
+        raw > static_cast<std::uint8_t>(MsgType::DressedSnapshot)) {
         return false;
     }
     const std::size_t maxLen = (raw == static_cast<std::uint8_t>(MsgType::NetSimEventBatch))

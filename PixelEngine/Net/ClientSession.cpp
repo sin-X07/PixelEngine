@@ -227,6 +227,12 @@ void ClientSession::HandlePacket(const NetEvent& ev, double nowSec) {
                     return;
                 }
                 welcome_ = w;
+                appearance={};
+                transport_->Send(serverPeerId_,Channel::Reliable,DeliveryMode::Reliable,{Looks::Definition});
+                for(int side=0;side<2;side++) for(const auto& d:outfit[side])
+                    if(d)Looks::sendDesign(side,*d,[&](const Skin::Bytes& packet){
+                        return transport_->Send(serverPeerId_,Channel::Reliable,DeliveryMode::Reliable,packet);
+                    });
                 assignedActorId_ = w.assignedActorId;
                 state_ = ClientConnState::Connected;
                 mapLoadPending_ = true;
@@ -255,9 +261,11 @@ void ClientSession::HandlePacket(const NetEvent& ev, double nowSec) {
             }
             break;
         }
+        case Protocol::MsgType::SkinDefinition: appearance.receive(ev.payload); break;
+        case Protocol::MsgType::DressedSnapshot:
         case Protocol::MsgType::WorldSnapshot: {
             Protocol::WorldSnapshot snap;
-            if (Protocol::DecodeWorldSnapshot(ev.payload, snap)) {
+            if (appearance.read(ev.payload, snap)) {
                 if (InLobby() || snap.serverTick < roster_.matchStartTick) break;
                 if (snap.lastAckInputSeq > lastAckedSeq_) {
                     lastAckedSeq_ = snap.lastAckInputSeq;
@@ -676,6 +684,7 @@ void ClientSession::ApplyToGame(CS2DGame& game, IAudioSink* audio, double nowSec
                     dst.equipment[sl] = {};
                 }
                 dst.weapons[sl] = netActor.weapons[sl];
+                dst.equipment[sl].skin=netActor.skins[sl];
             }
 
             const int prevGrenadeCount = dst.grenadeCount;
@@ -929,6 +938,7 @@ void ClientSession::ApplyToGame(CS2DGame& game, IAudioSink* audio, double nowSec
             dd.defuseKit = d.defuseKit;
             dd.isGrenade = d.isGrenade;
             dd.id = d.weapon;
+            dd.equipment.skin=d.skin;
             dd.x = d.x;
             dd.y = d.y;
             dd.rot = d.rot;

@@ -417,6 +417,14 @@ void TestListenServerHybridAndDualClients() {
 
     // 客户端 1：房主走 Loopback（CT）
     PixelNet::ClientSession hostClient;
+    Skin::Design paint;
+    paint.weapon=WeaponId::M4A4;paint.knife=0;
+    paint.marks.push_back({Skin::Gradient,1,0,0,255,255,12,24,191,150});
+    paint.marks.insert(paint.marks.end(),300,{Skin::Brush,1,32,64,64,64,12,55,77,99});
+    paint.marks.push_back({Skin::Region,1,50,120,0,60,24,160,128,124});
+    paint.marks.push_back({Skin::Bolt,2,65,120,45,120,30,140,64,220});
+    auto edition=Skin::decode(paint.encode());
+    hostClient.outfit[0][int(paint.weapon)]=edition;
     Check(hostClient.Connect(hostCliLoopback.get(), "127.0.0.1", 0, "dust_2", mapPath,
                              "房主Host", Team::CT, true),
           "Host ClientSession connects via LoopbackTransport");
@@ -556,6 +564,13 @@ void TestListenServerHybridAndDualClients() {
     Check(smoothAdvanceSteps >= 12,
           "EntityInterpolator produces smooth sub-snapshot motion between 30Hz server frames");
     const auto& hostMirrorLocal = hostMirror.GetActors()[static_cast<size_t>(hostId)];
+    auto replicated=hostMirrorLocal.equipment[0].skin;
+    Check(edition && replicated && replicated->version==edition->version,
+          "Equipped purchase references the same cosmetic version after snapshot playback");
+    const auto& remoteLook=remoteMirrorT.GetActors()[static_cast<size_t>(hostId)];
+    Check(remoteLook.netVisible && remoteLook.equipment[0].skin &&
+          remoteLook.equipment[0].skin->version==edition->version,
+          "Visible equipped finish reaches an ENet peer");
     Check(hostMirrorLocal.weapons[0] == WeaponId::M4A4 &&
               hostMirrorLocal.maxAmmo == 30 &&
               hostMirrorLocal.grenadeCount == 2 &&
@@ -829,6 +844,58 @@ CS2DMapData BuildSegmentedTestMap(bool withCenterWall, bool withBombSite) {
     return map;
 }
 
+void TestDeathmatchShopping() {
+    ServerSession server;
+    ServerConfig cfg;
+    cfg.mapArg = "dust_2";
+    cfg.mode = MatchMode::DeathMatch;
+    cfg.botFill = false;
+    cfg.useLlmCoach = false;
+    Check(server.Init(cfg), "Deathmatch shopping server initializes");
+    std::unique_ptr<PixelNet::LoopbackTransport> listener, connection;
+    PixelNet::LoopbackTransport::CreatePair(listener, connection, 201);
+    Check(listener->StartServer(0, 1), "Deathmatch shopping loopback starts");
+    server.AttachTransport(listener.get());
+    PixelNet::ClientSession client;
+    const auto map = PathUtils::ResolveAppPath("assets/cs2d/maps/dust_2.tmj");
+    Check(client.Connect(connection.get(), "127.0.0.1", 0, "dust_2", map, "Shopper", Team::CT, true),
+          "Deathmatch buyer connects");
+    double now = 0;
+    PumpServerAndClients(server, {&client}, now, 15);
+    auto& sim = server.MutableSimulation();
+    auto* player = sim.FindActor(client.AssignedActorId());
+    const auto& points = sim.GetWorld().GetDeathmatchSpawnPoints();
+    const auto& zones = sim.GetWorld().GetBuyZones();
+    const auto away = std::find_if(points.begin(), points.end(), [&](const auto& p) {
+        return std::none_of(zones.begin(), zones.end(), [&](const auto& z) {
+            return p.x >= z.x && p.x <= z.x + z.width && p.y >= z.y && p.y <= z.y + z.height;
+        });
+    });
+    if (player && player->alive && away != points.end() && !zones.empty()) {
+        player->x = away->x;
+        player->y = away->y;
+        Presentation::BuyRequest req{};
+        req.weapon = WeaponId::AWP;
+        client.SendBuy(req);
+        PumpServerAndClients(server, {&client}, now, 12);
+        Check(player->weapons[0] == req.weapon && player->dmLoadout.primary == req.weapon && player->money == 16000,
+              "Server equips the deathmatch purchase outside both bases and replenishes money next tick");
+        Check(sim.EvaluateRefundFor(player->id, req).quantity == 0,
+              "Deathmatch mobile shopping leaves base-only refunds intact");
+        CS2DGame mirror;
+        mirror.SetMatchMode(MatchMode::DeathMatch);
+        Check(mirror.LoadMapHeadless(map, true), "Deathmatch mirror loads");
+        client.ApplyToGame(mirror, nullptr, now, 0.f);
+        Check(mirror.IsBuyPhase() && mirror.IsPlayerInBuyZone() &&
+              mirror.GetPlayer().weapons[0] == req.weapon && mirror.GetPlayer().money == player->money,
+              "Deathmatch client receives purchased weapon, balance and can continue shopping");
+    } else {
+        Check(false, "Deathmatch shopping has a live buyer and a point outside the bases");
+    }
+    client.Disconnect();
+    server.Shutdown();
+}
+
 void TestAuthoritativeInventoryActions() {
     ServerSession server;
     ServerConfig cfg;
@@ -842,6 +909,10 @@ void TestAuthoritativeInventoryActions() {
     Check(listener->StartServer(0, 1), "Inventory test loopback starts");
     server.AttachTransport(listener.get());
     PixelNet::ClientSession client;
+    Skin::Design wrap;
+    wrap.weapon=WeaponId::M4A4;wrap.knife=0;wrap.finish=2;
+    auto original=Skin::decode(wrap.encode());
+    client.outfit[0][int(wrap.weapon)]=original;
     const auto map = PathUtils::ResolveAppPath("assets/cs2d/maps/dust_2.tmj");
     Check(client.Connect(connection.get(), "127.0.0.1", 0, "dust_2", map, "Buyer", Team::CT, true),
           "Buyer connects");
@@ -889,6 +960,9 @@ void TestAuthoritativeInventoryActions() {
     Check(mirror.LoadMapHeadless(map, true), "Inventory test mirror loads");
     client.ApplyToGame(mirror, nullptr, now, 0.0f);
     const auto result = client.TakeBuyAndDropResult();
+    Check(original && !mirror.GetDrops().empty() && mirror.GetDrops().front().equipment.skin &&
+          mirror.GetDrops().front().equipment.skin->version==original->version,
+          "Authoritative buy-and-drop carries its original finish to the client");
     Check(result && result->code == Presentation::BuyCode::Ok && result->request.weapon == req.weapon,
           "Buyer sees the confirmed server result");
     client.Disconnect();
@@ -2214,6 +2288,7 @@ int main() {
     TestLagHistoryBuffer16Ticks();
     TestHandshakeRejections();
     TestListenServerHybridAndDualClients();
+    TestDeathmatchShopping();
     TestAuthoritativeInventoryActions();
     TestNetworkHalftimeAndResult(false);
     TestNetworkHalftimeAndResult(true);

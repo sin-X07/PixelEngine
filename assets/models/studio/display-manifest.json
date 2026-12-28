@@ -1,0 +1,202 @@
+{
+  "bowie": {
+    "master": "olive",
+    "decal": "cs2d/sprites/knives/bowie_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "butterfly": {
+    "master": "slate",
+    "decal": "cs2d/sprites/knives/butterfly_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "cleaver": {
+    "master": "slate",
+    "decal": "cs2d/sprites/knives/cleaver_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "dirk": {
+    "master": "bronze",
+    "decal": "cs2d/sprites/knives/dirk_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "flip": {
+    "master": "slate",
+    "decal": "cs2d/sprites/knives/flip_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "gut": {
+    "master": "bronze",
+    "decal": "cs2d/sprites/knives/gut_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "hunting": {
+    "master": "slate",
+    "decal": "cs2d/sprites/knives/hunting_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "karambit": {
+    "master": "slate",
+    "decal": "cs2d/sprites/knives/karambit_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "kris": {
+    "master": "bronze",
+    "decal": "cs2d/sprites/knives/kris_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "kukri": {
+    "master": "bronze",
+    "decal": "cs2d/sprites/knives/kukri_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "kunai": {
+    "master": "slate",
+    "decal": "cs2d/sprites/knives/kunai_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "m9": {
+    "master": "olive",
+    "decal": "cs2d/sprites/knives/m9_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "puukko": {
+    "master": "bronze",
+    "decal": "cs2d/sprites/knives/puukko_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "razor": {
+    "master": "slate",
+    "decal": "cs2d/sprites/knives/razor_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "skeleton": {
+    "master": "slate",
+    "decal": "cs2d/sprites/knives/skeleton_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "stiletto": {
+    "master": "bronze",
+    "decal": "cs2d/sprites/knives/stiletto_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "survival": {
+    "master": "olive",
+    "decal": "cs2d/sprites/knives/survival_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "tanto": {
+    "master": "bronze",
+    "decal": "cs2d/sprites/knives/tanto_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "trench": {
+    "master": "bronze",
+    "decal": "cs2d/sprites/knives/trench_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  },
+  "wakizashi": {
+    "master": "bronze",
+    "decal": "cs2d/sprites/knives/wakizashi_hud.png",
+    "front_axis": 2,
+    "horizontal_axis": 0,
+    "vertical_axis": 1,
+    "horizontal_fit": 0.78,
+    "vertical_fit": 0.57,
+    "depth_offset_ratio": 0.006
+  }
+}

@@ -1,4 +1,6 @@
 #include "AudioManager.hpp"
+#include "RoomResponse.hpp"
+#include "../CS2D/Visibility/VisibilityQuery.hpp"
 #include "../CS2D/SoundEvents.hpp"
 #include "../Core/PathUtils.hpp"
 #include "../CS2D/Tuning.hpp"
@@ -317,6 +319,11 @@ bool AudioManager::Initialize() {
     bombDefuseSound     = loadChunk("assets/audio/bomb_defused.mp3", "拆包");
     bombBeepSound       = loadChunk("assets/audio/bomb_beep.wav", "C4 滴答");
     daggerSound         = loadChunk("assets/audio/melee_knife.wav", "匕首攻击");
+    for (int i = 1; i < Knives::count; ++i) {
+        const auto& model = Knives::Get(i);
+        knifeDraw_[i] = loadChunk(model.Sound(false), model.name, .14, true);
+        knifeSwing_[i] = loadChunk(model.Sound(true), model.name, .16, true);
+    }
     for (std::size_t i = 0; i < daggerVariations_.size(); ++i) {
         daggerVariations_[i] = loadChunk("assets/audio/melee_knife_" +
             std::to_string(i + 1) + ".wav", "knife attack variation", .16, true);
@@ -365,6 +372,10 @@ void AudioManager::Clean() {
 
     Mix_HaltMusic();
     Mix_HaltChannel(-1);
+    roomClips_.clear();
+    roomBytes_ = 0;
+    acousticQuery_ = nullptr;
+    indoor_ = false;
     for (auto*& chunk : additionalSounds_) {
         if (chunk) Mix_FreeChunk(chunk);
         chunk = nullptr;
@@ -376,6 +387,12 @@ void AudioManager::Clean() {
         if (c) { Mix_FreeChunk(c); c = nullptr; }
     }
     if (daggerSound) { Mix_FreeChunk(daggerSound); daggerSound = nullptr; }
+    for (auto* bank : {&knifeDraw_, &knifeSwing_}) {
+        for (auto& clip : *bank) {
+            if (clip) Mix_FreeChunk(clip);
+            clip = nullptr;
+        }
+    }
     for (auto& clip : daggerVariations_) {
         if (clip) { Mix_FreeChunk(clip); clip = nullptr; }
     }
@@ -619,6 +636,7 @@ void AudioManager::PlaySurfaceFootstep(FootstepSurface surface, bool enclosed, f
     if (spatial && std::hypot(x-lx, y-ly) >= Tuning::FootstepHearRadius * Tuning::SpatialAudioRangeScale)
         return;
     auto* chunk = NextSurfaceStep(surface, enclosed);
+    if(!spatial)chunk=RoomVariant(chunk);
     if (!chunk) return;
     if (spatial) {
         PlayChunkAt(chunk, x, y, lx, ly, Tuning::FootstepHearRadius);
@@ -639,6 +657,7 @@ void AudioManager::ApplyEnvironmentVolumes() {
 
 void AudioManager::UpdateEnvironmentAudio(AmbientProfile profile, bool enclosed, float dt) {
     if (!audioInitialized || ambiencePaused_) return;
+    indoor_=enclosed;
     size_t index = static_cast<size_t>(profile);
     if (index >= outdoorAmbience_.size()) return;
     if (activeAmbience_ != profile) {
@@ -674,6 +693,7 @@ void AudioManager::PauseEnvironmentAudio(bool paused) {
 }
 
 void AudioManager::StopEnvironmentAudio() {
+    indoor_=false;
     if (audioInitialized) {
         Mix_HaltChannel(kOutdoorAmbienceChannel);
         Mix_HaltChannel(kIndoorAmbienceChannel);
@@ -716,10 +736,17 @@ void AudioManager::PlayWeaponFire(WeaponId id) {
     // 自动武器共用专用通道：新枪声覆盖上一发，避免通道耗尽后失声
     const bool autoWeapon = WeaponDB::Get(id).automatic;
     const int chan = Mix_PlayChannel(autoWeapon ? CHANNEL_AUTO_FIRE : -1,
-                                     targetChunk, 0);
+                                     RoomVariant(targetChunk), 0);
     if (chan < 0) return;
     Mix_Volume(chan, effectsLevel_);
     Mix_SetPanning(chan, 255, 255);
+}
+
+void AudioManager::PlayKnife(int model, bool swing, int channel) {
+    if (!audioInitialized) return;
+    auto* clip = (swing ? knifeSwing_ : knifeDraw_)[Knives::Validated(model)];
+    if (!clip) clip = swing ? NextDaggerChunk() : WeaponSwitchChunk(WeaponId::Knife);
+    PlayChunkAt(clip, 0, 0, 0, 0, swing ? Tuning::HearKnifeRadius : Tuning::HearSwitchRadius, channel);
 }
 
 void AudioManager::PlayWeaponSwitch(WeaponId id) {
@@ -728,7 +755,7 @@ void AudioManager::PlayWeaponSwitch(WeaponId id) {
     Mix_Chunk* targetChunk = WeaponSwitchChunk(id);
     if (!targetChunk) return;
 
-    const int chan = Mix_PlayChannel(-1, targetChunk, 0);
+    const int chan = Mix_PlayChannel(-1, RoomVariant(targetChunk), 0);
     if (chan < 0) return;
     Mix_Volume(chan, effectsLevel_);
     Mix_SetPanning(chan, 255, 255);
@@ -738,12 +765,40 @@ void AudioManager::PlaySwitchOnChannel(WeaponId id,float x,float y,float lx,floa
     PlayChunkAt(WeaponSwitchChunk(id),local?lx:x,local?ly:y,lx,ly,Tuning::HearSwitchRadius,channel);
 }
 
+Mix_Chunk *AudioManager::RoomVariant(Mix_Chunk *source, bool blocked) {
+    if (!roomEffects_ || !source || (!blocked && !indoor_))
+        return source;
+    const int mode = int(indoor_) + 2 * int(blocked);
+    for (auto &clip : roomClips_)
+        if (clip.source == source && clip.mode == mode)
+            return &clip.chunk;
+    int hz = 0, channels = 0;
+    Uint16 format = 0;
+    if (!Mix_QuerySpec(&hz, &format, &channels) || format != AUDIO_S16SYS || channels != 2 ||
+        source->alen % 4 || roomBytes_ + source->alen + size_t(hz) * 4 > 32u * 1024 * 1024)
+        return source;
+    auto pcm = RoomResponse::Render(reinterpret_cast<const int16_t *>(source->abuf), int(source->alen / 4), hz,
+                                    indoor_, blocked);
+    if (pcm.empty())
+        return source;
+    // Stable addresses until Mix_HaltChannel in Clean. No eviction under a playing channel.
+    roomClips_.push_back({source, mode, std::move(pcm)});
+    auto &clip = roomClips_.back();
+    clip.chunk.abuf = reinterpret_cast<Uint8 *>(clip.pcm.data());
+    clip.chunk.alen = Uint32(clip.pcm.size() * sizeof(int16_t));
+    clip.chunk.volume = source->volume;
+    roomBytes_ += clip.chunk.alen;
+    return &clip.chunk;
+}
+
 int AudioManager::PlayChunkAt(Mix_Chunk* chunk, float sourceX, float sourceY,
                              float listenerX, float listenerY, float range, int channel) {
     range *= Tuning::SpatialAudioRangeScale;
     if (!audioInitialized || !chunk || (channel < 0 && std::hypot(sourceX-listenerX,sourceY-listenerY)>=range)) return -1;
 
-    const int chan = Mix_PlayChannel(channel, chunk, 0);
+    const bool blocked = roomEffects_ && acousticQuery_ && (sourceX != listenerX || sourceY != listenerY) &&
+                         !acousticQuery_->HasLineOfSight(listenerX, listenerY, sourceX, sourceY);
+    const int chan = Mix_PlayChannel(channel, RoomVariant(chunk, blocked), 0);
     if (chan < 0) return -1;
 
     PositionChannel(chan, sourceX, sourceY, listenerX, listenerY, 24.f, range);
@@ -758,25 +813,9 @@ void AudioManager::PositionChannel(int chan, float sourceX, float sourceY,
     // 注意：这里刻意不使用玩家朝向，避免转身时左右声道跟着翻转。
     const float dx = sourceX - listenerX;
     const float dy = sourceY - listenerY;
-    const float dist = std::sqrt(dx * dx + dy * dy);
-
-    float pan = 0.0f;
-    if (dist > 0.001f) {
-        pan = dx / dist;                       // -1=左侧, 0=正上/正下, +1=右侧
-        // 贴脸时淡化声像，避免极近距离突然完全单边
-        const float nearFade = std::min(1.0f, dist / 80.0f);
-        pan *= nearFade;
-        pan *= 0.85f;                          // 保留少量另一声道，听感更自然
-    }
-
-    const int leftVol  = static_cast<int>(std::min(1.0f, 1.0f - pan) * 255.0f);
-    const int rightVol = static_cast<int>(std::min(1.0f, 1.0f + pan) * 255.0f);
-    Mix_SetPanning(chan, leftVol, rightVol);
-
-    const float t = std::clamp((dist - fullRange) / std::max(1.0f, maxRange - fullRange), 0.0f, 1.0f);
-    const float distFactor = 1.0f - t;
-    const int vol = static_cast<int>(distFactor * effectsLevel_);
-    Mix_Volume(chan, vol);
+    const auto gains = RoomResponse::Position(dx, dy, fullRange, maxRange);
+    Mix_SetPanning(chan, gains.left, gains.right);
+    Mix_Volume(chan, int(gains.attenuation * effectsLevel_));
 }
 
 void AudioManager::PlaySoundAt(SoundEffect effect, float sourceX, float sourceY,

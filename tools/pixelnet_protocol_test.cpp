@@ -2,6 +2,7 @@
 // 零 SDL2 / OpenGL 依赖
 
 #include "Net/Protocol.hpp"
+#include "Net/SkinSync.hpp"
 #include "Core/PathUtils.hpp"
 
 #include <cmath>
@@ -21,6 +22,66 @@ void Check(bool cond, const char* name) {
         ++gFailed;
         std::printf("[FAIL] %s\n", name);
     }
+}
+
+void TestSkinExtension(){
+    using namespace PixelNet;
+    Skin::Design design;
+    design.marks.assign(112,{Skin::Brush,1,1,2,3,4,17,0,128,200});
+    auto art=Skin::decode(design.encode());
+    Protocol::WorldSnapshot world;
+    world.actors.resize(1);
+    auto& actor=world.actors[0];
+    actor.id=0;actor.active=true;actor.skins[2]=art;
+    auto bytes=Protocol::EncodeWorldSnapshot(world);
+    Looks::Sender sender;
+    Looks::Receiver receiver;
+    int sent=0;
+    auto deliver=[&](const Skin::Bytes& def){
+        ++sent;receiver.receive(def);return def.size()<=Protocol::kMaxPacketBytes;
+    };
+    Check(sender.wrap(world,bytes,deliver)==bytes && !sent,"Legacy peer retains the original snapshot");
+    sender.enabled=true;actor.visible=false;
+    Check(sender.wrap(world,bytes,deliver)==bytes && !sent,"Hidden actor cannot cause appearance traffic");
+    actor.visible=true;
+    auto wire=sender.wrap(world,bytes,deliver);
+    Protocol::WorldSnapshot out;
+    Check(wire.size()<=Protocol::kMaxPacketBytes && sent==1 && receiver.read(wire,out) &&
+          out.actors[0].skins[2] && out.actors[0].skins[2]->version==art->version,
+          "Legacy skin round-trips in one definition");
+    Check(sender.wrap(world,bytes,deliver)==wire && sent==1,"Repeated frames reuse one definition");
+    Looks::Receiver pending;
+    Check(pending.read(wire,out) && !out.actors[0].skins[2],"Missing definition uses default art");
+    wire.pop_back();
+    Check(!receiver.read(wire,out),"Truncated appearance table rejected");
+    design.marks.resize(Skin::MaxMarks,design.marks.back());
+    design.marks[0]={Skin::Region,0,62,100,1,50,25,30,45,90};
+    design.marks[1].tool=Skin::Crescent;
+    actor.skins[2]=Skin::decode(design.encode());
+    std::vector<Skin::Bytes> parts;
+    auto collect=[&](const Skin::Bytes& def){
+        parts.push_back(def);
+        return def.size()<=Protocol::kMaxPacketBytes;
+    };
+    wire=sender.wrap(world,bytes,collect);
+    Check(parts.size()>1 && wire.size()<=Protocol::kMaxPacketBytes && wire!=bytes,
+          "Large designs use multiple bounded packets");
+    if(parts.size()<2)return;
+    Looks::Receiver assembling;
+    assembling.receive(parts.back());
+    auto bad=parts.front();bad[4]=255;
+    assembling.receive(bad);
+    Check(assembling.incoming.buffer.empty(),"Reject excessive and out-of-order skin fragments");
+    for(auto& part:parts)assembling.receive(part);
+    Check(assembling.read(wire,out) && out.actors[0].skins[2] &&
+          out.actors[0].skins[2]->encode()==design.encode(),"Maximum design survives reliable reassembly");
+    const auto count=parts.size();
+    Check(sender.wrap(world,bytes,collect)==wire && parts.size()==count,"Large definition sent only once");
+    design.marks[0].endY=128;
+    Check(!Skin::decode(design.encode()),"Reject invalid flood coordinates");
+    design.marks[0].endY=0;
+    design.marks.push_back(design.marks.back());
+    Check(!Skin::decode(design.encode()),"Reject design larger than the decoding budget");
 }
 
 void TestHandshakeAndCrc() {
@@ -441,6 +502,7 @@ void TestRosterAndSimEventBatch() {
 } // namespace
 
 int main() {
+    TestSkinExtension();
     TestHandshakeAndCrc();
     TestInputBundleAndActions();
     TestWorldSnapshot10PlayersBudget();

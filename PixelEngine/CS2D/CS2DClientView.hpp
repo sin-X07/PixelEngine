@@ -1,6 +1,7 @@
 #pragma once
 #include "CS2DSimulation.hpp"
 #include "ShotFeedback.hpp"
+#include "WeaponMotion.hpp"
 #include "../Core/PresentationContract.hpp"
 #include "../Core/SimEvents.hpp"
 #include "../Core/IAudioSink.hpp"
@@ -71,6 +72,12 @@ public:
     HitMarkerKind GetHitMarkerKind() const { return hitMarkerKind_; }
     bool HitMarkerHeadshot() const { return hitMarkerHeadshot_; }
     Presentation::ShotFeedback GetShotFeedback(const CS2DSimulation::Player& actor) const;
+    void Inspect(const CS2DSimulation::Player &actor);
+    void CancelInspect() {
+        for (auto &m : motion_)
+            m.inspect = 0;
+    }
+    float Inspection(const CS2DSimulation::Player &actor) const;
     float GetHitMarkerTimer() const { return hitMarkerTimer_; }
     float GetDryFireHintTimer() const { return dryFireHintTimer_; }
     const std::array<Presentation::DamageDirection, 4>& GetDamageDirections() const { return damageDirections_; }
@@ -196,6 +203,15 @@ private:
         float age = 0;
     };
     std::array<Shot, kMaxActors> shots_{};
+    std::array<Presentation::WeaponMotion, kMaxActors> motion_{};
+    std::array<Presentation::Ejection, 32> ejections_{};
+    struct Scorch {
+        float x = 0, y = 0, life = 0;
+        bool bomb = false;
+    };
+    std::array<Scorch, 16> scorches_{};
+    unsigned nextScorch_ = 0;
+    unsigned nextEjection_ = 0;
     Vec2 shotDirection_{};
     float recoilShake_ = 0.0f;
     bool hitMarkerHeadshot_ = false;
