@@ -6,6 +6,33 @@ static void TestDeathmatchFeedback() {
     auto& me=game.LocalActor();
     auto& actors=game.GetActors();
     if (actors.size()<5) {check(false,"deathmatch actors available");return;}
+    auto purchased=[&](const auto& bot) {
+        const auto gun=bot.weapons[0];
+        return bot.alive && gun!=WeaponId::None && bot.weaponSlot==0 &&
+               WeaponDB::IsWeaponInLoadout(game.LoadoutForTeam(bot.team),gun) &&
+               bot.equipment[0].buyer==bot.id && bot.equipment[0].paid==WeaponDB::Get(gun).price &&
+               bot.ammo==WeaponDB::Get(gun).magazine;
+    };
+    for(const auto& actor:actors)
+        if(actor.IsBot()) check(purchased(actor),"Deathmatch bot buys and equips a legal primary at spawn");
+    const auto previous=actors[1].equipment[0].id;
+    actors[1].alive=false;
+    actors[1].respawnTimer=.001f;
+    game.UpdateMultiActor(.01f,{},nullptr);
+    check(purchased(actors[1]) && actors[1].equipment[0].id!=previous,
+          "Independent deathmatch respawn issues a new weapon receipt");
+    CS2DSimulation::DroppedItem item;
+    item.x=item.y=-500;
+    item.id=WeaponId::Glock18;
+    item.life=.04f;
+    game.drops_={item};
+    item.id=WeaponId::None;
+    item.defuseKit=true;
+    game.drops_.push_back(item);
+    game.UpdateMultiActor(.02f,{},nullptr);
+    check(game.GetDrops().size()==2,"Unexpired gear remains available");
+    game.UpdateMultiActor(.03f,{},nullptr);
+    check(game.GetDrops().empty(),"Expired guns and kits disappear in deathmatch");
     auto& view=game.ClientView();
     const auto& streak=view.GetDeathmatchStreak();
     check(streak.best==0 && streak.current==0,"new deathmatch resets streak");
@@ -35,6 +62,9 @@ static void TestDeathmatchFeedback() {
     check(streak.current==0 && streak.best==0,"match restart clears session record");
     game.SetMatchMode(MatchMode::BombDefusal);
     game.Reset();
+    game.drops_={item};
+    game.UpdateMultiActor(.05f,{},nullptr);
+    check(game.GetDrops().size()==1,"Round-based drops persist until round cleanup");
     const ActorId mine=game.GetLocalActorId();
     duplicate.actorId=mine; duplicate.targetId=mine==0?1:0; ++duplicate.killEventId;
     view.ConsumeEvents({duplicate},game,nullptr);

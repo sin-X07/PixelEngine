@@ -1117,9 +1117,23 @@ void TestOperatorMotion() {
         b.phase+=pi;
         auto second=pose();
         auto l=first.foot[0]-second.foot[0],r=first.foot[1]-second.foot[1];
-        Check(l.dot(r)<-10000 && first.head.length()==0 && first.weight>.8f,
-              "Feet alternate independently from aim in eight directions");
+        Check(l.dot(r)<-4000 && l.length()<=137 && r.length()<=137 &&
+              first.head.length()==0 && first.weight>.8f,
+              "Feet alternate with a short projected stride in eight directions");
+        const auto reduced=pose(0,false,0,true);
+        Check((reduced.foot[0]-idle.foot[0]).length() < (second.foot[0]-idle.foot[0]).length()*.6f,
+              "Reduced motion shortens foot travel");
+        for(int frame=0;frame<24;frame++) {
+            b.phase=frame*pi/12;
+            const auto p=pose();
+            Check(p.foot[0].x < 224 && p.foot[1].x > 288 &&
+                  p.foot[0].y <= 480 && p.foot[1].y <= 480,
+                  "Boots stay on their own side and close to the body");
+        }
     }
+    Motion run;
+    for (int i=0;i<3;++i) run.advance(.1f,120,0,0,100,true,0);
+    Check(std::abs(run.phase-pi)<.001f,"One audible stride advances the gait by half a cycle");
     b.advance(.016f,0,0,1,100,true,0);
     Check(b.settling>.5f && b.hipLag>b.turnLag && pose().bag.length()>0,"Stop and turn move shoulder and pack");
     b.released=.06f;
@@ -1188,6 +1202,26 @@ void TestCombatPresentation() {
     Check(RoomResponse::Render(nullptr, 1, 44100, true, true).empty() &&
               RoomResponse::Render(pulse, 1, 0, true, false).empty(),
           "Invalid sound data falls back");
+    const auto nearLeft=RoomResponse::FootstepPosition(-16,0,289,1);
+    const auto nearRight=RoomResponse::FootstepPosition(16,0,289,1);
+    Check(nearLeft.right*4 < nearLeft.left && nearLeft.right == nearRight.left &&
+          nearLeft.left == nearRight.right, "Nearby footsteps retain a strong mirrored pan");
+    auto impulse=[](float x,float y,float transmission) {
+        std::array<int16_t,128> samples{12000,12000};
+        RoomResponse::FootstepFilter filter(x,y,transmission,44100);
+        filter.process(samples.data(),10);
+        filter.process(samples.data()+20,54);
+        return samples;
+    };
+    const auto west=impulse(-80,0,1),east=impulse(80,0,1);
+    Check(west[0]==12000 && west[1]==0 && west[49]==12000 &&
+          east[1]==12000 && east[0]==0 && east[48]==12000,
+          "Far ear delay mirrors across mixer buffer boundaries");
+    const auto north=impulse(0,-80,1),south=impulse(0,80,1);
+    Check(north[0]>12000 && south[0]<12000 && north[0]==north[1] && south[0]==south[1],
+          "Vertical direction changes timbre without introducing sideways pan");
+    Check(impulse(-80,0,.3f)[0]<impulse(-80,0,.6f)[0] && impulse(-80,0,.6f)[0]<west[0],
+          "Increasing obstruction rolls off high frequencies progressively");
 }
 
 void TestShotPresentation() {

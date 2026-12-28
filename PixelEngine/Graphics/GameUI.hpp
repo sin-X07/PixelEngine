@@ -22,6 +22,7 @@ namespace Skin { class Studio; }
 
 class ImGuiUI;
 class CS2DGame;
+class CS2DWorld;
 class CS2DRenderer;
 class WeaponIconCache;
 
@@ -115,6 +116,9 @@ public:
         std::function<void(int)>           setMusicVolume;
         std::function<void(int)>           setEffectsVolume;
         std::function<void(int)>           setMusicTrack;
+        std::function<void()>              toggleMusic;
+        std::function<void()>              toggleRepeat;
+        std::function<void(float)>         seekMusic;
         std::function<void(int)>           setClickSound;
         std::function<void(float)>         setMouseSensitivity;
         std::function<void(int)>           setTargetFPS;
@@ -183,6 +187,8 @@ public:
         // 背景音乐 / 按钮音效（设置页下拉选择）
         int       musicTrack = 0;
         int       musicTrackCount = 0;
+        bool      musicPaused = false, repeatMusic = false;
+        float     musicPosition = 0, musicDuration = 0;
         const char* musicTrackLabels[8] = {};
         int       clickSound = 0;
         int       clickSoundCount = 0;
@@ -497,8 +503,18 @@ public:
         int  playerTeam = 0;
     };
     void DrawMatchEnd(const MatchEndCtx& ctx, const Actions& actions);
-    // 进入对局前的黑屏加载提示（地图 / LLM server）
-    void DrawLoadingOverlay(const char* mapName, MatchLoading::Step step);
+    // 进入对局前的地图简报与资源加载进度
+    struct LoadingCtx {
+        const MapEntry* map = nullptr;
+        const CS2DWorld* world = nullptr;
+        void* preview = nullptr;
+        MatchLoading::Step step = MatchLoading::Step::Prepare;
+        const char* mode = "";
+        int tip = 0;
+        float seconds = 0, opacity = 1;
+        bool reduceMotion = false;
+    };
+    void DrawLoadingOverlay(const LoadingCtx& ctx);
 
     // ---- 买枪菜单 ----
     struct BuyItem {

@@ -20,6 +20,58 @@ inline Gains Position(float dx, float dy, float full, float range) {
             (1 - t) * (1 - .17f * t)};
 }
 
+// Screen axes stay fixed when the player turns. Fade the angle only within
+// one body width so a nearby runner still has a distinct side.
+inline Gains FootstepPosition(float dx, float dy, float range, float transmission) {
+    auto gains = Position(dx, dy, 24.f, range);
+    const float pan = dx / std::max(14.f, std::hypot(dx, dy));
+    gains.left = int(255 * (1 - .78f * std::max(0.f, pan)));
+    gains.right = int(255 * (1 + .78f * std::min(0.f, pan)));
+    gains.attenuation *= transmission;
+    return gains;
+}
+
+// One filter per mixer channel. Only the mixer thread touches the history
+// during playback. No allocation, map access or shared sample edits here.
+struct FootstepFilter {
+    std::array<int16_t, 128> history{};
+    int delay = 0, farEar = 0, cursor = 0;
+    float low[2]{}, tone[2]{};
+    float wallAlpha = 1, toneAlpha = 1, shelf = 0, body = 1;
+
+    FootstepFilter() = default;
+    FootstepFilter(float dx, float dy, float transmission, int hz, bool bassHeavy = false) {
+        const float distance = std::max(14.f, std::hypot(dx, dy));
+        farEar = dx > 0 ? 0 : 1;
+        delay = std::min(int(history.size()), int(std::round(.00055f * hz * std::abs(dx) / distance)));
+        // Above sounds brighter, below softer. A wall also removes the sharp attack.
+        // Stone and wood have very little energy above 1 kHz. Shape their
+        // midrange, keeping the overall level close in both directions.
+        const float vertical = dy / distance;
+        shelf = vertical > 0 ? -.62f * vertical : -(bassHeavy ? .44f : .2f) * vertical;
+        body = 1 + (bassHeavy ? .17f : .06f) * vertical;
+        toneAlpha = 1 - std::exp(-6.2831853f * (bassHeavy ? 320.f : 1450.f) / hz);
+        if (transmission < 1) {
+            const float cutoff = (bassHeavy ? 260.f : 550.f) + 15500.f * std::pow(transmission, 5.f);
+            wallAlpha = 1 - std::exp(-6.2831853f * cutoff / hz);
+        }
+    }
+    void process(int16_t* pcm, int frames) {
+        for (int i = 0; i < frames; ++i, pcm += 2) {
+            for (int ear = 0; ear < 2; ++ear) {
+                low[ear] += wallAlpha * (pcm[ear] - low[ear]);
+                tone[ear] += toneAlpha * (low[ear] - tone[ear]);
+                const float sample = body * tone[ear] + (1 + shelf) * (low[ear] - tone[ear]);
+                pcm[ear] = static_cast<int16_t>(std::clamp(sample, -32768.f, 32767.f));
+            }
+            if (delay) {
+                std::swap(pcm[farEar], history[cursor]);
+                if (++cursor == delay) cursor = 0;
+            }
+        }
+    }
+};
+
 // Interleaved signed stereo PCM. All processing happens before playback on the main thread.
 inline std::vector<int16_t> Render(const int16_t *in, int frames, int hz, bool indoor, bool blocked) {
     if (frames <= 0 || !in || hz < 8000 || hz > 192000 || frames > hz * 6)

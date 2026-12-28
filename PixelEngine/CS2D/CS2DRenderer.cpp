@@ -11,6 +11,7 @@
 #include <iostream>
 #include <array>
 #include <filesystem>
+#include <future>
 
 namespace {
 // ---- 程序化烟雾噪声（value noise + fBm），用于生成柔和的烟雾贴图 ----
@@ -217,7 +218,16 @@ void CS2DRenderer::SetWorld(const CS2DWorld* world, bool radarOnly,
         // Decode the large map only once: share the CPU surface with the
         // perimeter colour sampler instead of decoding the PNG again.
         const std::string resolved = PathUtils::ResolveAppPath(imgPath);
-        SDL_Surface* background = IMG_Load(resolved.c_str());
+        SDL_Surface* background = nullptr;
+        if (progress) {
+            // Decode pixels off-thread. All SDL renderer and ImGui calls stay on the main thread.
+            auto pixels = std::async(std::launch::async, [resolved] { return IMG_Load(resolved.c_str()); });
+            while (pixels.wait_for(std::chrono::milliseconds(16)) == std::future_status::timeout)
+                progress(MatchLoading::Step::Background);
+            background = pixels.get();
+        } else {
+            background = IMG_Load(resolved.c_str());
+        }
         if (background) backgroundTex_ = SDL_CreateTextureFromSurface(renderer_, background);
         if (backgroundTex_) {
             SDL_SetTextureBlendMode(backgroundTex_, SDL_BLENDMODE_BLEND);

@@ -66,6 +66,7 @@ void Engine::EnsureMapPreviews() {
     int loaded = 0;
     constexpr int count = kMapCatalogCount;
     for (int i = 0; i < count; ++i) {
+        if (mapPreviewTex_[i]) { ++loaded; continue; }
         const std::string path = PathUtils::ResolveAppPath(kMapCatalog[i].preview);
         SDL_Texture* tex = IMG_LoadTexture(renderer, path.c_str());
         if (!tex) {
@@ -356,6 +357,12 @@ GameUI::Actions Engine::BuildActions() {
         }
         SaveAudioConfig();
     };
+    a.toggleMusic = [this] { audioManager->ToggleMenuMusic(); };
+    a.toggleRepeat = [this] {
+        audioManager->SetRepeatTrack(!audioManager->RepeatTrack());
+        SaveAudioConfig();
+    };
+    a.seekMusic = [this](float fraction) { audioManager->SeekMenuMusic(fraction); };
     // 按钮点击音效：切换后立刻用新音效试听一次
     a.setClickSound = [this](int idx) {
         audioManager->SetClickSound(idx);
@@ -799,6 +806,7 @@ void Engine::ResetSettingsSection(GameUI::SettingsSection section) {
         audioManager->SetMusicVolume(AudioManager::DefaultMusicVolume);
         audioManager->SetEffectsVolume(AudioManager::DefaultEffectsVolume);
         audioManager->SetMuted(false);
+        audioManager->SetRepeatTrack(false);
         actions.setMusicTrack(0);
         actions.setClickSound(0);
         SaveAudioConfig();
@@ -2233,7 +2241,6 @@ void Engine::Update(float dt) {
 // ============================================================================
 
 void Engine::BeginMatchLoad(MatchMode mode, const std::string& mapRel, Team team) {
-    pendingMatchMapRel_ = mapRel;
     pendingPlayerTeam_ = team;
     currentMatchMode_ = mode;
     sideChoicePending_ = true;
@@ -2242,17 +2249,8 @@ void Engine::BeginMatchLoad(MatchMode mode, const std::string& mapRel, Team team
     matchLoadPhase_ = MatchLoadPhase::Zoom;
     matchLoadElapsed_ = 0.0f;
     matchLoadMapStarted_ = false;
-    matchLoadStep_ = MatchLoading::Step::Prepare;
-    matchZoomTex_ = pendingZoomPreviewTex_;
-    pendingZoomPreviewTex_ = nullptr;
+    PrepareBriefing(mapRel);
     matchZoomRectValid_ = mapPreviewRectValid_;
-
-    if (mode == MatchMode::BombDefusal &&
-        mapSelectIndex_ >= 0 && mapSelectIndex_ < kMapCatalogCount) {
-        if (!matchZoomTex_) {
-            matchZoomTex_ = static_cast<SDL_Texture*>(mapPreviewTex_[mapSelectIndex_]);
-        }
-    }
     if (matchZoomRectValid_) {
         for (int i = 0; i < 4; ++i) matchZoomRect_[i] = mapPreviewRect_[i];
     } else {
@@ -2272,11 +2270,45 @@ void Engine::BeginMatchLoad(MatchMode mode, const std::string& mapRel, Team team
     SDL_ShowCursor(SDL_ENABLE);
 }
 
+void Engine::PrepareBriefing(const std::string& mapRel) {
+    pendingMatchMapRel_ = mapRel;
+    matchLoadStep_ = MatchLoading::Step::Prepare;
+    briefingStartMs_ = SDL_GetTicks64();
+    briefingTip_ = int((briefingStartMs_ / 17) % 1009);
+    matchZoomTex_ = pendingZoomPreviewTex_;
+    pendingZoomPreviewTex_ = nullptr;
+    for (int i = 0; i < kMapCatalogCount; ++i) {
+        if (mapRel != kMapCatalog[i].tmj) continue;
+        if (!mapPreviewTex_[i]) {
+            mapPreviewTex_[i] = IMG_LoadTexture(renderer, PathUtils::ResolveAppPath(kMapCatalog[i].preview).c_str());
+        }
+        matchZoomTex_ = static_cast<SDL_Texture*>(mapPreviewTex_[i]);
+        break;
+    }
+}
+
+void Engine::DrawBriefing(float opacity) {
+    GameUI::LoadingCtx ctx;
+    for (const auto& entry : kMapCatalog)
+        if (pendingMatchMapRel_ == entry.tmj) ctx.map = &entry;
+    ctx.preview = matchZoomTex_;
+    ctx.mode = currentMatchMode_ == MatchMode::DeathMatch ? "自由死斗" :
+               currentMatchMode_ == MatchMode::Practice ? "自由训练" : "爆破模式";
+    if (matchLoadStep_ >= MatchLoading::Step::Background && currentMatchMode_ == MatchMode::BombDefusal &&
+        cs2dGame->HasWorld()) ctx.world = &cs2dGame->GetWorld();
+    ctx.tip = briefingTip_;
+    ctx.step = matchLoadStep_;
+    ctx.opacity = opacity;
+    ctx.reduceMotion = cs2dGame->reducedShake;
+    ctx.seconds = float(SDL_GetTicks64() - briefingStartMs_) * .001f;
+    gameUI->DrawLoadingOverlay(ctx);
+}
+
 void Engine::DrawMatchZoomOverlay() {
     if (matchLoadPhase_ != MatchLoadPhase::Zoom || !matchZoomRectValid_) return;
 
     const float raw = std::clamp(matchLoadElapsed_ / matchLoadZoomDuration_, 0.0f, 1.0f);
-    const float ease = MatchLoading::Ease(raw);
+    const float ease = MatchLoading::Ease(raw * 2.3f);
     const float W = static_cast<float>(logicalW_);
     const float H = static_cast<float>(logicalH_);
 
@@ -2303,10 +2335,12 @@ void Engine::DrawMatchZoomOverlay() {
         SDL_RenderCopyF(renderer, matchZoomTex_, nullptr, &dst);
     }
 
-    // 前半程保留地图预览清晰度，后半程平滑压黑。
-    SDL_SetRenderDrawColor(renderer, 0, 0, 0,
-        static_cast<Uint8>(MatchLoading::ZoomPreviewDarkness(raw) * 255.0f));
-    SDL_RenderFillRect(renderer, &full);
+    const float reveal = MatchLoading::ZoomPreviewDarkness(raw * 1.85f);
+    if (reveal > 0) {
+        imGuiUI->BeginFrame();
+        DrawBriefing(reveal);
+        imGuiUI->EndFrame();
+    }
 }
 
 void Engine::PresentMatchLoadProgress(MatchLoading::Step step) {
@@ -2327,16 +2361,9 @@ void Engine::PresentMatchLoadProgress(MatchLoading::Step step) {
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
     SDL_SetRenderDrawColor(renderer, 12, 18, 25, 255);
     SDL_RenderClear(renderer);
-    const char* mapName = "战场";
-    for (const auto& entry : kMapCatalog) {
-        if (pendingMatchMapRel_ == entry.tmj) {
-            mapName = entry.name;
-            break;
-        }
-    }
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoKeyboard;
     imGuiUI->BeginFrame();
-    gameUI->DrawLoadingOverlay(mapName, step);
+    DrawBriefing();
     imGuiUI->EndFrame();
     if (snapshotReady) {
         SDL_SetRenderTarget(renderer, nullptr);
@@ -2624,6 +2651,7 @@ void Engine::RenderSettingsPreviews() {
 }
 
 void Engine::Render() {
+    if (audioManager) audioManager->UpdateMenuMusic();
     if (window && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) {
         lastRenderTicks_ = SDL_GetTicks64();
         return;
@@ -2680,7 +2708,7 @@ void Engine::Render() {
         }
     }
 
-    // 进对局前的三段式：地图卡放大压黑 → 黑屏加载 → 游戏淡入
+    // 地图卡放大 → 战区简报 → 游戏淡入
     if (matchLoadPhase_ == MatchLoadPhase::Zoom) {
         matchLoadElapsed_ += frameDt;
         if (matchLoadElapsed_ >= matchLoadZoomDuration_) {
@@ -2895,7 +2923,7 @@ void Engine::Render() {
     imGuiUI->BeginFrame();
 
     if (matchLoading) {
-        gameUI->DrawLoadingOverlay("战场", matchLoadStep_);
+        DrawBriefing();
     } else if (currentState == HISTORY) {
         GameUI::HistoryCtx hctx;
         hctx.backRequested = inputManager->IsPauseToggleRequested();
@@ -2929,6 +2957,10 @@ void Engine::Render() {
         ctx.muted              = audioManager->IsMuted();
         ctx.musicTrack         = audioManager->GetMusicTrack();
         ctx.musicTrackCount    = AudioManager::kMusicTrackCount;
+        ctx.musicPaused        = audioManager->MenuMusicPaused();
+        ctx.repeatMusic        = audioManager->RepeatTrack();
+        ctx.musicPosition      = float(audioManager->MusicPosition());
+        ctx.musicDuration      = float(audioManager->MusicDuration());
         for (int i = 0; i < AudioManager::kMusicTrackCount && i < 8; ++i) {
             ctx.musicTrackLabels[i] = AudioManager::MusicTrackName(i);
         }
@@ -3843,7 +3875,11 @@ void Engine::LoadAudioConfig() {
     audioManager->SetMusicVolume  (readInt("music",    AudioManager::DefaultMusicVolume));
     audioManager->SetEffectsVolume(readInt("effects", AudioManager::DefaultEffectsVolume));
     audioManager->SetMuted        (readBool("muted", false));
-    audioManager->SetMusicTrack   (readInt("music_track", 0));
+    int track = readInt("music_track", 0);
+    // Keep explicit legacy choices. The former default opens on the new theme.
+    if (!readInt("music_library", 0) && (track == 1 || track == 2)) track += 4;
+    audioManager->SetMusicTrack(track);
+    audioManager->SetRepeatTrack(readBool("music_repeat", false));
     audioManager->SetClickSound   (readInt("click_sound", 0));
 
     // 旧格式迁移：立即用带 [audio] 分节的新格式重写一次
@@ -3858,6 +3894,8 @@ void Engine::SaveAudioConfig() {
     ini.SetInt ("audio", "effects",     audioManager->GetEffectsVolume());
     ini.SetBool("audio", "muted",       audioManager->IsMuted());
     ini.SetInt ("audio", "music_track", audioManager->GetMusicTrack());
+    ini.SetInt ("audio", "music_library", 1);
+    ini.SetBool("audio", "music_repeat", audioManager->RepeatTrack());
     ini.SetInt ("audio", "click_sound", audioManager->GetClickSound());
     const std::string path = PathUtils::ResolveWritablePath("audio_config.ini");
     ini.Save(path);

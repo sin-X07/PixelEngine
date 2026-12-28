@@ -13,7 +13,7 @@ inline constexpr int Total = static_cast<int>(Step::Complete);
 inline constexpr int Completed(Step step) { return static_cast<int>(step); }
 inline const char* Label(Step step) {
     switch (step) {
-    case Step::Prepare:    return "准备本地对局";
+    case Step::Prepare:    return "准备对局";
     case Step::World:      return "读取地图、构建区域与寻路网格";
     case Step::Background: return "加载地图背景与外围景观";
     case Step::Sprites:    return "加载角色、道具与地图素材";

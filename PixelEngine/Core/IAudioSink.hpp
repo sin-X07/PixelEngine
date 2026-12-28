@@ -82,7 +82,7 @@ enum class SoundEffect {
 };
 
 // Presentation-only environment audio; no network or simulation RNG changes.
-enum class FootstepSurface { Stone, Dirt, Grass, Metal, Wood, Count };
+enum class FootstepSurface { Stone, Dirt, Grass, Metal, Wood, Water, Gravel, Tile, Sand, Count };
 enum class AmbientProfile { Dry, StoneTown, Green, Industrial, Count };
 
 // 自动武器专用通道：新枪声覆盖上一发，避免通道耗尽后失声

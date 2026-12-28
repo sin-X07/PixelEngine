@@ -43,9 +43,13 @@
         check(EnvironmentAudio::Describe("riverside.png","Garden").surface==S::Grass &&
               EnvironmentAudio::Describe("freight.png","Boxcar").surface==S::Metal &&
               EnvironmentAudio::Describe("inferno.png","Apartments").surface==S::Wood &&
-              EnvironmentAudio::Describe("dust_2.png","Outside_Long").surface==S::Dirt &&
+              EnvironmentAudio::Describe("dust_2.png","Mid").surface==S::Dirt &&
+              EnvironmentAudio::Describe("dust_2.png","Outside_Long").surface==S::Sand &&
+              EnvironmentAudio::Describe("freight.png","Outer_Track").surface==S::Gravel &&
+              EnvironmentAudio::Describe("riverside.png","Canal_Tunnel").surface==S::Water &&
+              EnvironmentAudio::Describe("mirage.png","Kitchen").surface==S::Tile &&
               EnvironmentAudio::Describe("unknown.png","").surface==S::Stone,
-              "Five distinct material classifications and safe custom-map fallback");
+              "Nine distinct material classifications and safe custom-map fallback");
         SDL_setenv("SDL_AUDIODRIVER","dummy",1);
         AudioManager audio;
         check(audio.Initialize(),"Environment mixer initializes");
@@ -58,7 +62,8 @@
                 if(Mix_Playing(ch)) return ch;
             return -1;
         };
-        for (auto material : {S::Stone,S::Dirt,S::Grass,S::Metal,S::Wood}) {
+        for (int surface=0;surface<static_cast<int>(S::Count);++surface) {
+            const auto material=static_cast<S>(surface);
             for (bool inside : {false,true}) {
                 for (int i=0;i<4;++i) {
                     Mix_HaltChannel(-1);
@@ -82,6 +87,38 @@
         Mix_HaltChannel(-1);
         audio.PlaySurfaceFootstep(S::Metal,true,Tuning::FootstepHearRadius*.90f,0,0,0,true);
         check(Mix_Playing(-1)==0,"Surface step outside configured scaled range stays silent");
+        // Same 128 px path through an opening, one thin wall, thick masonry, or two walls.
+        CS2DMapData corridor;
+        corridor.mapWidth=24;
+        corridor.mapHeight=12;
+        corridor.tileWidth=corridor.tileHeight=8;
+        ObjectLayerDef walls;
+        walls.name="collisions";
+        walls.objects={{"","",48,24,8,16},{"","",48,48,32,16},
+                       {"","",48,72,8,16},{"","",88,72,8,16}};
+        corridor.objectLayers.push_back(walls);
+        CS2DWorld corridorWorld;
+        check(corridorWorld.Build(corridor),"Footstep test corridor builds");
+        VisibilityQuery acoustics;
+        acoustics.SetWorld(&corridorWorld);
+        audio.SetAcousticQuery(&acoustics);
+        auto level=[&](float y,bool reverse=false) {
+            Mix_HaltChannel(-1);
+            audio.PlaySurfaceFootstep(S::Metal,false,reverse?16:144,y,reverse?144:16,y,true);
+            const int ch=playingEffectChannel();
+            return ch<0 ? -1 : Mix_Volume(ch,-1);
+        };
+        const int clear=level(12),thin=level(32),thick=level(56),doubleWall=level(80);
+        std::printf("Footstep mixer levels: clear %d, thin %d, thick %d, double %d\n",
+                    clear,thin,thick,doubleWall);
+        check(thin>0 && thin<clear*.7f && thick>0 && thick<thin && doubleWall>0 && doubleWall<thick,
+              "Footsteps attenuate with wall thickness and number of crossings");
+        check(level(80,true)==doubleWall,"Footstep wall loss is reciprocal");
+        audio.SetSpatialEffects(false);
+        check(level(80)==clear,"Disabling room effects bypasses wall attenuation");
+        audio.SetSpatialEffects(true);
+        audio.SetAcousticQuery(nullptr);
+        Mix_HaltChannel(-1);
         constexpr int outdoor = kReservedChannels, indoor = kReservedChannels+1;
         std::vector<Mix_Chunk*> loops;
         for(auto profile : {E::Dry,E::StoneTown,E::Green,E::Industrial}) {
@@ -106,6 +143,28 @@
         check(!Mix_Paused(outdoor) && !Mix_Paused(indoor),"Resume unpauses ambience");
         audio.StopEffects();
         check(Mix_Playing(outdoor)==0 && Mix_Playing(indoor)==0,"Leaving match stops both loops");
+        for (int track=0;track<AudioManager::kMusicTrackCount;++track) {
+            audio.SetMusicTrack(track);
+            audio.PlayMusic(AudioManager::MusicTrackPath(track));
+            check(audio.IsMusicPlaying() && audio.MusicDuration()>(track<4?100:1),
+                  "Menu music decodes with a valid duration");
+        }
+        audio.ToggleMenuMusic();
+        check(Mix_PausedMusic() && audio.MenuMusicPaused(),"Menu player pauses");
+        audio.ToggleMenuMusic();
+        audio.SeekMenuMusic(.5f);
+        check(!Mix_PausedMusic() && std::abs(audio.MusicPosition()-.5*audio.MusicDuration())<1.,
+              "Menu player resumes and seeks");
+        Mix_HaltMusic();
+        audio.UpdateMenuMusic();
+        check(audio.IsMusicPlaying() && audio.GetMusicTrack()==0,"End of playlist wraps to opening theme");
+        audio.SetRepeatTrack(true);
+        Mix_HaltMusic();
+        audio.UpdateMenuMusic();
+        check(audio.IsMusicPlaying() && audio.GetMusicTrack()==0,"Single track repeats");
+        audio.StopMusic();
+        audio.UpdateMenuMusic();
+        check(!audio.IsMusicPlaying(),"Match entry stops the playlist");
         audio.Clean();
         std::printf("Environment audio: %d passed, %d failed\n",g_pass,g_fail);
         return g_fail?1:0;

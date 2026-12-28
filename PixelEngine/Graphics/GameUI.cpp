@@ -7,6 +7,7 @@
 #include "Palette.hpp"
 #include "ControlMaterial.hpp"
 #include "MainMenu.hpp"
+#include "MenuMusic.hpp"
 #include "TeamVisualStyle.hpp"
 #include "WeaponIconCache.hpp"
 #include "KineticTypography.hpp"
@@ -421,6 +422,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
         const float toolsY = wp.y + ws.y * .46f - UI(78);
         const float footerY = end.y - UI(96);
         MainMenu::DrawBrand(mdl, {left, wp.y + UI(74)});
+        MainMenu::MusicPlayer(imGuiUI_,ctx,actions,{right - UI(464),wp.y + UI(56)});
 
         if (MainMenu::Mode(imGuiUI_, {left, modesY}, {UI(438), UI(134)},
                            "联机爆破", "5v5 攻防  ·  房间列表与直连", true)) {
@@ -3315,47 +3317,7 @@ void GameUI::DrawSidePopup(const SideSelectCtx& ctx, const Actions& actions,
 // ============================================================================
 #include "MatchPanels.inc"
 
-void GameUI::DrawLoadingOverlay(const char* mapName, MatchLoading::Step step) {
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(vp->WorkPos);
-    ImGui::SetNextWindowSize(vp->WorkSize);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0,0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
-    ImGui::Begin("##loadingOverlay", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
-        ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
-    const float cx = vp->WorkPos.x + vp->WorkSize.x * 0.5f;
-    const float cy = vp->WorkPos.y + vp->WorkSize.y * 0.5f;
-
-    const bool ready = step == MatchLoading::Step::Complete;
-    DrawImGuiTextCentered(imGuiUI_, ready ? "加载完成" : "正在准备战场",
-                          cy - UI(55.0f), 145, 170, 190, 240, 15);
-    DrawImGuiTextCentered(imGuiUI_, mapName, cy - UI(29.0f),
-                          232, 238, 234, 255, 28);
-    DrawImGuiTextCentered(imGuiUI_, MatchLoading::Label(step), cy + UI(14.0f),
-                          175, 198, 210, 255, 16);
-
-    // Segments represent completed resource milestones, never an estimated
-    // time percentage. The outline highlights the actual work in progress.
-    const int completed = MatchLoading::Completed(step);
-    const float barW = UI(320.0f);
-    const float barX = cx - barW * 0.5f;
-    const float barY = cy + UI(45.0f);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float gap = UI(4.0f);
-    const float segW = (barW - gap * (MatchLoading::Total - 1)) / MatchLoading::Total;
-    for (int i = 0; i < MatchLoading::Total; ++i) {
-        const float x = barX + (segW + gap) * i;
-        const ImVec2 a(x, barY), b(x + segW, barY + UI(6.0f));
-        dl->AddRectFilled(a, b, i < completed ? IM_COL32(230, 185, 80, 255)
-                                             : IM_COL32(255, 255, 255, 26), UI(2.0f));
-        if (i == completed) dl->AddRect(a, b, IM_COL32(230, 185, 80, 180), UI(2.0f));
-    }
-    char stages[32];
-    std::snprintf(stages, sizeof(stages), "%d / %d", completed, MatchLoading::Total);
-    DrawImGuiTextCentered(imGuiUI_, stages, barY + UI(17.0f), 175, 198, 210, 255, 14);
-    ImGui::End();
-    ImGui::PopStyleVar(2);
-}
+#include "MatchBriefing.inc"
 
 void GameUI::DrawInGame(const InGameCtx &ctx, ImGuiUI *imGuiUI) {
     const KeyBindings defaults;

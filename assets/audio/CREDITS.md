@@ -110,11 +110,22 @@ CC BY 4.0 素材在使用时需保留署名。本项目通过本文件与
 | `switch_grenade.wav` | Equip Item, Weapon or Armor (metallic) by harrisonlace | https://freesound.org/s/829499/ |
 | `switch_c4.wav` | Equip Item, Weapon or Armor (metallic) by harrisonlace | https://freesound.org/s/829499/ |
 
-现已接入仓库中 42 段不同的切换录音，每个可装备武器/道具使用独立素材。6 项尚无同名取样的武器分别独占既有手枪、冲锋枪、步枪、霰弹枪、机枪及手雷拟音（Glock、MP5SD、AK、Nova、M249、HE），不再与其他武器共用。其余按已有文件名对应，加载时统一短时响度；原狙击拉栓声保持独立。未重新核实每段命名录音的录制型号和许可，公开发行前应核对来源。
+42 个可装备武器和道具各自使用独立切换音效，加载时统一短时响度。上表仅作缺失素材时的类别兜底，原狙击拉栓声保持独立。未重新核实每段命名录音的录制型号和许可，公开发行前应核对来源。
 
-## 主菜单音乐（`music_menu*.ogg`）
+Glock-18、MP5SD、Nova、M249、HE 和 C4 的新版音效由 `tools/prepare_equip_foley.py` 剪配，均为 44.1 kHz 单声道 PCM16。素材取自项目内的 `sfx_equip.mp3`、`sfx_pickup.wav`、对应枪械的换弹录音及 `knives/` 中 cleaver、puukko、dirk 的机械声。各段取样位置和混合比例见脚本。HE 未使用拔销声，C4 未使用安装或倒计时提示音。
 
-设置 → 音频 →「背景音乐」可切换 3 首，全部为 **CC0 1.0**：
+## 主菜单音乐（`music_*.ogg`）
+
+大厅播放器和设置页共用七首曲目。以下四首为本项目用 Sound 生成的原创器乐作品，未使用参考录音或现有歌曲。游戏使用 44.1 kHz 立体声 Ogg Vorbis 版本，导出时统一响度并整理了曲尾。《余烬》剪去了段落间的长静音。
+
+| 文件 | 曲目 | 时长 | 风格 |
+|---|---|---|---|
+| `music_dawn.ogg` | 破晓时分 | 113.7s | 管弦与电子 |
+| `music_neon.ogg` | 霓虹公路 | 120.0s | 合成器与电吉他 |
+| `music_ember.ogg` | 余烬 | 105.4s | 器乐摇滚 |
+| `music_tide.ogg` | 午夜潮汐 | 108.0s | 融合爵士 |
+
+原有三首曲目按仓库记录为 **CC0 1.0**。
 
 | 文件 | 曲目 | 时长 | 来源 |
 |---|---|---|---|
@@ -122,7 +133,7 @@ CC BY 4.0 素材在使用时需保留署名。本项目通过本文件与
 | `music_menu_cyber.ogg` | Cyberpunk Menu Music by ZaninDevelopers | 12.8s | https://opengameart.org/content/cyberpunk-menu-music |
 | `music_menu_calm.ogg` | Simple menu/background music loop by polosik | 119.8s | https://opengameart.org/content/simple-menubackground-music-loop |
 
-- 由 `Mix_LoadMUS` + `Mix_PlayMusic(-1)` 循环播放；切歌即时生效。
+- 播放器支持列表循环、单曲循环、暂停和拖动进度。进入对局时停止播放。
 - 原始下载与 WAV 备选见 `prev_assets/menu_music/`。
 
 ## UI 音效（`ui_click_*.ogg` / `ui_hover.ogg`）
@@ -159,6 +170,8 @@ CC BY 4.0 素材在使用时需保留署名。本项目通过本文件与
 ## Footstep variants (2026-12-27)
 
 Four new isolated shoe contacts generated with the project's ElevenLabs Sound Effects MCP connection, model `eleven_text_to_sound_v3`. Generation IDs in file order are thSGh1pPNPnkc5ZxkCa5, 06sezB4PG9TC506lKNuq, C7ZZksq2lsRN6PznZu8Z and u3BvLZjo9gn20QHc5BOV. The four `sfx_footstep_N.wav` takes are mono 44.1 kHz PCM. Leading silence was trimmed, sub-bass filtered and tails tapered. Each take matches the RMS of its predecessor. Original `sfx_footstep.mp3` retained. Confirm the applicable account's distribution rights before commercial release.
+
+新增浅水、碎石、瓷砖、沙地四种脚步声。`tools/prepare_extra_steps.py` 将两段由 Sound 原创生成的靴底着地与水花录音和项目基础脚步混合。每种地面有室内和室外各四段音效，共 32 个 44.1 kHz 单声道 PCM16 文件。具体地面按地图的 Tiled 区域名选取。
 
 ## Surface footsteps and atmosphere (2026-12-27)
 

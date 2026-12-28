@@ -1,5 +1,5 @@
 #include "AudioManager.hpp"
-#include "RoomResponse.hpp"
+#include "../CS2D/CS2DWorld.hpp"
 #include "../CS2D/Visibility/VisibilityQuery.hpp"
 #include "../CS2D/SoundEvents.hpp"
 #include "../Core/PathUtils.hpp"
@@ -13,8 +13,41 @@ namespace {
 
 constexpr int kOutdoorAmbienceChannel = kReservedChannels;
 constexpr int kIndoorAmbienceChannel = kReservedChannels + 1;
-constexpr std::array<const char*, 5> kSurfaceNames{"stone", "dirt", "grass", "metal", "wood"};
+constexpr std::array<const char*, static_cast<size_t>(FootstepSurface::Count)> kSurfaceNames{
+    "stone", "dirt", "grass", "metal", "wood", "water", "gravel", "tile", "sand"};
 constexpr std::array<const char*, 4> kAmbienceNames{"dry", "stone_town", "green", "industrial"};
+
+float StepTransmission(const CS2DWorld& world, float x, float y, float dx, float dy) {
+    const float length = std::hypot(dx, dy);
+    if (length < 1.f) return 1.f;
+    // Sample across a narrow corridor to soften transitions at door jambs.
+    // Each contiguous barrier costs a fixed amount plus its thickness.
+    const int count = int(std::ceil(length / 2.f));
+    const float step = length / count;
+    auto trace = [&](float offset) {
+        const float ox = x - offset * dy / length, oy = y + offset * dx / length;
+        float loss = 0;
+        bool inside = false;
+        for (int i = 0; i < count; ++i) {
+            const float t = (i + .5f) / count;
+            int row, col;
+            world.WorldToTile(ox + t * dx, oy + t * dy, row, col);
+            const bool wall = world.IsBlockingPlayer(row, col);
+            if (wall) {
+                const float density = world.IsBlockingBullet(row, col) ? 1.f : .4f;
+                loss += density * ((inside ? 0.f : .42f) + .015f * step);
+            }
+            inside = wall;
+        }
+        return std::exp(-loss);
+    };
+    return .6f * trace(0) + .2f * (trace(-5) + trace(5));
+}
+
+void SDLCALL FilterStep(int, void* stream, int bytes, void* state) {
+    static_cast<RoomResponse::FootstepFilter*>(state)->process(
+        static_cast<int16_t*>(stream), bytes / (2 * sizeof(int16_t)));
+}
 
 // 武器 → 枪声素材。每把可射击武器一段「单发」录音：
 // 每颗子弹都会触发一次，素材里若含连发会被听成多打了一枪。
@@ -93,10 +126,9 @@ const WeaponSwitchAsset kWeaponSwitchAssets[] = {
 };
 
 // Every equipable weapon has a separate asset (42 distinct recordings).
-// The former category recordings are assigned exclusively where a named take is absent.
 const WeaponFireAsset kWeaponEquipAssets[] = {
     { WeaponId::Knife,            "assets/audio/switch_knife_v2.wav" },
-    { WeaponId::Glock18,          "assets/audio/switch_pistol.wav" },
+    { WeaponId::Glock18,          "assets/audio/switch_glock18.wav" },
     { WeaponId::USP_S,            "assets/audio/switch_usp.wav" },
     { WeaponId::P2000,            "assets/audio/switch_p2000.wav" },
     { WeaponId::DualBerettas,     "assets/audio/switch_dualberettas.wav" },
@@ -110,7 +142,7 @@ const WeaponFireAsset kWeaponEquipAssets[] = {
     { WeaponId::MAC10,            "assets/audio/switch_mac10.wav" },
     { WeaponId::MP9,              "assets/audio/switch_mp9.wav" },
     { WeaponId::MP7,              "assets/audio/switch_mp7.wav" },
-    { WeaponId::MP5SD,            "assets/audio/switch_smg.wav" },
+    { WeaponId::MP5SD,            "assets/audio/switch_mp5sd.wav" },
     { WeaponId::UMP45,            "assets/audio/switch_ump45.wav" },
     { WeaponId::P90,              "assets/audio/switch_p90.wav" },
     { WeaponId::GalilAR,          "assets/audio/switch_galil.wav" },
@@ -124,19 +156,19 @@ const WeaponFireAsset kWeaponEquipAssets[] = {
     { WeaponId::AWP,              "assets/audio/switch_awp.wav" },
     { WeaponId::SCAR20,           "assets/audio/switch_scar20.wav" },
     { WeaponId::G3SG1,            "assets/audio/switch_g3sg1.wav" },
-    { WeaponId::Nova,             "assets/audio/switch_shotgun.wav" },
+    { WeaponId::Nova,             "assets/audio/switch_nova.wav" },
     { WeaponId::XM1014,           "assets/audio/switch_xm1014.wav" },
     { WeaponId::SawedOff,         "assets/audio/switch_sawedoff.wav" },
     { WeaponId::MAG7,             "assets/audio/switch_mag7.wav" },
-    { WeaponId::M249,             "assets/audio/switch_mg.wav" },
+    { WeaponId::M249,             "assets/audio/switch_m249.wav" },
     { WeaponId::Negev,            "assets/audio/switch_negev.wav" },
-    { WeaponId::GrenadeHE,        "assets/audio/switch_grenade.wav" },
+    { WeaponId::GrenadeHE,        "assets/audio/switch_grenade_he.wav" },
     { WeaponId::GrenadeFlash,     "assets/audio/switch_grenade_flash.wav" },
     { WeaponId::GrenadeSmoke,     "assets/audio/switch_grenade_smoke.wav" },
     { WeaponId::GrenadeMolotov,   "assets/audio/switch_grenade_molotov.wav" },
     { WeaponId::GrenadeIncendiary,"assets/audio/switch_grenade_incendiary.wav" },
     { WeaponId::GrenadeDecoy,     "assets/audio/switch_grenade_decoy.wav" },
-    { WeaponId::C4,               "assets/audio/switch_c4.wav" },
+    { WeaponId::C4,               "assets/audio/switch_c4_v2.wav" },
 };
 static_assert(std::size(kWeaponEquipAssets) == static_cast<size_t>(WeaponId::Count) - 1,
               "Every weapon needs an equip cue");
@@ -157,7 +189,12 @@ bool AudioManager::Initialize() {
         return false;
     }
 
-    Mix_AllocateChannels(kReservedChannels+2+48);
+    const int voices = Mix_AllocateChannels(kReservedChannels+2+48);
+    int channels = 0;
+    Uint16 format = 0;
+    if (Mix_QuerySpec(&footstepHz_, &format, &channels) && format == AUDIO_S16SYS &&
+        channels == 2 && voices > 0 && footstepHz_ > 0)
+        footstepFilters_.resize(voices);
     // 0 为自动开火，1 为下包，2 为玩家拆包，3–11 为九名 BOT 拆包。
     // 过程音结束后保留通道归属，取消操作时不会停止其他新播放的声音。
     Mix_ReserveChannels(kReservedChannels+2);
@@ -370,8 +407,9 @@ bool AudioManager::Initialize() {
 void AudioManager::Clean() {
     if (!audioInitialized) return;
 
-    Mix_HaltMusic();
+    StopMusic();
     Mix_HaltChannel(-1);
+    footstepFilters_.clear();
     roomClips_.clear();
     roomBytes_ = 0;
     acousticQuery_ = nullptr;
@@ -475,6 +513,7 @@ void AudioManager::Clean() {
 
 void AudioManager::PlayMusic(const std::string& filename) {
     if (!audioInitialized) return;
+    playlistActive_ = false;
     StopEnvironmentAudio();
 
     if (backgroundMusic) {
@@ -487,7 +526,8 @@ void AudioManager::PlayMusic(const std::string& filename) {
     backgroundMusic = Mix_LoadMUS(path.c_str());
     if (backgroundMusic) {
         UpdateVolumes();
-        Mix_PlayMusic(backgroundMusic, -1);
+        playlistActive_ = Mix_PlayMusic(backgroundMusic, 0) == 0;
+        if (menuPaused_) Mix_PauseMusic();
         std::cout << "[Audio] 背景音乐: " << filename << std::endl;
     } else {
         std::cerr << "背景音乐加载失败: " << Mix_GetError() << std::endl;
@@ -499,11 +539,32 @@ void AudioManager::PauseMusic() {
 }
 
 void AudioManager::ResumeMusic() {
-    if (audioInitialized) Mix_ResumeMusic();
+    if (audioInitialized && !menuPaused_) Mix_ResumeMusic();
 }
 
 void AudioManager::StopMusic() {
+    playlistActive_ = false;
     if (audioInitialized) Mix_HaltMusic();
+}
+
+void AudioManager::ToggleMenuMusic() {
+    menuPaused_ = !menuPaused_;
+    if (menuPaused_) PauseMusic();
+    else if (IsMusicPlaying()) ResumeMusic();
+    else PlayMusic(MusicTrackPath(musicTrack_));
+}
+
+void AudioManager::UpdateMenuMusic() {
+    // Poll on the game thread. A deliberate StopMusic on match entry must
+    // never be treated as a natural end of track.
+    if (!audioInitialized || !playlistActive_ || menuPaused_ || IsMusicPlaying()) return;
+    if (!repeatTrack_) musicTrack_ = (musicTrack_ + 1) % kMusicTrackCount;
+    PlayMusic(MusicTrackPath(musicTrack_));
+}
+
+void AudioManager::SeekMenuMusic(float fraction) {
+    const double duration = MusicDuration();
+    if (duration > 0) Mix_SetMusicPosition(std::clamp(fraction, 0.f, .999f) * duration);
 }
 
 // ============================================================================
@@ -511,11 +572,19 @@ void AudioManager::StopMusic() {
 // ============================================================================
 namespace {
 const char* const kMusicTrackNames[AudioManager::kMusicTrackCount] = {
+    "破晓时分 · 交响",
+    "霓虹公路 · 合成器",
+    "余烬 · 摇滚",
+    "午夜潮汐 · 爵士",
     "Menu Music（电子）",
     "Cyberpunk Menu（赛博）",
     "Calm Loop（安静）",
 };
 const char* const kMusicTrackPaths[AudioManager::kMusicTrackCount] = {
+    "assets/audio/music_dawn.ogg",
+    "assets/audio/music_neon.ogg",
+    "assets/audio/music_ember.ogg",
+    "assets/audio/music_tide.ogg",
     "assets/audio/music_menu.ogg",
     "assets/audio/music_menu_cyber.ogg",
     "assets/audio/music_menu_calm.ogg",
@@ -630,23 +699,43 @@ Mix_Chunk* AudioManager::NextSurfaceStep(FootstepSurface surface, bool enclosed)
     return NextFootstepChunk();
 }
 
+int AudioManager::PlayFootstepAt(FootstepSurface surface, bool enclosed, float x, float y,
+                                 float lx, float ly, int channel) {
+    constexpr float range = Tuning::FootstepHearRadius * Tuning::SpatialAudioRangeScale;
+    const float dx = x - lx, dy = y - ly;
+    if (!audioInitialized || std::hypot(dx, dy) >= range) return -1;
+    const auto* world = roomEffects_ && acousticQuery_ ? acousticQuery_->World() : nullptr;
+    const float transmission = world ? StepTransmission(*world, lx, ly, dx, dy) : 1.f;
+    const auto gains = RoomResponse::FootstepPosition(dx, dy, range, transmission);
+    auto* chunk = RoomVariant(NextSurfaceStep(surface, enclosed));
+    if (!chunk) return -1;
+    const int ch = Mix_PlayChannel(channel, chunk, 0);
+    if (ch < 0) return -1;
+    Mix_Volume(ch, int(gains.attenuation * effectsLevel_));
+    Mix_SetPanning(ch, gains.left, gains.right);
+    // SDL_mixer removes channel effects when playback ends or is replaced.
+    if (static_cast<size_t>(ch) < footstepFilters_.size()) {
+        auto& filter = footstepFilters_[ch];
+        const bool bassHeavy = surface == FootstepSurface::Stone || surface == FootstepSurface::Wood;
+        filter = RoomResponse::FootstepFilter(dx, dy, transmission, footstepHz_, bassHeavy);
+        Mix_RegisterEffect(ch, FilterStep, nullptr, &filter);
+    }
+    return ch;
+}
+
 void AudioManager::PlaySurfaceFootstep(FootstepSurface surface, bool enclosed, float x, float y,
                                       float lx, float ly, bool spatial) {
     if (!audioInitialized) return;
-    if (spatial && std::hypot(x-lx, y-ly) >= Tuning::FootstepHearRadius * Tuning::SpatialAudioRangeScale)
-        return;
-    auto* chunk = NextSurfaceStep(surface, enclosed);
-    if(!spatial)chunk=RoomVariant(chunk);
-    if (!chunk) return;
     if (spatial) {
-        PlayChunkAt(chunk, x, y, lx, ly, Tuning::FootstepHearRadius);
-    } else {
-        int channel = Mix_PlayChannel(-1, chunk, 0);
-        if (channel >= 0) {
-            Mix_Volume(channel, effectsLevel_);
-            Mix_SetPanning(channel, 255, 255);
-        }
+        PlayFootstepAt(surface, enclosed, x, y, lx, ly);
+        return;
     }
+    auto* chunk = RoomVariant(NextSurfaceStep(surface, enclosed));
+    if (!chunk) return;
+    const int channel = Mix_PlayChannel(-1, chunk, 0);
+    if (channel < 0) return;
+    Mix_Volume(channel, effectsLevel_);
+    Mix_SetPanning(channel, 255, 255);
 }
 
 void AudioManager::ApplyEnvironmentVolumes() {
@@ -957,13 +1046,13 @@ static float SoundRange(SoundEffect effect) {
 
 int AudioManager::PlaySoundTrackedAt(SoundEffect effect, float x, float y,
                                      float listenerX, float listenerY, int channel) {
-    if (effect == SoundEffect::FOOTSTEP || effect == SoundEffect::DAGGER_FIRE ||
-        effect == SoundEffect::KATANA_SWING) {
+    if (effect == SoundEffect::FOOTSTEP)
+        return PlayFootstepAt(FootstepSurface::Stone, false, x, y, listenerX, listenerY, channel);
+    if (effect == SoundEffect::DAGGER_FIRE || effect == SoundEffect::KATANA_SWING) {
         if (!audioInitialized || (channel < 0 && std::hypot(x-listenerX,y-listenerY) >=
             SoundRange(effect) * Tuning::SpatialAudioRangeScale))
             return -1;
-        return PlayChunkAt(effect == SoundEffect::FOOTSTEP ? NextFootstepChunk() : NextDaggerChunk(),
-                           x,y,listenerX,listenerY,SoundRange(effect),channel);
+        return PlayChunkAt(NextDaggerChunk(),x,y,listenerX,listenerY,SoundRange(effect),channel);
     }
     return PlayChunkAt(ChunkFor(effect),x,y,listenerX,listenerY,SoundRange(effect),channel);
 }

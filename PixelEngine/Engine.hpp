@@ -142,8 +142,10 @@ private:
     enum class MatchLoadPhase { None, Zoom, Loading, FadeIn };
     MatchLoadPhase matchLoadPhase_ = MatchLoadPhase::None;
     float        matchLoadElapsed_ = 0.0f;
-    float        matchLoadZoomDuration_ = 0.55f;
-    float        matchLoadFadeDuration_ = 0.35f;
+    float        matchLoadZoomDuration_ = 1.35f;
+    float        matchLoadFadeDuration_ = 0.55f;
+    Uint64       briefingStartMs_ = 0;
+    int          briefingTip_ = 0;
     bool         matchLoadMapStarted_ = false;
     MatchLoading::Step matchLoadStep_ = MatchLoading::Step::Prepare;
     SDL_Texture* matchZoomTex_ = nullptr;
@@ -230,6 +232,8 @@ private:
     void BeginMatchLoad(MatchMode mode, const std::string& mapRel, Team team);
     void DrawMatchZoomOverlay();
     void PresentMatchLoadProgress(MatchLoading::Step step);
+    void PrepareBriefing(const std::string& mapRel);
+    void DrawBriefing(float opacity = 1.f);
 
     // 内部方法
     void HandleInput();

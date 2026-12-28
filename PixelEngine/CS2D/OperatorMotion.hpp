@@ -79,7 +79,7 @@ struct Motion {
         velocity = mix(velocity, {vx, vy}, k);
         pace += (target - pace) * k;
         // One cycle covers two footfalls. The same phase continues through strafing.
-        phase = std::fmod(phase + dt * speed * .116f, 2 * pi);
+        phase = std::fmod(phase + dt * speed * pi / Tuning::FootstepStride, 2 * pi);
     }
 };
 
@@ -170,16 +170,18 @@ inline Pose sample(const Motion &state, const Presentation::WeaponMotion &motion
         p.chest +
         Point{-state.hipLag * 14 - pace * wave * 9, pace * std::cos(2 * state.phase) * 6 - brake * 8} * amount;
     p.gear = amount * (-state.hipLag * .18f + pace * wave * .12f + impact * force.x * .18f);
+    // Overhead projection: the boot stays under its own hip when strafing.
+    // Let most of the knee lift disappear behind the torso.
+    const float gait = pace * (reduced ? .55f : 1.f);
+    const Point swingRange{travel.x * 36.f, travel.y * 68.f};
     for (int i = 0; i < 2; i++) {
         const float side = i ? 1.f : -1.f;
-        const float stride = step * side;
-        const float forward = std::max(0.f, -wave * side);
-        Point leg = travel * (stride * (150 + 24 * pace) * std::sqrt(pace));
-        Point hip = {256 + side * 58, 362};
-        p.foot[i] = hip + Point{side * (10 + (12 + 22 * forward) * pace), 49 + pace * 10} + leg;
-        p.foot[i].y = std::min(p.foot[i].y, 535.f);
-        p.knee[i] = mix(hip, p.foot[i], .62f) + Point{side * 20, -30 - forward * pace * 44};
-        p.footAngle[i] = side * .16f + std::clamp(travel.x * pace * 1.15f - state.hipLag * .52f, -1.13f, 1.13f);
+        const float liftFoot = std::max(0.f, -wave * side) * gait;
+        const Point hip{256 + side * 58, 362};
+        p.foot[i] = hip + Point{side * (10 + 7 * gait + 6 * liftFoot), 49 - 8 * liftFoot}
+                        + swingRange * (step * side * gait);
+        p.knee[i] = mix(hip, p.foot[i], .56f) + Point{side * 17, -27 - liftFoot * 19};
+        p.footAngle[i] = side * .16f + travel.x * gait * .44f - state.hipLag * amount * .26f;
     }
     // One common anchor drives the renderer, palms and the magazine hand.
     gun.side += amount * (step * pace * .29f - state.turnLag * .42f + impact * force.x * .34f);

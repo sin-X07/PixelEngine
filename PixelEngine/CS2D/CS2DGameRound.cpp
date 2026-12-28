@@ -142,7 +142,12 @@ void CS2DSimulation::PrepareRound() {
     RefreshSearchAreas();
     SnapshotRoundEconomy();
     if (mode_ == MatchMode::BombDefusal) CoachBeginRound();
-    botBuyPending_ = true;
+    botBuyPending_ = mode_ != MatchMode::DeathMatch;
+    if (IsDeathMatch()) {
+        // The actors are now in the roster, so normal purchase checks can find them.
+        for (auto& actor : actors_)
+            if (actor.IsBot() && actor.alive) BotBuyLoadout(actor);
+    }
     botBuyDoneT_   = false;
     botBuyDoneCT_  = false;
     botBuyTimer_   = (coachLlmEnabled_ && coachLlm_) ? 7.5f : 0.0f;
@@ -331,6 +336,29 @@ void CS2DSimulation::RespawnAllForRound(bool carryWeapons) {
 //   Full    — 满起：高到低步枪偏好（允许 AWP）
 //   AntiEco — 反 eco overlay：优先 SMG（MAC10/MP9/MP7/UMP）+ 甲 + 轻雷；禁 AWP；已有步枪则保留
 void CS2DSimulation::BotBuyLoadout(Player& bot) {
+    if (IsDeathMatch()) {
+        // No team economy or freeze phase. Buy once per life from the current
+        // side's loadout, favouring rifles while varying the weapon on respawn.
+        if (!bot.alive || bot.weapons[0] != WeaponId::None) return;
+        bot.money = 16000;
+        const auto& loadout = LoadoutForTeam(bot.team);
+        const auto buyFrom = [&](const auto& pool) {
+            const size_t first = rng_() % pool.size();
+            for (size_t i = 0; i < pool.size(); ++i) {
+                const auto gun = pool[(first + i) % pool.size()];
+                if (gun != WeaponId::None && WeaponDB::Get(gun).slot == WeaponSlotKind::Primary &&
+                    TryBuyFor(bot.id, gun)) {
+                    bot.lastGun = gun;
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (rng_() % 4 == 0) {
+            if (!buyFrom(loadout.midtier)) buyFrom(loadout.rifles);
+        } else if (!buyFrom(loadout.rifles)) buyFrom(loadout.midtier);
+        return;
+    }
     // 拆包钳单价：与玩家购买价一致（CS2DSimulation::PurchasePriceOf: DefuseKit -> 400）。
     constexpr int kDefuseKitPrice = 400;
     BuyPlan plan = GetBuyPlan(bot.team);

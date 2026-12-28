@@ -974,6 +974,7 @@ void CS2DSimulation::SpawnBOT(Player& bot, Team team) {
 
 void CS2DSimulation::RespawnBOT(Player& bot) {
     SpawnBOT(bot, bot.team);
+    if (IsDeathMatch()) BotBuyLoadout(bot);
 }
 
 // ============================================================================
@@ -1378,13 +1379,14 @@ void CS2DSimulation::StepActors(float dt, const std::vector<std::pair<ActorId, A
         }
     }
 
-    drops_.erase(std::remove_if(drops_.begin(), drops_.end(),
-                                [](const DroppedItem& d) { return d.id == WeaponId::None && !d.defuseKit; }),
-                 drops_.end());
     for (auto& d : drops_) {
         d.fireState.Recover(dt);
         if (d.pickupDelay > 0.0f) d.pickupDelay -= dt;
+        if (IsDeathMatch()) d.life -= dt;
     }
+    drops_.erase(std::remove_if(drops_.begin(), drops_.end(), [this](const DroppedItem& d) {
+        return (d.id == WeaponId::None && !d.defuseKit) || (IsDeathMatch() && d.life <= 0.f);
+    }), drops_.end());
     if (!drops_.empty()) {
         // 每帧统一执行一次自动拾取（先存活真人、再存活 BOT），避免无存活真人时全图 BOT 丧失拾取
         TryPickupDropsFor(kInvalidActorId, false);

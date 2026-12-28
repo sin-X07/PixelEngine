@@ -8,6 +8,7 @@
 #include <string>
 #include "../Core/IAudioSink.hpp"
 #include "../Core/Types.hpp"
+#include "RoomResponse.hpp"
 
 // ============================================================================
 // AudioManager —— 音效播放
@@ -45,6 +46,7 @@ private:
     std::array<Mix_Chunk*, 5> clickSounds_{};
     int clickSoundIndex_ = 0;
     int musicTrack_ = 0;
+    bool playlistActive_ = false, menuPaused_ = false, repeatTrack_ = false;
     Mix_Chunk* daggerSound = nullptr;
     std::array<Mix_Chunk*, 3> daggerVariations_{};
     std::array<Mix_Chunk*, Knives::count> knifeDraw_{}, knifeSwing_{};
@@ -83,6 +85,10 @@ private:
     float outdoorGain_ = 0.0f, indoorGain_ = 0.0f;
     bool ambiencePaused_ = false;
     Mix_Chunk* NextSurfaceStep(FootstepSurface surface, bool enclosed);
+    std::vector<RoomResponse::FootstepFilter> footstepFilters_;
+    int footstepHz_ = 0;
+    int PlayFootstepAt(FootstepSurface surface, bool enclosed, float x, float y,
+                       float lx, float ly, int channel = -1);
     void ApplyEnvironmentVolumes();
     Mix_Chunk* armorHitSound = nullptr;
     Mix_Chunk* dryFireSound = nullptr;
@@ -147,7 +153,15 @@ public:
     }
 
     // ---- 菜单 BGM 候选（设置界面切换）----
-    static constexpr int kMusicTrackCount = 3;
+    static constexpr int kMusicTrackCount = 7;
+    void UpdateMenuMusic();
+    void ToggleMenuMusic();
+    void SeekMenuMusic(float fraction);
+    bool MenuMusicPaused() const { return menuPaused_; }
+    bool RepeatTrack() const { return repeatTrack_; }
+    void SetRepeatTrack(bool repeat) { repeatTrack_ = repeat; }
+    double MusicPosition() const { return playlistActive_ ? Mix_GetMusicPosition(backgroundMusic) : 0; }
+    double MusicDuration() const { return playlistActive_ ? Mix_MusicDuration(backgroundMusic) : 0; }
     static const char* MusicTrackName(int index);
     static const char* MusicTrackPath(int index);
     void SetMusicTrack(int index);

@@ -70,6 +70,7 @@ public:
 
     // 返回最接近 size 的字号档位字体；越界/无字体返回默认字体（nullptr 表示 ImGui 默认字体）
     ImFont* GetFont(int size) const;
+    ImFont* mapTitleFont = nullptr;
 
     bool IsInitialized() const { return initialized; }
 };

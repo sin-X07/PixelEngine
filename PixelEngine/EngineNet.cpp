@@ -2,6 +2,7 @@
 #include "Storage/SkinLibrary.hpp"
 #include "CS2D/MapCatalog.hpp"
 #include "Core/PathUtils.hpp"
+#include "ThirdParty/imgui/imgui_internal.h"
 
 #include <SDL2/SDL.h>
 #include <algorithm>
@@ -100,7 +101,15 @@ void Engine::EnterMultiplayerMatch(const std::string& mapId) {
     if (saveManager) {
         cs2dGame->SetMatchLoadouts(saveManager->GetSettings().loadouts);
     }
-    if (!cs2dGame->LoadMap(mapPath, cs2dRenderer.get(), true)) {
+    MatchLoading::Progress progress;
+    // Lobby joins run between frames. A direct launch from an active menu
+    // callback must not start a second ImGui frame.
+    if (renderer && ImGui::GetCurrentContext() && !ImGui::GetCurrentContext()->WithinFrameScope) {
+        PrepareBriefing(mapRel);
+        progress = [this](MatchLoading::Step step) { PresentMatchLoadProgress(step); };
+        progress(MatchLoading::Step::World);
+    }
+    if (!cs2dGame->LoadMap(mapPath, cs2dRenderer.get(), true, progress)) {
         netStatusText_ = "客户端加载联机地图失败: " + mapPath;
         netStatusError_ = true;
         StopMultiplayerSession();
@@ -110,6 +119,7 @@ void Engine::EnterMultiplayerMatch(const std::string& mapId) {
         cs2dGame->SetLocalActorId(netClient_->AssignedActorId());
     }
 
+    MatchLoading::Report(progress, MatchLoading::Step::Interface);
     if (weaponIconCache_) {
         for (int id = 1; id < WeaponDB::kWeaponCount; ++id) {
             const auto& weapon = WeaponDB::Get(static_cast<WeaponId>(id));
@@ -118,6 +128,7 @@ void Engine::EnterMultiplayerMatch(const std::string& mapId) {
         }
     }
 
+    MatchLoading::Report(progress, MatchLoading::Step::Complete);
     matchStartMs_ = static_cast<long long>(SDL_GetTicks64());
     currentState = PLAYING;
     SDL_SetRelativeMouseMode(SDL_TRUE);

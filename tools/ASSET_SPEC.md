@@ -195,7 +195,8 @@
 |---|---|
 | `ui_hover.ogg` | 按钮悬停 |
 | `ui_click_1.ogg` … `ui_click_5.ogg` | 按钮点击（设置里可切换 5 种） |
-| `music_menu.ogg` / `music_menu_cyber.ogg` / `music_menu_calm.ogg` | 主菜单音乐（设置里可切换 3 首，循环 BGM） |
+| `music_dawn.ogg` / `music_neon.ogg` / `music_ember.ogg` / `music_tide.ogg` | 大厅新增四首原创器乐曲 |
+| `music_menu.ogg` / `music_menu_cyber.ogg` / `music_menu_calm.ogg` | 大厅原有三首曲目，与新增曲目共用播放器 |
 | `reload_glock.mp3` | Glock 换弹 |
 | `reload_usp.mp3` | USP 换弹 |
 | `reload_deagle.mp3` | Deagle 换弹 |
@@ -219,10 +220,11 @@
 | `sfx_headshot.wav` | 爆头命中 |
 | `sfx_kill.mp3` | 击杀 |
 | `sfx_armor_hit.wav` | 护甲受击 |
-| `sfx_footstep.mp3` | 脚步 |
+| `sfx_footstep_1.wav` 至 `sfx_footstep_4.wav` | 室外石地脚步，缺失时回退到 `sfx_footstep.mp3` |
+| `environment/step_<地面>_<inside或outside>_<1至4>.wav` | 地面包含 stone、dirt、grass、metal、wood、water、gravel、tile、sand，室外石地除外 |
 | `sfx_equip.mp3` | 购买装备 |
 
-**切枪音效**（`switch_*.wav`，按武器类别，切到该类任意武器时播放）：
+**切枪音效**按武器 ID 加载，完整映射见 `AudioManager.cpp` 的 `kWeaponEquipAssets`。Glock-18、MP5SD、Nova、M249、高爆手雷与 C4 的音效由 `tools/prepare_equip_foley.py` 制作。下表列出独立文件缺失时使用的类别兜底音效。
 
 | 文件 | 适用武器类别 |
 |---|---|

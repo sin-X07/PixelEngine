@@ -4,6 +4,7 @@
 #include <cmath>
 #include <algorithm>
 #include "../Core/UiTextChars.hpp"
+#include "../CS2D/MapCatalog.hpp"
 #include "../Core/PathUtils.hpp"
 #include "../ThirdParty/imgui/imgui.h"
 #include "../ThirdParty/imgui/backends/imgui_impl_sdl2.h"
@@ -196,6 +197,7 @@ bool ImGuiUI::Initialize(SDL_Window* win, SDL_Renderer* ren) {
         };
         builder.AddRanges(extraRanges);
         builder.AddText(kUiChineseChars);
+        builder.AddText("九们午戴抵拐掏摇晓曲栓椅歌烬爵甚益虑虹闷霓");
         builder.AddText("靶瞄诱饵扔徽章精准孤身逆转瞄点回合均伤爆头率全歼拖额峰值入账护甲偏移晃动遮罩");
 
         ImVector<ImWchar> ranges;
@@ -269,6 +271,7 @@ bool ImGuiUI::RebuildFonts() {
     io.Fonts->TexDesiredWidth = desiredW;
 
     fonts.assign(fontSizes.size(), nullptr);
+    mapTitleFont = nullptr;
     if (!resolvedFontPath_.empty()) {
         const ImWchar* rangeData = glyphRanges.empty()
             ? io.Fonts->GetGlyphRangesDefault()
@@ -285,6 +288,22 @@ bool ImGuiUI::RebuildFonts() {
             fonts[i] = io.Fonts->AddFontFromFileTTF(
                 resolvedFontPath_.c_str(), logicalSize, &cfg, rangeData);
         }
+        // Rasterize only the large map names at title resolution, keeping
+        // thousands of body-text glyphs out of this extra size.
+        static const auto titleRanges = [] {
+            ImFontGlyphRangesBuilder builder;
+            builder.AddText("战场");
+            for (const auto& entry : kMapCatalog) builder.AddText(entry.name);
+            ImVector<ImWchar> ranges;
+            builder.BuildRanges(&ranges);
+            return ranges;
+        }();
+        ImFontConfig title;
+        title.RasterizerDensity = density;
+        title.OversampleH = title.OversampleV = 1;
+        title.RasterizerMultiply = 1.15f;
+        mapTitleFont = io.Fonts->AddFontFromFileTTF(resolvedFontPath_.c_str(), 94.f*uiScale,
+                                                    &title, titleRanges.Data);
         io.FontDefault = GetFont(20);
     } else {
         ImFontConfig cfg;
@@ -376,6 +395,7 @@ void ImGuiUI::BeginFrame() {
                     // 字体纹理重建失败时回退内置默认字体，避免后续 ImGui::NewFrame() 触发空图集断言
                     ImGuiIO& io = ImGui::GetIO();
                     io.Fonts->Clear();
+                    mapTitleFont = nullptr;
                     ImFont* def = io.Fonts->AddFontDefault();
                     io.FontDefault = def;
                     fonts.assign(fontSizes.size(), def);
