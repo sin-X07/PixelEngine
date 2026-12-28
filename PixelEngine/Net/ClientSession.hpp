@@ -37,6 +37,7 @@ enum class ClientConnState : std::uint8_t {
 class ClientSession {
 public:
     Skin::Outfit outfit{};
+    std::array<std::uint8_t,2> uniforms{};
     Looks::Receiver appearance;
     ClientSession() = default;
     ~ClientSession() = default;

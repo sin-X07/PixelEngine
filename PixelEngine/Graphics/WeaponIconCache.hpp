@@ -1,6 +1,7 @@
 #pragma once
 #include <SDL2/SDL.h>
 #include "SkinPaint.hpp"
+#include "../CS2D/OperatorArt.hpp"
 #include <string>
 #include <unordered_map>
 
@@ -32,6 +33,7 @@ public:
     void Shutdown();
 
     Skin::Cache skins;
+    Operators::Art operatorArt;
     bool IsInitialized() const { return renderer_ != nullptr; }
 
 private:

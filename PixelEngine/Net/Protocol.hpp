@@ -168,6 +168,7 @@ struct ReliableAction {
 
 struct ActorNetState {
     std::array<Skin::Ref,3> skins{};
+    std::uint8_t uniform=0; // Optional presentation extension, excluded from the base protocol.
     ActorId       id = kInvalidActorId;
     bool          visible = true; // 服务端迷雾裁剪标记：false 表示不可见敌人（坐标与敏感态已脱敏）
     bool          active = false;

@@ -119,6 +119,7 @@ void CS2DRenderer::DrawDroppedKit(float x, float y) {
 }
 
 void CS2DRenderer::Clean() {
+    rig_.clear();
     skins_.clear();
     if (scopeSceneTex_) SDL_DestroyTexture(scopeSceneTex_);
     scopeSceneTex_ = nullptr;
@@ -188,7 +189,7 @@ void CS2DRenderer::SetWorld(const CS2DWorld* world, bool radarOnly,
     vis_.SetWorld(world);
     vis_.SetDistanceLimited(false);
     failedLoads_ = 0;
-    if (!world_) return;
+    if (!world_ || !renderer_) return;
 
     // ---- 加载背景图片 ----
     if (world_->HasBackgroundImage()) {
@@ -267,6 +268,7 @@ void CS2DRenderer::SetWorld(const CS2DWorld* world, bool radarOnly,
         }
     }
 
+    if(renderer_ && (!rig_.load(0) || !rig_.load(1)))++failedLoads_;
     playerSheet_.tex = LoadTexture(mapDir_ + "/../sprites/player_sheet.png");
     outlineSheet_.tex = LoadTexture(mapDir_ + "/../sprites/player_sheet_outline.png");
 
@@ -863,6 +865,41 @@ void CS2DRenderer::MaskedCopy(SDL_Texture *texture, const SDL_Rect *source, cons
 
 void CS2DRenderer::DrawCharacter(const SpriteDrawParams &p) {
     if (p.alpha == 0) return;
+    if (p.body.active) {
+        const auto& pose=p.body;
+        const int team=CharacterFrames::Row(p.spriteKey);
+        const int column=CharacterFrames::LiveColumn(p.weaponSlot);
+        const float extent=p.size*zoom_*(Operators::Canvas::extent/512.f)*pose.deathScale;
+        const float cx=(p.x-cameraX_)*zoom_,cy=(p.y-cameraY_)*zoom_;
+        if(pose.opacity<=0 || cx+extent<0 || cy+extent<0 || cx-extent>viewW_ || cy-extent>viewH_)return;
+        const float angle=(p.aimAngle+pose.deathAngle)/Tuning::DegreesToRadians+90;
+        const auto alpha=Uint8(p.alpha*pose.opacity);
+        auto frame=rig_.frame(renderer_,pose,team,column,pose.actor,112,true);
+        if(!frame.texture)return;
+        const SDL_FRect dst{cx-extent*.5f,cy-extent*.5f,extent,extent};
+        SDL_Rect main=frame.area(),rim=frame.area(1),fingers=frame.area(2);
+        auto* tex=frame.texture;
+        SDL_SetTextureAlphaMod(tex,alpha);
+        if(visibilityFilter_)CastShadow(tex,&main,dst,angle,alpha);
+        if(!pose.dead){
+            const SDL_Color color=p.localPlayer?SDL_Color{240,244,250,255}:
+                (p.hostile?SDL_Color{236,88,78,255}:SDL_Color{88,168,245,255});
+            SDL_SetTextureColorMod(tex,color.r,color.g,color.b);
+            SDL_SetTextureAlphaMod(tex,Uint8(alpha*.87f));
+            MaskedCopy(tex,&rim,dst,angle);
+            SDL_SetTextureColorMod(tex,255,255,255);
+            SDL_SetTextureAlphaMod(tex,alpha);
+        }
+        MaskedCopy(tex,&main,dst,angle);
+        if(!pose.dead && !pose.followThrough){
+            const auto anchor=Operators::grip(column,team);
+            DrawWeaponForCharacter(cx,cy,p.size,p.aimAngle,p.weaponSlot,p.weaponId,p.shot,p.pose,
+                                   alpha,anchor.forward,anchor.right,p.knifeModel,p.skin);
+            MaskedCopy(tex,&fingers,dst,angle);
+        }
+        SDL_SetTextureAlphaMod(tex,255);
+        return;
+    }
     const auto* sheet = &playerSheet_;
     if (!sheet->tex) return;
     const bool dead = p.animState == 3;

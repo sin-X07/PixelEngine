@@ -562,6 +562,7 @@ private:
     ActorId practiceSelectedBot_ = kInvalidActorId;
     std::string practiceControlHint_;
     void DrawHistoryDetail(const MatchRecord& record, const Actions& actions);
+    void DrawOperatorBody(const Actions&,ImVec2,ImVec2);
     void DrawLoadoutBody(const Actions& actions, ImVec2 origin, ImVec2 size);
     void DrawOfflineHubPage(const MenuCtx& ctx, const Actions& actions);
     void DrawOnlineHubPage(const MenuCtx& ctx, const Actions& actions);
@@ -604,7 +605,9 @@ private:
     WeaponDB::MatchLoadouts loadoutDraft_      = WeaponDB::DefaultMatchLoadouts();
     WeaponDB::MatchLoadouts loadoutBaseline_   = WeaponDB::DefaultMatchLoadouts();
     bool                    loadoutEditT_      = false; // false=CT, true=T
-    bool                    loadoutKnives_     = false;
+    int                     loadoutTab_        = 0;
+    int                     operatorAction_    = 0;
+    double                  operatorStart_     = 0;
     WeaponDB::LoadoutGroup  loadoutSelGroup_   = WeaponDB::LoadoutGroup::StartingPistol;
     int                     loadoutSelSlot_    = 0;
     std::string             loadoutNotice_;

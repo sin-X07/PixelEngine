@@ -176,6 +176,14 @@ SpriteDrawParams CS2DGame::MakeActorDrawParams(const Player& actor) const {
                                            actor.vy, GetReloadProgressFor(actor.id), sp.meleeSwing,
                                            sp.shot.kick, reducedShake);
     }
+    if(actor.id>=0 && actor.id<kMaxActors){
+        const auto& body=view_.bodyMotion_[actor.id];
+        const auto& motion=view_.motion_[actor.id];
+        int style=sp.localPlayer && actor.id==HomeActorId()?LoadoutForTeam(actor.team).uniform:view_.Uniform(actor.id);
+        sp.body=Operators::sample(body,motion,actor.id,CharacterFrames::Row(sp.spriteKey),sp.weaponSlot,
+            actor.CurrentWeapon(),sp.aimAngle,GetReloadProgressFor(actor.id),
+            sp.meleeSwing,sp.shot.kick,actor.scopeEngagement,reducedShake,!actor.alive,actor.deathTimer,style,sp.pose);
+    }
     return sp;
 }
 

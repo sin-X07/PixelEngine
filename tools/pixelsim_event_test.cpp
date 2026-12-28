@@ -1087,6 +1087,61 @@ void TestKnifePresentation() {
           audio.HasSpatialSound(SoundEffect::KATANA_SWING), "Remote knives keep spatial audio");
 }
 
+void TestOperatorMotion() {
+    using namespace Operators;
+    int count=0;
+    for (int i=0;i<256;i++) {
+        const auto code=Style::unpack(i).code();
+        count+=Style::valid(i);
+        Check(code==(Style::valid(i)?i:0),"Appearance byte sanitized and reversible");
+    }
+    Check(count==192 && !Style::unpack(-1).code() && !Style::unpack(256).code(),"Bounded team styles");
+    Motion b;
+    Presentation::WeaponMotion m;
+    auto pose=[&](float reload=0,bool dead=false,float age=0,bool reduced=false,int slot=0) {
+        const auto& def=WeaponDB::Get(slot==2?WeaponId::Knife:WeaponId::AK47);
+        auto gun=Presentation::SamplePose(m,def,1,0,0,0,reload,0,0,reduced);
+        return sample(b,m,0,0,slot,def,0,reload,0,0,0,reduced,dead,age,202,gun);
+    };
+    b.advance(.1f,0,0,0,100,true,0);
+    const auto idle=pose();
+    Check(idle.breath>0 && pose(0,false,0,true).breath<idle.breath && idle.head.length()==0,
+          "Breathing leaves head anchor fixed and honors reduced motion");
+    Check((pose(.37f).arm[0].hand-idle.arm[0].hand).length()>60,"Support hand travels with magazine");
+    for(int dir=0;dir<8;dir++) {
+        const float a=dir*pi/4;
+        for(int frame=0;frame<20;frame++)
+            b.advance(.016f,120*std::cos(a),120*std::sin(a),0,100,true,0);
+        b.phase=pi/2;
+        auto first=pose();
+        b.phase+=pi;
+        auto second=pose();
+        auto l=first.foot[0]-second.foot[0],r=first.foot[1]-second.foot[1];
+        Check(l.dot(r)<-10000 && first.head.length()==0 && first.weight>.8f,
+              "Feet alternate independently from aim in eight directions");
+    }
+    b.advance(.016f,0,0,1,100,true,0);
+    Check(b.settling>.5f && b.hipLag>b.turnLag && pose().bag.length()>0,"Stop and turn move shoulder and pack");
+    b.released=.06f;
+    Check(pose().followThrough && pose().arm[1].hand.x>385,"Throw arm extends before fallback draw");
+    b.released=2;
+    b.hit(0,1);
+    b.impact=.055f;
+    const auto left=pose(0,true,.6f);
+    b.hit(0,-1);
+    const auto right=pose(0,true,.6f);
+    Check(left.deathAngle*right.deathAngle<0 && left.fall==1 && left.opacity==1 &&
+          pose(0,true,CharacterFrames::CorpseSeconds).opacity<.001f,"Directional fall, settle and fade");
+    b.advance(.016f,0,0,1,0,false,0);
+    b.advance(.016f,0,0,0,100,true,2);
+    Check(!pose().followThrough && pose().impact==0 && pose().weight==0 &&
+          b.turnLag==0 && b.hipLag==0,"Respawn clears prior impulses even without an explicit spawn event");
+    const auto resting=pose(0,false,0,false,2);
+    m.inspect=1.3f;
+    Check(pose(0,false,0,false,2).arm[1].hand.y<resting.arm[1].hand.y-15,
+          "Inspection lifts the knife hand");
+}
+
 void TestCombatPresentation() {
     using namespace Presentation;
     WeaponMotion motion;
@@ -1214,6 +1269,7 @@ int main() {
     TestBoltActionSound();
     TestKnifePresentation();
     TestSkinTransfer();
+    TestOperatorMotion();
     TestCombatPresentation();
     TestShotPresentation();
 

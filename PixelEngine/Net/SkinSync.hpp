@@ -56,6 +56,15 @@ struct Assembly {
 // Per connection. Only transmit definitions referenced by the visibility-filtered frame.
 struct Sender {
     bool enabled=false;
+    bool acceptsUniforms=false;
+    std::array<Byte,2> uniforms{};
+    bool setUniforms(const Bytes& bytes) {
+        if(!enabled || acceptsUniforms || bytes.size()!=4 || bytes[0]!=Definition || bytes[1]!=3 ||
+           !Operators::Style::valid(bytes[2]) || !Operators::Style::valid(bytes[3]))return false;
+        uniforms={bytes[2],bytes[3]};
+        acceptsUniforms=true;
+        return true;
+    }
     unsigned uploads=0;
     Assembly incoming;
     mutable std::unordered_map<std::uint64_t,Byte> handles;
@@ -77,6 +86,15 @@ struct Sender {
         for(const auto& actor:world.actors)
             for(auto& d:actor.skins) out.push_back(actor.visible?handle(d):0);
         for(size_t i=0;i<world.drops.size() && i<16;i++) out.push_back(handle(world.drops[i].skin));
+        // Only negotiated clients receive the optional suffix. Keep weapon skins if space is tight.
+        if(acceptsUniforms && out.size()+1+world.actors.size()<=kMaxPacketBytes &&
+           std::any_of(world.actors.begin(),world.actors.end(),[](const auto& a){
+               return a.active && a.visible && a.uniform;
+           })){
+            out.push_back(0xA1);
+            for(const auto& a:world.actors)
+                out.push_back(a.active && a.visible && Operators::Style::valid(a.uniform)?a.uniform:0);
+        }
         if(std::none_of(out.begin()+3+base.size(),out.end(),[](Byte v){return v!=0;}))return base;
         return out.size()<=kMaxPacketBytes?out:base;
     }
@@ -102,6 +120,13 @@ struct Receiver {
         for(auto& actor:world.actors)
             for(int i=0;i<3;i++) actor.skins[i]=lookup(actor.weapons[i]);
         for(auto& drop:world.drops) drop.skin=lookup(drop.weapon);
+        if(pos<packet.size()){
+            if(packet[pos++]!=0xA1 || packet.size()-pos!=world.actors.size())return false;
+            for(auto& a:world.actors){
+                const Byte code=packet[pos++];
+                a.uniform=a.active && a.visible?Operators::Style::unpack(code).code():0;
+            }
+        }
         return true;
     }
 };

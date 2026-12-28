@@ -434,7 +434,7 @@ void GameUI::DrawMenu(const MenuCtx& ctx, const Actions& actions) {
             doClick([&] { if (actions.goState) actions.goState(OFFLINE_HUB); });
 
         using MainMenu::Icon;
-        if (MainMenu::Shortcut(imGuiUI_, {right - UI(246), toolsY}, {UI(246), UI(72)}, Icon::Loadout, "武器配装"))
+        if (MainMenu::Shortcut(imGuiUI_, {right - UI(246), toolsY}, {UI(246), UI(72)}, Icon::Loadout, "战前配装"))
             doClick([&] { if (actions.goState) actions.goState(LOADOUT); });
         if (MainMenu::Shortcut(imGuiUI_, {right - UI(246), toolsY + UI(84)}, {UI(246), UI(72)}, Icon::History, "比赛记录"))
             doClick([&] { if (actions.goState) actions.goState(HISTORY); });
@@ -1482,7 +1482,10 @@ void GameUI::DrawFocusWheel(const MenuCtx& ctx, const Actions& actions) {
 // 大厅“武器配装”页
 // ============================================================================
 
+#include "OperatorPanel.inc"
+
 void GameUI::DrawLoadoutBody(const Actions& actions, ImVec2 origin, ImVec2 size) {
+    if (loadoutTab_ == 2) {DrawOperatorBody(actions,origin,size);return;}
     auto& activeLoadout = loadoutEditT_ ? loadoutDraft_.t : loadoutDraft_.ct;
     const float colGap  = UI(18.0f);
     const float candW   = std::clamp(size.x * 0.34f, UI(270.0f), UI(420.0f));
@@ -1526,7 +1529,7 @@ void GameUI::DrawLoadoutBody(const Actions& actions, ImVec2 origin, ImVec2 size)
                      ImVec2(box0.x + bw * 0.84f, box0.y + bh * 0.28f), oc, UI(1.5f));
     };
 
-    if (loadoutKnives_) {
+    if (loadoutTab_ == 1) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const float gap = UI(10);
         const float previewW = std::min(UI(780), size.x * .41f);
@@ -1920,7 +1923,9 @@ void GameUI::DrawLoadout(const MenuCtx& ctx, const Actions& actions) {
         loadoutDraft_       = WeaponDB::SanitizeMatchLoadouts(ctx.loadouts);
         loadoutBaseline_    = loadoutDraft_;
         loadoutEditT_       = false;
-        loadoutKnives_      = false;
+        loadoutTab_         = 0;
+        operatorAction_ = 0;
+        operatorStart_ = ImGui::GetTime();
         loadoutSelGroup_    = WeaponDB::LoadoutGroup::StartingPistol;
         loadoutSelSlot_     = 0;
         loadoutNotice_.clear();
@@ -1943,7 +1948,7 @@ void GameUI::DrawLoadout(const MenuCtx& ctx, const Actions& actions) {
             (loadoutEditT_?loadoutDraft_.t:loadoutDraft_.ct).knife=model;
             (loadoutEditT_?loadoutBaseline_.t:loadoutBaseline_.ct).knife=model;
             if(actions.saveLoadouts)actions.saveLoadouts(loadoutBaseline_);
-            loadoutKnives_=true;
+            loadoutTab_=1;
         }
         ImGui::End();ImGui::PopStyleColor();ImGui::PopStyleVar(2);
         return;
@@ -1973,7 +1978,7 @@ void GameUI::DrawLoadout(const MenuCtx& ctx, const Actions& actions) {
         DrawMenuBackdrop(dl, wp, ws);
     }
 
-    DrawPageHeader(imGuiUI_, dl, wp, ws, nullptr, "武器配装", nullptr, nullptr);
+    DrawPageHeader(imGuiUI_, dl, wp, ws, nullptr, "战前配装", nullptr, nullptr);
 
     if(loadoutArt_.empty()){
         for(bool side:{false,true}){
@@ -2017,22 +2022,24 @@ void GameUI::DrawLoadout(const MenuCtx& ctx, const Actions& actions) {
             loadoutNotice_.clear();
         }
 
-        for (int tab = 0; tab < 2; ++tab) {
-            const bool active = loadoutKnives_ == (tab == 1);
+        const char* category[] = {"枪械", "近战武器", "角色"};
+        for (int tab = 0; tab < 3; ++tab) {
+            const bool active = loadoutTab_ == tab;
             ImGui::SetCursorScreenPos({wp.x + marginX + UI(477 + 144*tab), topBarY});
-            if (Controls::Button(imGuiUI_, tab ? "近战武器" : "枪械", {UI(132),tabH},
+            if (Controls::Button(imGuiUI_, category[tab], {UI(132),tabH},
                                  active ? Controls::Finish::Steel : Controls::Finish::Smoke, active)) {
-                loadoutKnives_ = tab == 1;
+                loadoutTab_ = tab;
+                operatorStart_=ImGui::GetTime();
                 if (actions.playClick) actions.playClick();
             }
         }
-        ImGui::SetCursorScreenPos({wp.x+marginX+UI(765),topBarY});
+        ImGui::SetCursorScreenPos({wp.x+marginX+UI(909),topBarY});
         if(Controls::Button(imGuiUI_,"皮肤工坊",{UI(132),tabH},Controls::Finish::Champagne))
         {
-            if(studio && loadoutKnives_)studio->focusKnife(activeLoadout.knife,loadoutEditT_);
+            if(studio && loadoutTab_==1)studio->focusKnife(activeLoadout.knife,loadoutEditT_);
             studioOpen=true;
         }
-        if (hasUnsaved && contentW >= UI(1090)) {
+        if (hasUnsaved && contentW >= UI(1160)) {
             DrawImGuiTextRight(imGuiUI_, "未保存",
                                wp.x + marginX + contentW, topBarY + UI(10.0f),
                                244, 204, 118, 255, 15);

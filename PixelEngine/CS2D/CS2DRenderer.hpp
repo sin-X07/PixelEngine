@@ -1,7 +1,8 @@
 #pragma once
 #include "CharacterFrames.hpp"
 #include "../Graphics/SkinPaint.hpp"
-#include "WeaponMotion.hpp"
+#include "OperatorMotion.hpp"
+#include "OperatorArt.hpp"
 #include <functional>
 #include "AimLineStyle.hpp"
 #include "Tuning.hpp"
@@ -42,6 +43,7 @@ struct SpriteDrawParams {
     int knifeModel = 0;
     Skin::Ref skin;
     Presentation::WeaponPose pose;
+    Operators::Pose body;
 };
 
 // 序列帧精灵图元数据：3 行 × 2 列，其中 3 格对应长枪、近战与短枪姿态
@@ -296,6 +298,7 @@ private:
     void DrawTileFallback(int gid, const SDL_Rect& dst) const;
 
     // ========= 精灵系统 =========
+    Operators::Art rig_;
     SpriteSheetDef playerSheet_{};
     SpriteSheetDef outlineSheet_{};
 

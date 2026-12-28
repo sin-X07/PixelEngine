@@ -205,7 +205,11 @@ bool Engine::StartListenServerByMapId(const std::string& mapId, std::uint16_t po
     (void)netLanAdvertiser_->Start(PixelNet::kDefaultDiscoveryPort);
 
     netClient_ = std::make_unique<PixelNet::ClientSession>();
-    if(saveManager)netClient_->outfit=Skin::load(saveManager->GetSettings().loadouts);
+    if(saveManager){
+        const auto& kits=saveManager->GetSettings().loadouts;
+        netClient_->outfit=Skin::load(kits);
+        netClient_->uniforms={Operators::Style::unpack(kits.ct.uniform).code(),Operators::Style::unpack(kits.t.uniform).code()};
+    }
     const Team assignTeam = (team == Team::T || team == Team::CT) ? team : Team::CT;
     if (!netClient_->Connect(netHostClientLoopback_.get(), "127.0.0.1", 0,
                              netServer_->MapId(), netServer_->ResolvedMapPath(),
@@ -283,7 +287,11 @@ bool Engine::JoinRemoteServer(const std::string& host, std::uint16_t port,
 
     netClientEnet_ = std::make_unique<PixelNet::EnetTransport>();
     netClient_ = std::make_unique<PixelNet::ClientSession>();
-    if(saveManager)netClient_->outfit=Skin::load(saveManager->GetSettings().loadouts);
+    if(saveManager){
+        const auto& kits=saveManager->GetSettings().loadouts;
+        netClient_->outfit=Skin::load(kits);
+        netClient_->uniforms={Operators::Style::unpack(kits.ct.uniform).code(),Operators::Style::unpack(kits.t.uniform).code()};
+    }
     pendingEndpoint_ = host + ":" + std::to_string(port);
     if (!netClient_->Connect(netClientEnet_.get(), host, port, netPendingMapId_, mapPath,
                              playerName.empty() ? "Client" : playerName, netPendingTeam_, true,

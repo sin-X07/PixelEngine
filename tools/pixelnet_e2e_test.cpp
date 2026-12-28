@@ -913,6 +913,7 @@ void TestAuthoritativeInventoryActions() {
     wrap.weapon=WeaponId::M4A4;wrap.knife=0;wrap.finish=2;
     auto original=Skin::decode(wrap.encode());
     client.outfit[0][int(wrap.weapon)]=original;
+    client.uniforms={202,60};
     const auto map = PathUtils::ResolveAppPath("assets/cs2d/maps/dust_2.tmj");
     Check(client.Connect(connection.get(), "127.0.0.1", 0, "dust_2", map, "Buyer", Team::CT, true),
           "Buyer connects");
@@ -959,6 +960,8 @@ void TestAuthoritativeInventoryActions() {
     mirror.SetMatchMode(MatchMode::BombDefusal);
     Check(mirror.LoadMapHeadless(map, true), "Inventory test mirror loads");
     client.ApplyToGame(mirror, nullptr, now, 0.0f);
+    Check(mirror.ClientView().Uniform(client.AssignedActorId())==202,
+          "Authority returns the CT uniform alongside inventory and drop skins");
     const auto result = client.TakeBuyAndDropResult();
     Check(original && !mirror.GetDrops().empty() && mirror.GetDrops().front().equipment.skin &&
           mirror.GetDrops().front().equipment.skin->version==original->version,
@@ -986,6 +989,8 @@ void TestNetworkHalftimeAndResult(bool shortMatch) {
     server.AttachTransport(listenB.get());
     PixelNet::ClientSession clientA, clientB;
     const auto map = PathUtils::ResolveAppPath("assets/cs2d/maps/dust_2.tmj");
+    clientA.uniforms={202,60};
+    clientB.uniforms={41,131};
     clientA.Connect(connectA.get(), "127.0.0.1", 0, "dust_2", map, "Alpha", Team::CT, true);
     clientB.Connect(connectB.get(), "127.0.0.1", 0, "dust_2", map, "Bravo", Team::T, true);
     double now = 0.0;
@@ -1028,6 +1033,9 @@ void TestNetworkHalftimeAndResult(bool shortMatch) {
         if (round == half + 1) {
             clientA.ApplyToGame(viewA, nullptr, now, 0.0f);
             clientB.ApplyToGame(viewB, nullptr, now, 0.0f);
+            Check(viewA.ClientView().Uniform(a->id)==clientA.uniforms[a->team==Team::T] &&
+                  viewB.ClientView().Uniform(b->id)==clientB.uniforms[b->team==Team::T],
+                  "Uniform follows team on halftime swap, including short-match reconnect");
             const int leadingScore = viewA.GetPlayer().team == Team::CT ? viewA.GetScoreCT() : viewA.GetScoreT();
             Check(viewA.GetPlayer().team == TeamManager::Opponent(initialSide) &&
                   viewB.GetPlayer().team == initialSide && leadingScore == lead && a->kills == 7 &&

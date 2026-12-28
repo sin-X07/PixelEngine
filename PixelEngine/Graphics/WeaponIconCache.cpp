@@ -98,6 +98,7 @@ SDL_Texture *WeaponIconCache::GetCropped(const std::string &relativePath, bool h
 }
 
 void WeaponIconCache::Shutdown() {
+    operatorArt.clear();
     skins.clear();
     for (auto& kv : textures_) {
         if (kv.second) SDL_DestroyTexture(kv.second);

@@ -229,6 +229,8 @@ void ClientSession::HandlePacket(const NetEvent& ev, double nowSec) {
                 welcome_ = w;
                 appearance={};
                 transport_->Send(serverPeerId_,Channel::Reliable,DeliveryMode::Reliable,{Looks::Definition});
+                transport_->Send(serverPeerId_,Channel::Reliable,DeliveryMode::Reliable,
+                    {Looks::Definition,3,uniforms[0],uniforms[1]});
                 for(int side=0;side<2;side++) for(const auto& d:outfit[side])
                     if(d)Looks::sendDesign(side,*d,[&](const Skin::Bytes& packet){
                         return transport_->Send(serverPeerId_,Channel::Reliable,DeliveryMode::Reliable,packet);
@@ -640,6 +642,7 @@ void ClientSession::ApplyToGame(CS2DGame& game, IAudioSink* audio, double nowSec
             const int prevArmor = dst.armor;
             dst.id = netActor.id;
             dst.netVisible = isLocal || netActor.visible;
+            view.SetUniform(netActor.id, netActor.active && dst.netVisible?netActor.uniform:0);
             if (!netActor.active) {
                 dst.controller = ControllerKind::Empty;
             } else if (netActor.isHuman) {

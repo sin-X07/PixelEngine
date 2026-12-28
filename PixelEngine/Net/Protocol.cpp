@@ -622,6 +622,8 @@ bool DecodeWorldSnapshot(const std::vector<std::uint8_t>& packet, WorldSnapshot&
     out.actors.resize(actorCount);
     for (std::size_t i = 0; i < actorCount; ++i) {
         auto& a = out.actors[i];
+        a.uniform = 0;
+        a.skins = {};
         a.id = UnpackActorIdI8(r.ReadI8());
         a.visible = ((out.visibleActorMask & static_cast<std::uint16_t>(1u << i)) != 0);
         const std::uint16_t flags = r.ReadU16();

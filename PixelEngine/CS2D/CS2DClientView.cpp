@@ -21,6 +21,8 @@ void CS2DClientView::OnNewMatchReset(const CS2DSimulation& sim, IAudioSink* audi
     hitMarkerHeadshot_ = false;
     shots_ = {};
     motion_ = {};
+    bodyMotion_ = {};
+    uniforms_ = {};
     ejections_ = {};
     scorches_ = {};
     nextEjection_ = nextScorch_ = 0;
@@ -145,6 +147,10 @@ void CS2DClientView::EndTick(float dt, const CS2DSimulation& sim, bool canMove) 
         if (a.id < 0 || a.id >= kMaxActors)
             continue;
         auto &m = motion_[a.id];
+        auto& body=bodyMotion_[a.id];
+        if (a.IsActive() && a.netVisible)
+            body.advance(dt,a.vx,a.vy,a.aimAngle,a.health,a.alive,a.weaponSlot);
+        else body={};
         if (!a.alive || !a.IsActive() || !a.netVisible) {
             m = {};
             continue;
@@ -254,6 +260,11 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 if (!ev.flagD && ev.actorId >= 0 && ev.actorId < kMaxActors) {
                     auto &m = motion_[ev.actorId];
                     m.inspect = 0;
+                    if(!ev.flagB) {
+                        auto& body=bodyMotion_[ev.actorId];
+                        body.trigger=0;
+                        body.released=2;
+                    }
                     m.equipped = 1;
                     if (ev.flagA)
                         m.swingAge = 0;
@@ -345,6 +356,12 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
             case SimEventType::HitConfirm: {
                 const bool attackerIsLocal = (ev.actorId == localId);
                 const bool victimIsLocal = (ev.targetId == localId);
+                if(attackerIsLocal && !victimIsLocal && ev.targetId>=0 && ev.targetId<kMaxActors) {
+                    const auto* victim=sim.FindActor(ev.targetId);
+                    const auto* source=sim.FindActor(localId);
+                    if(source && victim && victim->netVisible)
+                        bodyMotion_[ev.targetId].hit(source->x-ev.x,source->y-ev.y);
+                }
                 const bool armored = ev.flagA;
                 const bool killed  = ev.flagB;
                 const bool suppressMarker = ev.flagC;
@@ -388,6 +405,8 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 break;
             }
             case SimEventType::DamageTaken: {
+                if(ev.targetId>=0 && ev.targetId<kMaxActors && ev.flagB)
+                    bodyMotion_[ev.targetId].hit(ev.dirX,ev.dirY);
                 if (ev.targetId == localId && ev.flagB) {
                     auto direction = std::min_element(
                         damageDirections_.begin(), damageDirections_.end(),
@@ -467,6 +486,11 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 break;
             }
             case SimEventType::GrenadeEvent: {
+                if(ev.actorId>=0 && ev.actorId<kMaxActors){
+                    auto& body=bodyMotion_[ev.actorId];
+                    if(ev.grenadeKind==GrenadeEventKind::PullPin)body.pin=0;
+                    if(ev.grenadeKind==GrenadeEventKind::Throw){body.pin=2;body.released=0;}
+                }
                 if(ev.grenadeKind==GrenadeEventKind::ExplodeHE)
                     scorches_[nextScorch_++ % scorches_.size()]={ev.x,ev.y,6.f,false};
                 if (ev.grenadeKind == GrenadeEventKind::Throw && !sim.IsDeathMatch() &&
@@ -609,6 +633,7 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 if (ev.roundKind == RoundEventKind::RoundStart || ev.roundKind == RoundEventKind::HalftimeStart) {
                     shots_ = {};
                     motion_ = {};
+                    bodyMotion_ = {};
                     ejections_ = {};
                     scorches_ = {};
                     nextEjection_ = nextScorch_ = 0;
@@ -665,6 +690,7 @@ void CS2DClientView::ConsumeEvents(const std::vector<SimEvent>& events,
                 if (ev.actorId >= 0 && ev.actorId < kMaxActors) {
                     shots_[ev.actorId] = {};
                     motion_[ev.actorId] = {};
+                    bodyMotion_[ev.actorId] = {};
                 }
                 if (isLocalActor) OnLocalActorSpawned(sim);
                 break;

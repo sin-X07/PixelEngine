@@ -4,6 +4,7 @@
 // 来源：扫描 PixelEngine 下所有 .cpp/.hpp/.h 及 text.ini 注释中的 CJK 汉字。
 // 供 ImGuiUI 用 ImFontGlyphRangesBuilder 精确构建字形表，避免生僻字显示为「?」。
 inline constexpr const char* kUiChineseChars =
+    "冰卫岸川巾戈斥玄脊臂苔赤钴铜锈"
     "丧乘伸吗哨坑威弱彻批挂握权污窥糊蔽议递链闲"
     "六孤山峰往晃月朵爱王痕盾矢缘翼芒蚀账逆附靶"
     "吸夜岩擦汐潮熔草"

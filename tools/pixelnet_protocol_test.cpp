@@ -54,6 +54,23 @@ void TestSkinExtension(){
     Check(pending.read(wire,out) && !out.actors[0].skins[2],"Missing definition uses default art");
     wire.pop_back();
     Check(!receiver.read(wire,out),"Truncated appearance table rejected");
+    actor.uniform=202;
+    auto legacy=sender.wrap(world,bytes,deliver);
+    Check(receiver.read(legacy,out) && !out.actors[0].uniform,
+          "Unnegotiated peers keep the skin-only format");
+    Check(!sender.setUniforms({Looks::Definition,3,7,60}) &&
+          sender.setUniforms({Looks::Definition,3,202,60}) &&
+          !sender.setUniforms({Looks::Definition,3,0,0}),"Uniform negotiation is bounded and single-use");
+    wire=sender.wrap(world,bytes,deliver);
+    Check(receiver.read(wire,out) && out.actors[0].uniform==202 && out.actors[0].skins[2],
+          "Visible actor carries both equipment and uniform");
+    Check(receiver.read(legacy,out) && !out.actors[0].uniform,"Reused snapshot clears absent uniforms");
+    wire.pop_back();
+    Check(!receiver.read(wire,out),"Truncated uniform suffix rejected");
+    actor.visible=false;
+    Check(sender.wrap(world,bytes,deliver)==bytes,"No hidden uniform metadata");
+    actor.visible=true;
+    actor.uniform=0;
     design.marks.resize(Skin::MaxMarks,design.marks.back());
     design.marks[0]={Skin::Region,0,62,100,1,50,25,30,45,90};
     design.marks[1].tool=Skin::Crescent;

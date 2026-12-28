@@ -1,7 +1,7 @@
 #pragma once
 #include "CS2DSimulation.hpp"
 #include "ShotFeedback.hpp"
-#include "WeaponMotion.hpp"
+#include "OperatorMotion.hpp"
 #include "../Core/PresentationContract.hpp"
 #include "../Core/SimEvents.hpp"
 #include "../Core/IAudioSink.hpp"
@@ -72,6 +72,10 @@ public:
     HitMarkerKind GetHitMarkerKind() const { return hitMarkerKind_; }
     bool HitMarkerHeadshot() const { return hitMarkerHeadshot_; }
     Presentation::ShotFeedback GetShotFeedback(const CS2DSimulation::Player& actor) const;
+    int Uniform(int id) const { return id>=0 && id<kMaxActors ? uniforms_[id] : 0; }
+    void SetUniform(int id, int style) {
+        if(id>=0 && id<kMaxActors) uniforms_[id]=Operators::Style::unpack(style).code();
+    }
     void Inspect(const CS2DSimulation::Player &actor);
     void CancelInspect() {
         for (auto &m : motion_)
@@ -204,6 +208,8 @@ private:
     };
     std::array<Shot, kMaxActors> shots_{};
     std::array<Presentation::WeaponMotion, kMaxActors> motion_{};
+    std::array<Operators::Motion,kMaxActors> bodyMotion_{};
+    std::array<std::uint8_t,kMaxActors> uniforms_{};
     std::array<Presentation::Ejection, 32> ejections_{};
     struct Scorch {
         float x = 0, y = 0, life = 0;

@@ -430,6 +430,7 @@ void ServerSession::HandleNetEvent(std::size_t transportIndex, const PixelNet::N
                 if(it==peerToActor_.end()) return;
                 auto& connection=it->second.appearance;
                 if(ev.payload.size()==1){connection.enabled=true;return;}
+                if(ev.payload.size()==4){connection.setUniforms(ev.payload);return;}
                 if(!connection.enabled || ev.payload.size()<PixelNet::Looks::HeaderBytes || ev.payload[1]>1) return;
                 if(ev.payload[2]==1 || (!ev.payload[5] && !ev.payload[6])){
                     if(connection.uploads>=96)return;
@@ -1479,6 +1480,10 @@ PixelNet::Protocol::WorldSnapshot ServerSession::BuildBaseSnapshot() const {
         st.active = a.IsActive();
         st.alive = a.alive;
         st.isHuman = a.IsHuman();
+        if (st.isHuman) for (const auto& entry:peerToActor_) {
+            const auto& owner=entry.second;
+            if(owner.actorId==a.id){st.uniform=owner.appearance.uniforms[a.team==Team::T];break;}
+        }
         st.helmet = a.helmet;
         st.hasDefuseKit = a.hasDefuseKit;
         st.reloading = a.reloading;
@@ -1612,6 +1617,7 @@ void ServerSession::BuildSnapshotForClient(
         } else {
             // 战争迷雾外敌方：彻底清除位置、速度、朝向、装备、血甲与 C4 携行等全部敏感数据
             a.skins = {};
+            a.uniform=0;
             a.helmet = false;
             a.hasDefuseKit = false;
             a.reloading = false;

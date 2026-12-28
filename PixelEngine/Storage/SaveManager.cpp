@@ -152,6 +152,7 @@ void SaveManager::Load() {
             const int ver = ini.GetInt(section, "version", 0);
             (void)ver;
             raw.starting = WeaponDB::WeaponFromKey(ini.GetString(section, "starting", ""));
+            raw.uniform = ini.GetInt(section, "uniform", 0);
             raw.knife = Knives::FromKey(ini.GetString(section, "knife", "default"));
             for (int i = 0; i < 4; ++i) {
                 raw.pistols[i] = WeaponDB::WeaponFromKey(
@@ -257,6 +258,7 @@ void SaveManager::Save() {
     auto saveTeamLoadout = [&](const char* section, const WeaponDB::TeamLoadout& l) {
         ini.SetInt(section, "version", 1);
         ini.Set(section, "starting", WeaponDB::WeaponKey(l.starting));
+        ini.SetInt(section, "uniform", l.uniform);
         ini.Set(section, "knife", Knives::Get(l.knife).key);
         for (int i = 0; i < 4; ++i) {
             ini.Set(section, "pistol_" + std::to_string(i + 1),
